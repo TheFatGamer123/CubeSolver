@@ -94,9 +94,9 @@ npm run dist
    git push origin v0.2.0
    ```
 
-Pushing a `v*` tag runs `.github/workflows/release.yml` on `windows-latest`. The workflow installs Node 24, builds the Rust WASM target, runs `npm ci` / `npm run build` / the Node test suites, and runs `npx electron-builder --win --publish always` with `GH_TOKEN=${{ secrets.GITHUB_TOKEN }}` (`contents: write`). That creates the GitHub Release for the tag and uploads the Setup EXE, portable EXE, `.blockmap` and `latest.yml`, which installed apps pick up on their next launch.
+Pushing a `v*` tag runs `.github/workflows/release.yml` on `windows-latest`. The workflow installs Node 24, builds the Rust WASM target, runs `npm ci` / `npm run build` / the Node test suites, creates a draft GitHub Release for the tag, runs `npx electron-builder --win --publish always` with `GH_TOKEN=${{ secrets.GITHUB_TOKEN }}` (`contents: write`) to upload the Setup EXE, portable EXE, `.blockmap` and `latest.yml` to that draft, then publishes it as the latest release. Pre-creating the draft avoids an electron-builder 26.18.1 upload race that can otherwise create two releases for one tag and split the assets between them; a failed run deletes its unfinished draft, and a re-run on an already published version stops instead of overwriting it. Installed apps pick up the published release on their next launch.
 
-To publish from this PC instead, set a `GH_TOKEN` with repo access and run `npm run release` (`electron-builder --win --publish always`).
+To publish from this PC instead, `npm run release` (`electron-builder --win --publish always`) needs a `GH_TOKEN` with repo access. Prefer the tag workflow: on a brand-new version, local `electron-builder` 26.18.1 publishing has the same duplicate-release race with nothing pre-creating the draft. Use `npm run dist` for a local non-publishing build in `release\`.
 
 Other scripts:
 

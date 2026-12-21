@@ -414,6 +414,10 @@ try {
   ok(workflow.includes('npm ci'), 'workflow npm ci');
   ok(workflow.includes('npx electron-builder --win --publish always'), 'workflow publishes via electron-builder');
   ok(workflow.includes('GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}'), 'workflow passes GitHub token');
+  const draftAt = workflow.indexOf('gh release create "$tag" --draft');
+  const uploadAt = workflow.indexOf('npx electron-builder --win --publish always');
+  const publishAt = workflow.indexOf('gh release edit "$tag" --draft=false');
+  ok(draftAt > 0 && uploadAt > draftAt && publishAt > uploadAt, 'workflow pre-creates one draft release, uploads to it, then publishes it');
 }
 
 console.log(`persistence tests passed (${checks} checks)`);

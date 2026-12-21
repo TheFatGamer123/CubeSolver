@@ -36,7 +36,46 @@ jobs:
       - name: Run tests
         run: node --test test/engine.test.mjs test/display.test.mjs test/library.test.mjs test/model.test.mjs test/preferences.test.mjs test/persistence.test.mjs
 
+      - name: Create draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            is_draft="$(gh release view "$tag" --json isDraft --jq .isDraft)"
+            if [ "$is_draft" != "true" ]; then
+              echo "Release $tag is already published. Bump the version and push a new tag instead of reusing $tag."
+              exit 1
+            fi
+            echo "Reusing existing draft release $tag"
+          else
+            gh release create "$tag" --draft --title "${tag#v}" --notes "CubeSolver ${tag#v}"
+          fi
+
       - name: Package and publish
         run: npx electron-builder --win --publish always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          gh release edit "$tag" --draft=false --latest --title "${tag#v}"
+
+      - name: Delete unfinished draft release
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${GITHUB_REF_NAME:-}"
+          [ -n "$tag" ] || exit 0
+          if gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true; then
+            gh release delete "$tag" --yes
+          fi
