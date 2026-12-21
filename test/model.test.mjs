@@ -135,6 +135,37 @@ function sortedState(m) {
 }
 console.log(`move animation geometry: ${moveChecks} moves ok`);
 
+// 2b) Double turns (R2, U2, F2, wide/slice/rotation doubles) must spin the same
+// direction as the clockwise quarter turn, i.e. two quarter turns (dir * 2),
+// not always +180°. Both signs reach the same state, but +180° for R2 made the
+// layer animate through R' and look wrong.
+{
+  const all = [...ALL_MOVES, ...ROTATION_MOVES];
+  const rotationOf = new Map(all.map((m) => [m.name, moveRotation(m.name)]));
+  for (const mv of all) {
+    const rot = rotationOf.get(mv.name);
+    if (rot.amount === 1) {
+      const base = mv.name.replace(/['2]$/, '');
+      const double = rotationOf.get(`${base}2`);
+      if (!double) throw new Error(`missing double turn for ${mv.name}`);
+      if (double.angle !== rot.angle * 2) {
+        throw new Error(`${base}2 angle ${double.angle} should be ${rot.angle * 2} (same direction as ${mv.name})`);
+      }
+      const prime = rotationOf.get(`${base}'`);
+      if (prime && prime.angle !== -rot.angle) {
+        throw new Error(`${base}' angle ${prime.angle} should be ${-rot.angle}`);
+      }
+    }
+  }
+  const expectAngle = (name, angle) => {
+    const got = moveRotation(name).angle;
+    if (got !== angle) throw new Error(`${name} angle ${got} != ${angle}`);
+  };
+  for (const n of ['R2', 'U2', 'F2', 'r2', 'u2', 'f2', 'x2', 'y2', 'z2', 'S2']) expectAngle(n, -180);
+  for (const n of ['L2', 'D2', 'B2', 'l2', 'd2', 'b2', 'M2', 'E2']) expectAngle(n, 180);
+}
+console.log('double-turn animation direction ok');
+
 // 3) Highlight helpers
 {
   const a = stagePieces(1, { type: 'f2l', slot: 'BL' });

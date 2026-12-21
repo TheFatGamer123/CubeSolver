@@ -7,6 +7,10 @@
 import { CubeView } from './CubeViewport3D.js';
 import { MoveStrip } from './MoveStrip.js';
 import { PlaybackBar } from './PlaybackBar.js';
+import {
+  HOLD_BOUNDARY_BEAT_MS, MAX_QUEUED_STEPS, holdDurationFor,
+  jumpSingleDurationFor, jumpSkipFinalDurationFor, planJump,
+} from './playbackTiming.js';
 import { invertMove, parseAlg } from '../core/cubeState.js';
 import { caseAlgorithms, caseLabel } from '../features/algorithms/data/index.js';
 import { LIBRARY_COLOR_MAP, F2L_TARGET_CUBIE_KEYS, buildAlgorithmStates } from '../features/algorithms/caseState.js';
@@ -28,6 +32,15 @@ function nullCubeView() {
     setFacelets() {}, setHighlight() {}, setDimMode() {},
     animateMove(_move, _facelets, _duration, _highlightKeys, onProgress) {
       onProgress?.(1);
+      return Promise.resolve();
+    },
+    animateSequence(steps) {
+      for (const step of Array.isArray(steps) ? steps : []) {
+        if (!step) continue;
+        const keys = typeof step.highlightKeys === 'function' ? step.highlightKeys() : step.highlightKeys;
+        this.setFacelets(step.facelets, keys);
+        step.onProgress?.(1);
+      }
       return Promise.resolve();
     },
     finishAnimation() {}, flipView() {}, resetView() {}, resize() {}, dispose() {},
@@ -80,11 +93,16 @@ export class FollowAlongView {
     this.highlightEnabled = this.isHighlighted() !== false;
     this.algs = [];
     this.selectedAlg = 0;
-    this.index = 0;
+    // Authoritative landed step index. Keyboard handlers, boundary wraps and
+    // animation callbacks all read/write this ref (the `index` accessor below)
+    // so they can never act on a stale render snapshot.
+    this.currentStepRef = { value: 0 };
     this.animTarget = null;
-    this.goal = null; // manual desired state index (stepping / chip jump)
-    this.goalKind = null; // 'step' | 'jump'
-    this.goalTotal = null; // initial distance of a chip jump for pacing
+    this.jumpJob = null; // pending click-to-jump { target }
+    this.heldDirectionRef = 0; // -1 | 0 | 1 arrow key currently held
+    this._queuedSteps = []; // discrete non-repeat step requests { dir, brisk }
+    this._holdAfterWrap = false;
+    this._beatWait = null;
     this.playing = false;
     this.loop = false;
     this.speed = 1;
@@ -92,6 +110,11 @@ export class FollowAlongView {
     this._driverToken = null;
     this._loopWait = null;
     this._learned = Boolean(this.isLearned());
+
+    this._onWindowBlur = () => { if (!this.destroyed) this._releaseHeldDirection(); };
+    this._onVisibilityChange = () => {
+      if (!this.destroyed && typeof document !== 'undefined' && document.hidden) this._releaseHeldDirection();
+    };
 
     this._buildDom();
     this._bind();
@@ -101,6 +124,9 @@ export class FollowAlongView {
     this._syncHighlightPill();
     if (typeof this.root.focus === 'function') this.root.focus({ preventScroll: true });
   }
+
+  get index() { return this.currentStepRef.value; }
+  set index(value) { this.currentStepRef.value = Math.max(0, Math.round(Number(value) || 0)); }
 
   /** Apply new app preferences (cube style / reduced motion) while following. */
   setPreferences(preferences) {
@@ -278,6 +304,8 @@ export class FollowAlongView {
       this._submitCustomAlg();
     };
     this.addForm.addEventListener('submit', this._onSubmit);
+    window.addEventListener('blur', this._onWindowBlur);
+    document.addEventListener('visibilitychange', this._onVisibilityChange);
   }
 
   _initCube() {
@@ -470,18 +498,10 @@ export class FollowAlongView {
     return Math.max(48, Math.round(base / divisor));
   }
 
-  // Adaptive pacing for jumps: a single-click move uses the normal speed-scaled
-  // duration; multi-move jumps speed up so jumping across many moves reads as a
-  // smooth sequence of quick turns instead of a long wait. `steps` is the full
-  // jump distance for chip clicks, or the remaining queued steps for held keys.
-  _motionDuration(move, steps) {
-    const n = Math.max(1, Number(steps) || 1);
-    if (n <= 1) return this._durationFor(move);
-    const speed = Number(this.speed);
-    const divisor = Number.isFinite(speed) && speed > 0 ? speed : 1;
-    const double = /2$/.test(String(move || '').trim());
-    const base = n === 2 ? (double ? 215 : 170) : (double ? 135 : 115);
-    return Math.max(n >= 3 ? 32 : 40, Math.round(base / divisor));
+  // Move name for adjacent states `from -> to`: forward plays moves[from],
+  // backward undoes moves[to]. Both are always one step apart.
+  _moveForStep(from, to) {
+    return to > from ? this.moves[from] : invertMove(this.moves[to]);
   }
 
   _highlightKeysAt(index) {
@@ -562,16 +582,39 @@ export class FollowAlongView {
     wait.resolve(false);
   }
 
+  // Brief beat at N/N or 0/N while an arrow is held, so holding visibly
+  // reaches the boundary instead of snapping past it mid-turn. Cancelled the
+  // moment the key is released.
+  _waitBeat() {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (this._beatWait && this._beatWait.timer === timer) this._beatWait = null;
+        resolve(true);
+      }, HOLD_BOUNDARY_BEAT_MS);
+      this._beatWait = { timer, resolve };
+    });
+  }
+
+  _cancelBeatWait() {
+    const wait = this._beatWait;
+    if (!wait) return;
+    this._beatWait = null;
+    clearTimeout(wait.timer);
+    wait.resolve(false);
+  }
+
   // Snap any in-flight turn to its landing state and cancel queued motion.
   // Used by instant navigation (Home/End/scrub, loading another algorithm) and
-  // boundary wraps, never by normal stepping or jumps.
+  // never by normal stepping, holds or click jumps (those use fast commit).
   _settle() {
     this._cancelLoopWait();
+    this._cancelBeatWait();
     this.token++;
     this.playing = false;
-    this.goal = null;
-    this.goalKind = null;
-    this.goalTotal = null;
+    this.jumpJob = null;
+    this.heldDirectionRef = 0;
+    this._holdAfterWrap = false;
+    this._queuedSteps.length = 0;
     if (this.animTarget != null) {
       const target = this.animTarget;
       this.index = target;
@@ -581,6 +624,13 @@ export class FollowAlongView {
         this.cubeView.setFacelets(this.states[target], this._highlightKeysAt(target));
       }
     }
+  }
+
+  _hasPendingMotion() {
+    return this.playing
+      || this.jumpJob != null
+      || this._queuedSteps.length > 0
+      || this.heldDirectionRef !== 0;
   }
 
   _startDriver() {
@@ -593,9 +643,9 @@ export class FollowAlongView {
         console.warn('Follow-along playback failed:', err);
         if (token === this.token && !this.destroyed) {
           this.playing = false;
-          this.goal = null;
-          this.goalKind = null;
-          this.goalTotal = null;
+          this.jumpJob = null;
+          this.heldDirectionRef = 0;
+          this._queuedSteps.length = 0;
           this.animTarget = null;
           this._syncUI();
         }
@@ -604,21 +654,54 @@ export class FollowAlongView {
         if (this._driverToken !== token) return;
         this._driverToken = null;
         if (this.destroyed || token !== this.token) return;
-        if (this.playing || this.goal != null) this._startDriver();
+        if (this._hasPendingMotion()) this._startDriver();
       });
   }
 
-  // One sequential motion loop handles Play and manual stepping/jumps. A new
-  // target only changes `goal`; the turn already on screen finishes naturally,
-  // then the loop pivots from the landed state to the new target.
+  // Snap the cube to a landed state with no turn animation (boundary wrap or
+  // the skipped portion of a long click-to-jump).
+  _applyStepInstant(next) {
+    const clamped = clamp(Math.round(Number(next) || 0), 0, this.moves.length);
+    this.index = clamped;
+    this.animTarget = null;
+    this.cubeView.setFacelets(this.states[clamped], this._highlightKeysAt(clamped));
+    this._syncUI();
+  }
+
+  // Animate one adjacent step. Returns false when a newer action invalidated
+  // this driver while the turn was on screen.
+  async _animateStep(token, to, moveName, duration, movingIndex) {
+    this.animTarget = to;
+    // During the turn only the moving layer is outlined; the next state's
+    // remaining-piece highlights fade in once animateMove lands.
+    this.cubeView.setHighlight(this._movingKeysAt(movingIndex));
+    this._syncUI();
+    await this.cubeView.animateMove(
+      moveName,
+      this.states[to],
+      duration,
+      () => this._highlightKeysAt(to),
+      null,
+    );
+    if (token !== this.token || this.destroyed) return false;
+    this.index = to;
+    this.animTarget = null;
+    this._syncUI();
+    return true;
+  }
+
+  // One sequential loop handles Play, discrete/held stepping and click jumps.
+  // Holds and jumps are driven from here (never from raw keydown repeats), so
+  // the cube only wraps when it is actually settled at 0/N or N/N and keyup
+  // leaves at most the single in-flight turn to finish.
   async _drive(token) {
     while (!this.destroyed && token === this.token) {
       const N = this.moves.length;
       if (!N) {
         this.playing = false;
-        this.goal = null;
-        this.goalKind = null;
-        this.goalTotal = null;
+        this.jumpJob = null;
+        this.heldDirectionRef = 0;
+        this._queuedSteps.length = 0;
         break;
       }
 
@@ -640,86 +723,159 @@ export class FollowAlongView {
           break;
         }
         const from = this.index;
-        const to = from + 1;
-        this.animTarget = to;
-        // During the turn only the moving layer is outlined; the next state's
-        // remaining-piece highlights fade in once animateMove lands.
-        this.cubeView.setHighlight(this._movingKeysAt(from));
-        this._syncUI();
-        await this.cubeView.animateMove(
-          this.moves[from],
-          this.states[to],
-          this._durationFor(this.moves[from]),
-          () => this._highlightKeysAt(to),
-          null,
+        const moveName = this.moves[from];
+        const ok = await this._animateStep(
+          token, from + 1, moveName, this._durationFor(moveName), from,
         );
+        if (!ok) return;
+        continue;
+      }
+
+      if (this.jumpJob != null) {
+        const job = this.jumpJob;
+        this.jumpJob = null;
+        const target = clamp(Math.round(Number(job.target) || 0), 0, N);
+        const from = this.index;
+        if (target === from) {
+          this.animTarget = null;
+          this._syncUI();
+          continue;
+        }
+        const plan = planJump(from, target);
+        if (plan.kind === 'skip') {
+          // 5+ moves: snap straight to the state before the target, then show
+          // only the clicked move landing. No skipped chips flash by.
+          const step = plan.steps[0];
+          this._applyStepInstant(step.from);
+          const moveName = this._moveForStep(step.from, step.to);
+          const movingIndex = step.to > step.from ? step.from : step.to;
+          const ok = await this._animateStep(
+            token, step.to, moveName, jumpSkipFinalDurationFor(moveName), movingIndex,
+          );
+          if (!ok) return;
+          continue;
+        }
+        if (plan.kind === 'single') {
+          const step = plan.steps[0];
+          const moveName = this._moveForStep(step.from, step.to);
+          const movingIndex = step.to > step.from ? step.from : step.to;
+          const ok = await this._animateStep(
+            token, step.to, moveName, jumpSingleDurationFor(moveName), movingIndex,
+          );
+          if (!ok) return;
+          continue;
+        }
+        // 2-4 moves: chain every turn inside the renderer's rAF loop, with no
+        // UI round-trip between turns and one fixed total time budget.
+        const steps = plan.steps;
+        const first = steps[0];
+        const firstMoving = first.to > first.from ? first.from : first.to;
+        this.animTarget = target;
+        this.cubeView.setHighlight(this._movingKeysAt(firstMoving));
+        this._syncUI();
+        await this.cubeView.animateSequence(steps.map((step, i) => {
+          const next = steps[i + 1];
+          const nextMoving = next ? (next.to > next.from ? next.from : next.to) : -1;
+          return {
+            move: this._moveForStep(step.from, step.to),
+            facelets: this.states[step.to],
+            duration: step.duration,
+            // Same highlight flow as sequential steps: when this turn lands
+            // outline the next turn's moving layer (or the final remaining
+            // pieces after the last turn).
+            highlightKeys: () => (next
+              ? this._movingKeysAt(nextMoving)
+              : this._highlightKeysAt(target)),
+          };
+        }));
         if (token !== this.token || this.destroyed) return;
-        this.index = to;
+        this.index = target;
         this.animTarget = null;
+        this.cubeView.setHighlight(this._highlightKeysAt(target));
         this._syncUI();
         continue;
       }
 
-      if (this.goal == null) break;
-      const goal = clamp(Math.round(Number(this.goal) || 0), 0, N);
-      if (goal === this.index) {
-        this.goal = null;
-        this.goalKind = null;
-        this.goalTotal = null;
-        this.animTarget = null;
-        this._syncUI();
-        break;
+      const queued = this._queuedSteps.shift();
+      if (queued) {
+        const dir = queued.dir;
+        const from = this.index;
+        if ((dir > 0 && from >= N) || (dir < 0 && from <= 0)) {
+          // Only wrap once the cube has settled at the boundary.
+          this._applyStepInstant(dir > 0 ? 0 : N);
+          if (this.heldDirectionRef !== 0) this._holdAfterWrap = true;
+          continue;
+        }
+        const to = clamp(from + dir, 0, N);
+        const moveName = this._moveForStep(from, to);
+        const duration = queued.brisk ? holdDurationFor(moveName) : this._durationFor(moveName);
+        const movingIndex = dir > 0 ? from : to;
+        const ok = await this._animateStep(token, to, moveName, duration, movingIndex);
+        if (!ok) return;
+        continue;
       }
-      const from = this.index;
-      const forward = goal > from;
-      const to = forward ? from + 1 : from - 1;
-      const moveName = forward ? this.moves[from] : invertMove(this.moves[to]);
-      const movingIndex = forward ? from : to;
-      const steps = this.goalKind === 'jump'
-        ? Math.max(1, this.goalTotal == null ? Math.abs(goal - from) : this.goalTotal)
-        : Math.abs(goal - from);
-      const duration = this.goalKind === 'jump'
-        ? this._motionDuration(moveName, steps)
-        : this._durationFor(moveName);
-      this.animTarget = to;
-      this.cubeView.setHighlight(this._movingKeysAt(movingIndex));
-      this._syncUI();
-      await this.cubeView.animateMove(
-        moveName,
-        this.states[to],
-        duration,
-        () => this._highlightKeysAt(to),
-        null,
-      );
-      if (token !== this.token || this.destroyed) return;
-      this.index = to;
-      this.animTarget = null;
-      this._syncUI();
+
+      if (this.heldDirectionRef !== 0) {
+        const dir = this.heldDirectionRef;
+        if (this._holdAfterWrap) {
+          // A tap past the boundary already wrapped; if the key stays down,
+          // wait a beat before starting to scrub from the new end.
+          this._holdAfterWrap = false;
+          const beatDone = await this._waitBeat();
+          if (this.destroyed || token !== this.token) return;
+          if (!beatDone || this.heldDirectionRef !== dir) continue;
+          continue;
+        }
+        const from = this.index;
+        if ((dir > 0 && from >= N) || (dir < 0 && from <= 0)) {
+          // Visibly hold at the boundary for a beat before cycling round.
+          const beatDone = await this._waitBeat();
+          if (this.destroyed || token !== this.token) return;
+          if (!beatDone || this.heldDirectionRef !== dir) continue;
+          const at = this.index;
+          if ((dir > 0 && at >= N) || (dir < 0 && at <= 0)) {
+            this._applyStepInstant(dir > 0 ? 0 : N);
+          }
+          continue;
+        }
+        const to = clamp(from + dir, 0, N);
+        const moveName = this._moveForStep(from, to);
+        const movingIndex = dir > 0 ? from : to;
+        const ok = await this._animateStep(token, to, moveName, holdDurationFor(moveName), movingIndex);
+        if (!ok) return;
+        continue;
+      }
+
+      break;
     }
-    if (token === this.token && !this.destroyed && !this.playing && this.goal == null) {
+    if (token === this.token && !this.destroyed) {
       this.animTarget = null;
       this._syncUI();
     }
   }
 
-  // Pause stops after the turn currently on screen; queued manual/jump moves
-  // are dropped without snapping the cube.
+  // Pause stops after the turn currently on screen; held keys and queued
+  // manual steps are dropped without snapping the cube.
   pause() {
     if (this.destroyed) return;
     this.playing = false;
-    this.goal = null;
-    this.goalKind = null;
-    this.goalTotal = null;
+    this.jumpJob = null;
     this._cancelLoopWait();
+    this._cancelBeatWait();
+    this.heldDirectionRef = 0;
+    this._holdAfterWrap = false;
+    this._queuedSteps.length = 0;
     this._syncUI();
   }
 
   play() {
     if (this.destroyed || this.playing || !this.moves.length) return;
     this._cancelLoopWait();
-    this.goal = null;
-    this.goalKind = null;
-    this.goalTotal = null;
+    this._cancelBeatWait();
+    this.jumpJob = null;
+    this.heldDirectionRef = 0;
+    this._holdAfterWrap = false;
+    this._queuedSteps.length = 0;
     if (this.animTarget == null && this.index >= this.moves.length) {
       this.index = 0;
       this.cubeView.setFacelets(this.states[0], this._highlightKeysAt(0));
@@ -734,90 +890,64 @@ export class FollowAlongView {
     else this.play();
   }
 
-  // Jump to the state after a move chip, animating every intermediate move.
-  // A new click while moving finishes the current turn, drops the old queue,
-  // then heads to the new target from that landed state.
+  // Cancel any active hold, autoplay or previous jump and fast-commit the
+  // single in-flight turn so a chip click starts toward its target at once.
+  _fastCancelForJump() {
+    this._cancelLoopWait();
+    this._cancelBeatWait();
+    this.playing = false;
+    this.jumpJob = null;
+    this.heldDirectionRef = 0;
+    this._holdAfterWrap = false;
+    this._queuedSteps.length = 0;
+    const target = this.animTarget;
+    this.token++;
+    if (target != null) {
+      this.animTarget = null;
+      this.index = target;
+      try { this.cubeView?.finishAnimation?.(); } catch (err) { /* ignore */ }
+      if (this.states[target]) {
+        this.cubeView.setFacelets(this.states[target], this._highlightKeysAt(target));
+      }
+    }
+  }
+
+  // Jump to the state after a move chip. Direction is computed from the
+  // authoritative landed index; wrap-around never happens for a click.
   goToStep(stateIndex) {
     if (this.destroyed) return;
     const N = this.moves.length;
     if (!N) return;
-    this._cancelLoopWait();
+    this._fastCancelForJump();
     const target = clamp(Math.round(Number(stateIndex) || 0), 0, N);
-    const inFlight = this.animTarget != null;
-    const base = inFlight ? this.animTarget : this.index;
-    this.playing = false;
-    if (!inFlight && target === this.index) {
-      this.goal = null;
-      this.goalKind = null;
-      this.goalTotal = null;
+    if (target === this.index) {
+      this.animTarget = null;
       this._syncUI();
       return;
     }
-    this.goal = target;
-    this.goalKind = 'jump';
-    this.goalTotal = Math.abs(target - base);
+    this.jumpJob = { target };
     this._syncUI();
     this._startDriver();
   }
 
-  _stepBase() {
-    if (!this.playing && this.goal != null && this.goalKind === 'step') return this.goal;
-    if (this.animTarget != null) return this.animTarget;
-    return this.index;
-  }
-
-  // Forward at the final step wraps to the initial state; anywhere else adds
-  // one queued step. Letting the current turn land before moving on keeps
-  // rapid presses/key repeat in sync; wrapping flushes instantly for a clean
-  // reset rather than replaying the whole algorithm in reverse.
-  stepForward() {
+  // Discrete single-step requests (transport buttons and non-repeat arrow
+  // presses). The driver wraps only once the cube is settled at the boundary.
+  _queueDiscreteStep(dir) {
     if (this.destroyed) return;
-    const N = this.moves.length;
-    if (!N) return;
+    if (!this.moves.length) return;
     this._cancelLoopWait();
-    const base = this._stepBase();
+    this._cancelBeatWait();
     this.playing = false;
-    if (base >= N) {
-      this._wrapTo(0);
-      return;
-    }
-    this.goal = clamp(base + 1, 0, N);
-    this.goalKind = 'step';
-    this.goalTotal = null;
-    this._syncUI();
+    this.jumpJob = null;
+    this.heldDirectionRef = 0;
+    this._holdAfterWrap = false;
+    if (this._queuedSteps.length >= MAX_QUEUED_STEPS) this._queuedSteps.shift();
+    this._queuedSteps.push({ dir, brisk: false });
     this._startDriver();
   }
 
-  // Backward at the initial state wraps to the final state; anywhere else
-  // queues one reverse turn.
-  stepBack() {
-    if (this.destroyed) return;
-    const N = this.moves.length;
-    if (!N) return;
-    this._cancelLoopWait();
-    const base = this._stepBase();
-    this.playing = false;
-    if (base <= 0) {
-      this._wrapTo(N);
-      return;
-    }
-    this.goal = clamp(base - 1, 0, N);
-    this.goalKind = 'step';
-    this.goalTotal = null;
-    this._syncUI();
-    this._startDriver();
-  }
-
-  _wrapTo(stateIndex) {
-    this._settle();
-    const next = clamp(Math.round(Number(stateIndex) || 0), 0, this.moves.length);
-    this.index = next;
-    this.animTarget = null;
-    // No `immediate` flag: the highlight shift eases in (~170 ms) so the
-    // boundary reset reads as a soft state change, not a hard flash.
-    this.cubeView.setFacelets(this.states[next], this._highlightKeysAt(next));
-    this._syncUI();
-  }
+  stepForward() { this._queueDiscreteStep(1); }
+  stepBack() { this._queueDiscreteStep(-1); }
 
   // Instant navigation for Home/End and the scrollbar-equivalent seek paths.
   seekTo(stateIndex) {
@@ -833,6 +963,55 @@ export class FollowAlongView {
 
   jumpToStart() { this.seekTo(0); }
   jumpToEnd() { this.seekTo(this.moves.length); }
+
+  // First non-repeat arrow keydown arms the hold. OS auto-repeat events are
+  // ignored; the driver itself advances one move at a time while the key is
+  // down and stops as soon as it is released.
+  _beginArrowHold(dir) {
+    if (this.destroyed) return;
+    const N = this.moves.length;
+    if (!N) return;
+    this._cancelLoopWait();
+    this._cancelBeatWait();
+    this.playing = false;
+    this.jumpJob = null;
+    if (this.heldDirectionRef !== dir) this._queuedSteps.length = 0;
+    this.heldDirectionRef = dir;
+    this._holdAfterWrap = false;
+    const from = this.index;
+    if (this.animTarget == null) {
+      if ((dir > 0 && from >= N) || (dir < 0 && from <= 0)) {
+        // A deliberate tap past the boundary wraps immediately (snappy); if
+        // the key stays down, the driver waits a beat before stepping on.
+        this._applyStepInstant(dir > 0 ? 0 : N);
+        this._holdAfterWrap = true;
+        this._startDriver();
+        return;
+      }
+    }
+    if (this._queuedSteps.length >= MAX_QUEUED_STEPS) this._queuedSteps.shift();
+    this._queuedSteps.push({ dir, brisk: true });
+    this._startDriver();
+  }
+
+  // Clear the hold and discard every unstarted move; the driver lets only the
+  // single in-flight turn settle smoothly and then stops.
+  _releaseHeldDirection() {
+    this.heldDirectionRef = 0;
+    this._holdAfterWrap = false;
+    this._queuedSteps.length = 0;
+    this._cancelBeatWait();
+  }
+
+  handleKeyUp(e) {
+    if (this.destroyed) return false;
+    const key = e.key;
+    if (key !== 'ArrowLeft' && key !== 'ArrowRight') return false;
+    const dir = key === 'ArrowRight' ? 1 : -1;
+    if (this.heldDirectionRef !== dir) return false;
+    this._releaseHeldDirection();
+    return true;
+  }
 
   handleKeyDown(e) {
     if (this.destroyed) return false;
@@ -854,8 +1033,12 @@ export class FollowAlongView {
       this.togglePlay();
       return true;
     }
-    if (key === 'ArrowRight') { e.preventDefault(); this.stepForward(); return true; }
-    if (key === 'ArrowLeft') { e.preventDefault(); this.stepBack(); return true; }
+    if (key === 'ArrowRight' || key === 'ArrowLeft') {
+      e.preventDefault();
+      if (e.repeat) return true; // never queue OS auto-repeat events
+      this._beginArrowHold(key === 'ArrowRight' ? 1 : -1);
+      return true;
+    }
     if (key === 'Home') { e.preventDefault(); this.jumpToStart(); return true; }
     if (key === 'End') { e.preventDefault(); this.jumpToEnd(); return true; }
     return false;
@@ -866,14 +1049,18 @@ export class FollowAlongView {
     this.destroyed = true;
     this.token++;
     this._cancelLoopWait();
+    this._cancelBeatWait();
     this.playing = false;
-    this.goal = null;
-    this.goalKind = null;
-    this.goalTotal = null;
+    this.jumpJob = null;
+    this.heldDirectionRef = 0;
+    this._holdAfterWrap = false;
+    this._queuedSteps.length = 0;
     this.animTarget = null;
     this._driverToken = null;
     if (this.root) this.root.removeEventListener('click', this._onRootClick);
     if (this.addForm) this.addForm.removeEventListener('submit', this._onSubmit);
+    window.removeEventListener('blur', this._onWindowBlur);
+    document.removeEventListener('visibilitychange', this._onVisibilityChange);
     try { this.moveStrip?.destroy?.(); } catch (err) { /* ignore */ }
     try { this.playbackBar?.destroy?.(); } catch (err) { /* ignore */ }
     try {

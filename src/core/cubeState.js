@@ -143,7 +143,11 @@ const FACE_BASE = [
 ];
 const SUFFIX = ['', '2', "'"];
 const AMOUNTS = [1, 2, 3];
-const angleFor = (dir, amount) => (amount === 1 ? dir : amount === 2 ? 180 : -dir);
+// A double turn is two clockwise quarter turns, so its signed angle must keep
+// the clockwise direction (R2 = -180°, same way as R) rather than always +180°.
+// Both signs land on the same state, but the animation path differs: +180° for
+// R2 would visibly spin the layer through R' instead of R.
+const angleFor = (dir, amount) => (amount === 1 ? dir : amount === 2 ? dir * 2 : -dir);
 
 const AXIS_OF = { x: 0, y: 1, z: 2 };
 

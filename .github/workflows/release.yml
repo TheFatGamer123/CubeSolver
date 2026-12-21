@@ -34,7 +34,7 @@ jobs:
         run: npm run build
 
       - name: Run tests
-        run: node --test test/engine.test.mjs test/display.test.mjs test/library.test.mjs test/model.test.mjs test/preferences.test.mjs test/persistence.test.mjs test/timer.test.mjs
+        run: node --test test/engine.test.mjs test/display.test.mjs test/library.test.mjs test/model.test.mjs test/playback.test.mjs test/preferences.test.mjs test/persistence.test.mjs test/timer.test.mjs
 
       - name: Create draft release
         shell: bash

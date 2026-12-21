@@ -68,6 +68,7 @@ export class AlgorithmsView {
       if (this.active) this._positionTabIndicator();
     };
     document.addEventListener('keydown', this._onKeyDown);
+    document.addEventListener('keyup', this._onKeyUp);
     window.addEventListener('resize', this._onResize);
     this._loadPromise = this._loadProgress();
   }
@@ -562,6 +563,12 @@ export class AlgorithmsView {
   }
 
   // ------------------------------------------------------------------ keyboard
+  _onKeyUp = (e) => {
+    if (this.destroyed || !this.active) return;
+    if (document.body.dataset.view !== 'algorithms') return;
+    if (this.follow) this.follow.handleKeyUp(e);
+  };
+
   _handleKeyDown(e) {
     if (this.destroyed || !this.active) return;
     if (document.body.dataset.view !== 'algorithms') return;
@@ -612,6 +619,7 @@ export class AlgorithmsView {
       this.follow = null;
     }
     document.removeEventListener('keydown', this._onKeyDown);
+    document.removeEventListener('keyup', this._onKeyUp);
     window.removeEventListener('resize', this._onResize);
     this.container.innerHTML = '';
   }

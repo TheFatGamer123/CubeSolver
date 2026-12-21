@@ -577,7 +577,7 @@ export class CubeView {
       anim.pivot.rotation[anim.axis] = anim.total * eased;
       anim.onProgress?.(eased);
       animating = true;
-      if (raw >= 1) anim.finish();
+      if (raw >= 1) anim.finish(true, now);
     }
     const highlighting = this._stepHighlight(now);
     if (moved || animating || highlighting || this._needsRender) {
@@ -751,9 +751,53 @@ export class CubeView {
    * fraction (0..1) every frame so the scrub bar can follow the turn.
    */
   animateMove(moveName, nextFacelets, durationMs, highlightKeys = null, onProgress = null) {
+    return this.animateSequence([{
+      move: moveName,
+      facelets: nextFacelets,
+      duration: durationMs,
+      highlightKeys,
+      onProgress,
+    }]);
+  }
+
+  /**
+   * Play a list of adjacent turns back-to-back inside the shared rAF loop.
+   * Each step is `{ move, facelets, duration, highlightKeys?, onProgress? }`.
+   * The next turn is prepared synchronously when the previous one lands, so
+   * there is no caller/render round-trip (and no gap) between turns. Resolves
+   * after the final step lands; `finishAnimation()` cancels remaining steps
+   * and snaps the current one.
+   */
+  animateSequence(steps) {
+    const list = (Array.isArray(steps) ? steps : []).filter(Boolean);
+    if (!list.length) return Promise.resolve();
+    return new Promise((resolve) => {
+      let index = 0;
+      // `seedNow` comes from the rAF frame that just landed the previous
+      // step, so the next turn starts advancing on the very next frame with
+      // no gap frame between turns.
+      const runNext = (seedNow = null) => {
+        if (index >= list.length) {
+          resolve();
+          return;
+        }
+        const step = list[index++];
+        this._beginTurn(step, (completed, landedAt = null) => {
+          if (completed) runNext(landedAt);
+          else resolve();
+        }, seedNow);
+      };
+      runNext();
+    });
+  }
+
+  _beginTurn(step, done, seedNow = null) {
     if (this._anim) this.finishAnimation();
-    const rot = moveRotation(moveName);
-    const dur = Math.max(0, durationMs);
+    const rot = moveRotation(step.move);
+    const dur = Math.max(0, Number(step.duration) || 0);
+    const nextFacelets = step.facelets;
+    const highlightKeys = step.highlightKeys;
+    const onProgress = typeof step.onProgress === 'function' ? step.onProgress : null;
     // A getter lets the caller decide the landing highlights at settle time
     // (e.g. the follow-along highlight toggle flipped mid-turn).
     const resolveHighlightKeys = () => (typeof highlightKeys === 'function' ? highlightKeys() : highlightKeys);
@@ -763,7 +807,8 @@ export class CubeView {
     };
     if (!rot || dur < 20 || this._prefersReducedMotion()) {
       snap();
-      return Promise.resolve();
+      done(true);
+      return;
     }
     // Select every cubie currently inside a turning layer, including the
     // center caps: face turns spin the face centre in place, while slice,
@@ -776,38 +821,45 @@ export class CubeView {
     }
     if (selected.length === 0) {
       snap();
-      return Promise.resolve();
+      done(true);
+      return;
     }
-    return new Promise((resolve) => {
-      const pivot = new THREE.Group();
-      this.cubeGroup.add(pivot);
-      // Move selected cubies under the pivot (pivot starts at identity, so
-      // local transforms are preserved; cubeGroup is also at identity).
-      for (const c of selected) pivot.add(c.group);
-      const axis = AXES[rot.axisIdx];
-      const total = (rot.angle * Math.PI) / 180;
-      let finished = false;
-      const finish = () => {
-        if (finished) return;
-        finished = true;
-        if (this._anim && this._anim.finish === finish) this._anim = null;
-        pivot.rotation.set(0, 0, 0);
-        for (const c of selected) this.cubeGroup.add(c.group);
-        this.cubeGroup.remove(pivot);
-        onProgress?.(1);
-        this.setFacelets(nextFacelets, resolveHighlightKeys());
-        resolve();
-      };
-      this._anim = {
-        pivot, axis, total, t0: null, last: null, elapsed: 0, dur, finish, onProgress,
-      };
-      this._needsRender = true;
-    });
+    const pivot = new THREE.Group();
+    this.cubeGroup.add(pivot);
+    // Move selected cubies under the pivot (pivot starts at identity, so
+    // local transforms are preserved; cubeGroup is also at identity).
+    for (const c of selected) pivot.add(c.group);
+    const axis = AXES[rot.axisIdx];
+    const total = (rot.angle * Math.PI) / 180;
+    let finished = false;
+    const finish = (completed = true, landedAt = null) => {
+      if (finished) return;
+      finished = true;
+      if (this._anim && this._anim.finish === finish) this._anim = null;
+      pivot.rotation.set(0, 0, 0);
+      for (const c of selected) this.cubeGroup.add(c.group);
+      this.cubeGroup.remove(pivot);
+      onProgress?.(1);
+      this.setFacelets(nextFacelets, resolveHighlightKeys());
+      done(Boolean(completed), landedAt);
+    };
+    this._anim = {
+      pivot,
+      axis,
+      total,
+      t0: seedNow,
+      last: seedNow,
+      elapsed: 0,
+      dur,
+      finish,
+      onProgress,
+    };
+    this._needsRender = true;
   }
 
-  /** Snap any in-flight animation to its end state immediately. */
+  /** Snap any in-flight animation to its end state and cancel queued steps. */
   finishAnimation() {
-    if (this._anim) this._anim.finish();
+    if (this._anim) this._anim.finish(false);
   }
 
   dispose() {

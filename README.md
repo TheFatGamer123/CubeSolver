@@ -106,8 +106,9 @@ Other scripts:
 - `npm run build` — bundle UI + WASM into `dist/` (unminified; `node build.mjs --minify` for minified).
 - `npm run package` — legacy `@electron/packager` folder build (`scripts/package.mjs`), kept for old unpacked-folder workflows; `npm run dist` is the supported installer/portable release build.
 - Tests:
-  - `node --test test/*.test.mjs` - run every Node test suite (`engine`, `display`, `library`, `model`, `preferences`, `persistence`, `timer`).
+  - `node --test test/*.test.mjs` - run every Node test suite (`engine`, `display`, `library`, `model`, `playback`, `preferences`, `persistence`, `timer`).
   - `npm test` - engine geometry/move tables only.
+  - `node test/playback.test.mjs` - manual hold/step pacing, boundary beat, click-to-jump plans and double-turn animation direction.
   - `node test/preferences.test.mjs` - preview/reduced-motion/cube-style preferences, migration and hydration guards.
   - `node test/persistence.test.mjs` - atomic userData stores, malformed-JSON `.bak` quarantine, legacy migration, packaging config and workflow checks.
   - `node test/timer.test.mjs` - timer state machine, inspection penalties, formatting, manual parsing, WCA averages, timer-store sanitising and browser/IPC persistence fallbacks.

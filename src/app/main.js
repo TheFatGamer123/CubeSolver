@@ -21,6 +21,10 @@ import { caseDisplay, renderCaseModal } from './library.js';
 import { createTooltips } from './tooltip.js';
 import { AlgorithmsView } from '../features/algorithms/AlgorithmsView.js';
 import { TimerView } from '../features/timer/TimerView.js';
+import {
+  HOLD_BOUNDARY_BEAT_MS, MAX_QUEUED_STEPS, holdDurationFor,
+  jumpSingleDurationFor, jumpSkipFinalDurationFor, planJump,
+} from '../components/playbackTiming.js';
 
 const SOLVED_FACELETS = FACE_ORDER.map((f) => f.repeat(9)).join('');
 const TONE_BY_TYPE = { cross: 'cross', f2l: 'f2l', oll: 'oll', pll: 'pll' };
@@ -94,11 +98,17 @@ let timerView = null;
 let pendingTimerScramble = null;
 let pendingTimerSolveTimer = 0;
 let playbackToken = 0;
-let animTarget = null; // move index an in-flight animation will land on
-let goalIndex = null; // manual target state queued by stepping or a chip jump
-let goalKind = null; // 'step' | 'jump'
-let goalTotal = null; // initial jump distance, used for adaptive pacing
-let goalStage = null; // explicit stage to focus when a chip jump lands
+let animTarget = null; // move index an in-flight animation lands on
+let animLandingStage = null; // stage to focus when that in-flight turn lands
+// Authoritative landed step index. Keyboard handlers, wrap checks and
+// animation completion all use this ref; state.moveIndex mirrors it for the
+// render functions via setMoveIndex().
+const currentStepRef = { value: 0 };
+let jumpJob = null; // pending click-to-jump { target, stageIdx }
+let heldDirectionRef = 0; // -1 | 0 | 1 arrow key currently held
+const queuedSteps = []; // discrete non-repeat step requests { dir, brisk }
+let holdAfterWrap = false;
+let beatWait = null;
 let driverToken = null; // playbackToken of the active sequential driver
 let copyResetTimer = 0;
 let drawerTimer = 0;
@@ -110,6 +120,11 @@ const panels = { cross: true, plans: true };
 // Small helpers
 // ---------------------------------------------------------------------------
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+function setMoveIndex(value) {
+  const n = Math.round(Number(value) || 0);
+  currentStepRef.value = n;
+  state.moveIndex = n;
+}
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
 const toneOf = (stage) => (stage && TONE_BY_TYPE[stage.type]) || 'cross';
 const prefersReducedMotion = () =>
@@ -421,12 +436,16 @@ function stageForBoundary(plan, moveIndex) {
   return stages.length - 1;
 }
 
-function currentHighlightKeys() {
+function highlightKeysForStage(stageIdx) {
   const p = activePlan();
   if (!p || !state.highlight) return [];
-  const st = p.stages[clamp(state.selectedStage, 0, p.stages.length - 1)];
+  const st = p.stages[clamp(stageIdx, 0, p.stages.length - 1)];
   if (!st) return [];
   return stagePieces(p.crossColor === 'white' ? 0 : 1, st);
+}
+
+function currentHighlightKeys() {
+  return highlightKeysForStage(state.selectedStage);
 }
 
 // What move is the UI currently talking about?
@@ -1573,16 +1592,10 @@ function moveDuration(moveName = '') {
   return Math.max(42, Math.round(base / speed));
 }
 
-// Chip jumps play every intermediate turn. A single-move jump keeps the normal
-// speed-scaled duration; two moves speed up a little; longer jumps run as a
-// sequence of quick turns (~90-140 ms at 1x) so they still read smoothly.
-function jumpMoveDuration(moveName, steps) {
-  const n = Math.max(1, Number(steps) || 1);
-  if (n <= 1) return moveDuration(moveName);
-  const speed = Number(state.speed) > 0 ? Number(state.speed) : 1;
-  const double = /2$/.test(String(moveName || '').trim());
-  const base = n === 2 ? (double ? 215 : 170) : (double ? 135 : 115);
-  return Math.max(n >= 3 ? 32 : 40, Math.round(base / speed));
+// Move name for adjacent plan states `from -> to`: forward plays the move that
+// leads to `to`, backward undoes the move at index `to`.
+function moveForStep(plan, from, to) {
+  return to > from ? plan.moves[from] : invertMove(plan.moves[to]);
 }
 
 function setScrubProgress(value) {
@@ -1610,35 +1623,75 @@ function flushAnim() {
   if (animTarget === null) return;
   const to = animTarget;
   animTarget = null;
+  animLandingStage = null;
   cubeView.finishAnimation();
-  state.moveIndex = to;
+  setMoveIndex(to);
 }
 
-function clearGoal() {
-  goalIndex = null;
-  goalKind = null;
-  goalTotal = null;
-  goalStage = null;
+function hasMotionIntent() {
+  return state.playing
+    || jumpJob !== null
+    || queuedSteps.length > 0
+    || heldDirectionRef !== 0;
+}
+
+function cancelBeatWait() {
+  const wait = beatWait;
+  if (!wait) return;
+  beatWait = null;
+  clearTimeout(wait.timer);
+  wait.resolve(false);
+}
+
+// Brief beat at N/N or 0/N while an arrow is held, cancelled on keyup.
+function waitBeat() {
+  cancelBeatWait();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      if (beatWait && beatWait.timer === timer) beatWait = null;
+      resolve(true);
+    }, HOLD_BOUNDARY_BEAT_MS);
+    beatWait = { timer, resolve };
+  });
+}
+
+// Clear the held arrow and discard every unstarted queued move; the driver
+// lets only the single in-flight turn settle and then stops.
+function clearArrowHold() {
+  heldDirectionRef = 0;
+  holdAfterWrap = false;
+  queuedSteps.length = 0;
+  cancelBeatWait();
 }
 
 function cancelMotion() {
   playbackToken++;
   state.playing = false;
-  clearGoal();
+  jumpJob = null;
+  clearArrowHold();
   flushAnim();
+}
+
+// Land on a state with no turn animation (boundary cycles and the skipped
+// portion of a long chip jump).
+function applyJumpInstant(moveIndex, stageIdx = null) {
+  const p = activePlan();
+  if (!p) return;
+  const N = p.moves.length;
+  const m = clamp(Math.round(Number(moveIndex) || 0), 0, N);
+  setMoveIndex(m);
+  animTarget = null;
+  state.selectedStage = stageIdx === null || stageIdx === undefined
+    ? stageForBoundary(p, m)
+    : clamp(Math.round(Number(stageIdx) || 0), 0, p.stages.length - 1);
+  cubeView.setFacelets(p.states[m].facelets, currentHighlightKeys());
 }
 
 function jumpToState(moveIndex, stageIdx = null) {
   const p = activePlan();
   if (!p) return;
   cancelMotion();
-  const N = p.moves.length;
-  const m = clamp(Math.round(Number(moveIndex) || 0), 0, N);
-  state.moveIndex = m;
-  state.selectedStage = stageIdx === null || stageIdx === undefined
-    ? stageForBoundary(p, m)
-    : clamp(stageIdx, 0, p.stages.length - 1);
-  cubeView.setFacelets(p.states[m].facelets, currentHighlightKeys());
+  applyJumpInstant(moveIndex, stageIdx);
   renderPlaybackUI();
 }
 
@@ -1652,10 +1705,10 @@ function selectStage(i) {
 // ---------------------------------------------------------------------------
 // Playback driver
 // ---------------------------------------------------------------------------
-// Play and manual stepping/jumps share one sequential loop. A new target only
-// updates goalIndex; the turn already on screen finishes, then the loop pivots
-// from the landed state. That keeps rapid key repeats and chip clicks in sync
-// without snapping or stacking animations.
+// Play, discrete/held stepping and click jumps share one sequential loop.
+// Holds are driven from here (never from raw keydown repeats), so the cube
+// only wraps when it is actually settled at 0/N or N/N and keyup leaves at
+// most the single in-flight turn to finish.
 function startDriver() {
   if (!activePlan()) return;
   const token = playbackToken;
@@ -1666,7 +1719,8 @@ function startDriver() {
       console.warn('Playback failed:', err);
       if (token !== playbackToken) return;
       state.playing = false;
-      clearGoal();
+      jumpJob = null;
+      clearArrowHold();
       try { flushAnim(); } catch (flushErr) { /* ignore */ }
       renderPlaybackUI();
     })
@@ -1674,7 +1728,7 @@ function startDriver() {
       if (driverToken !== token) return;
       driverToken = null;
       if (token !== playbackToken) return;
-      if (state.playing || goalIndex != null) startDriver();
+      if (hasMotionIntent()) startDriver();
     });
 }
 
@@ -1700,18 +1754,54 @@ function renderTurnLanding() {
   renderTransport();
 }
 
+// Stages to focus while turning `from -> to` and after that turn lands.
+function stepStages(p, from, to) {
+  if (to > from) {
+    const stage = Number.isInteger(p.states?.[to]?.stage)
+      ? p.states[to].stage
+      : stageForBoundary(p, to);
+    return { during: stage, landing: stage };
+  }
+  return {
+    during: stageIndexOfMove(p, to), // stage of the move being undone
+    landing: stageIndexOfMove(p, Math.max(0, to - 1)),
+  };
+}
+
+// One adjacent animated turn with the full UI flow (turn-start highlight and
+// readout, scrub progress, landing render). Returns false when a newer action
+// invalidated this driver while the turn was on screen.
+async function animateAdjacentTurn(token, p, from, to, moveName, facelets, duration, duringStage, landingStage) {
+  const forward = to > from;
+  animTarget = to;
+  animLandingStage = landingStage;
+  renderTurnStart(forward, to, duringStage);
+  await animateTurn(
+    from, to, moveName, facelets, token, duration, () => currentHighlightKeys(),
+  );
+  if (token !== playbackToken) return false;
+  animTarget = null;
+  animLandingStage = null;
+  setMoveIndex(to);
+  state.selectedStage = landingStage;
+  cubeView.setHighlight(currentHighlightKeys());
+  renderTurnLanding();
+  return true;
+}
+
 async function drive(token) {
   while (token === playbackToken) {
     const p = activePlan();
     const N = p ? p.moves.length : 0;
     if (!p || !N) {
       state.playing = false;
-      clearGoal();
+      jumpJob = null;
+      clearArrowHold();
       break;
     }
 
     if (state.playing) {
-      const from = state.moveIndex;
+      const from = currentStepRef.value;
       if (from >= N) {
         state.playing = false;
         renderTransport();
@@ -1719,113 +1809,222 @@ async function drive(token) {
       }
       const to = from + 1;
       const st = p.states[to];
-      const targetStage = Number.isInteger(st.stage) ? st.stage : stageForBoundary(p, to);
-      renderTurnStart(true, to, targetStage);
-      await animateTurn(
-        from, to, st.move, st.facelets, token,
-        moveDuration(st.move), () => currentHighlightKeys(),
+      const stages = stepStages(p, from, to);
+      const ok = await animateAdjacentTurn(
+        token, p, from, to, st.move, st.facelets, moveDuration(st.move),
+        stages.during, stages.landing,
       );
+      if (!ok) return;
+      continue;
+    }
+
+    if (jumpJob !== null) {
+      const job = jumpJob;
+      jumpJob = null;
+      const target = clamp(Math.round(Number(job.target) || 0), 0, N);
+      const explicitStage = job.stageIdx === null || job.stageIdx === undefined
+        ? null
+        : clamp(Math.round(Number(job.stageIdx) || 0), 0, p.stages.length - 1);
+      const from = currentStepRef.value;
+      if (target === from) {
+        animTarget = null;
+        animLandingStage = null;
+        state.selectedStage = explicitStage === null ? stageForBoundary(p, target) : explicitStage;
+        cubeView.setHighlight(currentHighlightKeys());
+        renderPlaybackUI();
+        continue;
+      }
+      const plan = planJump(from, target);
+      if (plan.kind === 'skip') {
+        // 5+ moves: snap straight to the state before the target, then show
+        // only the clicked move landing. No skipped chips flash by.
+        const step = plan.steps[0];
+        applyJumpInstant(step.from);
+        const moveName = moveForStep(p, step.from, step.to);
+        const stages = stepStages(p, step.from, step.to);
+        const landingStage = explicitStage === null ? stages.landing : explicitStage;
+        const ok = await animateAdjacentTurn(
+          token, p, step.from, step.to, moveName, p.states[step.to].facelets,
+          jumpSkipFinalDurationFor(moveName), stages.during, landingStage,
+        );
+        if (!ok) return;
+        continue;
+      }
+      if (plan.kind === 'single') {
+        const step = plan.steps[0];
+        const moveName = moveForStep(p, step.from, step.to);
+        const stages = stepStages(p, step.from, step.to);
+        const landingStage = explicitStage === null ? stages.landing : explicitStage;
+        const ok = await animateAdjacentTurn(
+          token, p, step.from, step.to, moveName, p.states[step.to].facelets,
+          jumpSingleDurationFor(moveName), stages.during, landingStage,
+        );
+        if (!ok) return;
+        continue;
+      }
+      // 2-4 moves: chain the turns inside the renderer's single rAF loop on a
+      // fixed total budget; no between-turn UI round-trips, no speed scaling.
+      const steps = plan.steps;
+      const last = steps[steps.length - 1];
+      const lastStages = stepStages(p, last.from, last.to);
+      const landingStage = explicitStage === null ? lastStages.landing : explicitStage;
+      const focusIndex = last.to > last.from ? last.to - 1 : last.to;
+      const firstStages = stepStages(p, steps[0].from, steps[0].to);
+      animTarget = target;
+      animLandingStage = landingStage;
+      state.selectedStage = landingStage;
+      cubeView.setHighlight(highlightKeysForStage(firstStages.during));
+      renderTimeline();
+      renderStageDetail();
+      renderMoveStrip();
+      updateNoteStates({ g: focusIndex, mode: 'playing' });
+      renderCurrentMove({ g: focusIndex, stageIdx: lastStages.during, mode: 'playing' });
+      renderTransport();
+      const seq = steps.map((step, i) => {
+        const next = steps[i + 1];
+        const nextStage = next
+          ? stepStages(p, next.from, next.to).during
+          : landingStage;
+        return {
+          move: moveForStep(p, step.from, step.to),
+          facelets: p.states[step.to].facelets,
+          duration: step.duration,
+          // Same highlight flow as sequential turns: when this turn lands
+          // outline the next turn's stage (or the final landing stage).
+          highlightKeys: () => highlightKeysForStage(nextStage),
+          onProgress: (eased) => {
+            if (token !== playbackToken) return;
+            setScrubProgress(step.from + (step.to - step.from) * eased);
+          },
+        };
+      });
+      await cubeView.animateSequence(seq);
       if (token !== playbackToken) return;
       animTarget = null;
-      state.moveIndex = to;
+      animLandingStage = null;
+      setMoveIndex(target);
+      state.selectedStage = landingStage;
+      cubeView.setHighlight(currentHighlightKeys());
       renderTurnLanding();
       continue;
     }
 
-    if (goalIndex == null) break;
-    const target = clamp(Math.round(Number(goalIndex) || 0), 0, N);
-    if (target === state.moveIndex) {
-      const jumpStage = goalKind === 'jump' ? goalStage : null;
-      clearGoal();
-      animTarget = null;
-      if (jumpStage !== null) state.selectedStage = clamp(jumpStage, 0, p.stages.length - 1);
-      cubeView.setHighlight(currentHighlightKeys());
-      renderPlaybackUI();
-      break;
+    const queued = queuedSteps.shift();
+    if (queued) {
+      const dir = queued.dir;
+      const from = currentStepRef.value;
+      if ((dir > 0 && from >= N) || (dir < 0 && from <= 0)) {
+        // Only wrap once the cube has settled at the boundary.
+        applyJumpInstant(dir > 0 ? 0 : N);
+        renderPlaybackUI();
+        if (heldDirectionRef !== 0) holdAfterWrap = true;
+        continue;
+      }
+      const to = clamp(from + dir, 0, N);
+      const moveName = moveForStep(p, from, to);
+      const duration = queued.brisk ? holdDurationFor(moveName) : moveDuration(moveName);
+      const stages = stepStages(p, from, to);
+      const ok = await animateAdjacentTurn(
+        token, p, from, to, moveName, p.states[to].facelets, duration,
+        stages.during, stages.landing,
+      );
+      if (!ok) return;
+      continue;
     }
 
-    const from = state.moveIndex;
-    const forward = target > from;
-    const to = forward ? from + 1 : from - 1;
-    const st = p.states[to];
-    const moveName = forward ? st.move : invertMove(p.moves[to]);
-    const duration = goalKind === 'jump'
-      ? jumpMoveDuration(moveName, goalTotal == null ? Math.abs(target - from) : goalTotal)
-      : moveDuration(moveName);
-    const duringStage = forward
-      ? (Number.isInteger(st.stage) ? st.stage : stageForBoundary(p, to))
-      : stageIndexOfMove(p, to); // stage of the move being undone
-    let landingStage = forward
-      ? duringStage
-      : stageIndexOfMove(p, Math.max(0, to - 1));
-    if (to === target && goalKind === 'jump' && goalStage !== null) {
-      landingStage = clamp(goalStage, 0, p.stages.length - 1);
+    if (heldDirectionRef !== 0) {
+      const dir = heldDirectionRef;
+      if (holdAfterWrap) {
+        // A tap past the boundary already wrapped; if the key stays down,
+        // wait a beat before scrubbing from the new end.
+        holdAfterWrap = false;
+        const beatDone = await waitBeat();
+        if (token !== playbackToken) return;
+        if (!beatDone || heldDirectionRef !== dir) continue;
+        continue;
+      }
+      const from = currentStepRef.value;
+      if ((dir > 0 && from >= N) || (dir < 0 && from <= 0)) {
+        // Visibly hold at the boundary for a beat before cycling round.
+        const beatDone = await waitBeat();
+        if (token !== playbackToken) return;
+        if (!beatDone || heldDirectionRef !== dir) continue;
+        const at = currentStepRef.value;
+        if ((dir > 0 && at >= N) || (dir < 0 && at <= 0)) {
+          applyJumpInstant(dir > 0 ? 0 : N);
+          renderPlaybackUI();
+        }
+        continue;
+      }
+      const to = clamp(from + dir, 0, N);
+      const moveName = moveForStep(p, from, to);
+      const stages = stepStages(p, from, to);
+      const ok = await animateAdjacentTurn(
+        token, p, from, to, moveName, p.states[to].facelets,
+        holdDurationFor(moveName), stages.during, stages.landing,
+      );
+      if (!ok) return;
+      continue;
     }
-    if (to === target) clearGoal();
-    renderTurnStart(forward, to, duringStage);
-    await animateTurn(
-      from, to, moveName, st.facelets, token,
-      duration, () => currentHighlightKeys(),
-    );
-    if (token !== playbackToken) return;
-    animTarget = null;
-    state.moveIndex = to;
-    state.selectedStage = landingStage;
-    cubeView.setHighlight(currentHighlightKeys());
-    renderTurnLanding();
+
+    break;
   }
   if (token === playbackToken) {
     animTarget = null;
+    animLandingStage = null;
     renderTransport();
   }
 }
 
-function stepBase() {
-  if (!state.playing && goalIndex != null && goalKind === 'step') return goalIndex;
-  if (animTarget !== null) return animTarget;
-  return state.moveIndex;
-}
-
-// Forward at the final step wraps to the initial state; anywhere else queues
-// one more turn. Wrapping flushes the queue and resets the whole view at once.
-function stepForward() {
+// Discrete single-step requests (transport buttons and non-repeat arrow
+// presses). The driver wraps only once the cube is settled at the boundary.
+function queueDiscreteStep(dir) {
   const p = activePlan();
   if (!p || !p.moves.length) return;
-  const base = stepBase();
+  cancelBeatWait();
   state.playing = false;
-  if (base >= p.moves.length) {
-    jumpToState(0);
-    return;
-  }
-  goalIndex = clamp(base + 1, 0, p.moves.length);
-  goalKind = 'step';
-  goalTotal = null;
-  goalStage = null;
+  jumpJob = null;
+  heldDirectionRef = 0;
+  holdAfterWrap = false;
+  if (queuedSteps.length >= MAX_QUEUED_STEPS) queuedSteps.shift();
+  queuedSteps.push({ dir, brisk: false });
   renderTransport();
   startDriver();
 }
 
-// Backward at the initial state wraps to the final state; anywhere else queues
-// one reverse turn.
-function stepBack() {
-  const p = activePlan();
-  if (!p || !p.moves.length) return;
-  const base = stepBase();
+function stepForward() { queueDiscreteStep(1); }
+function stepBack() { queueDiscreteStep(-1); }
+
+// Cancel any active hold, autoplay or previous jump and fast-commit the single
+// in-flight turn so a chip click starts toward its target at once.
+function fastCancelForJump() {
+  playbackToken++;
+  cancelBeatWait();
   state.playing = false;
-  if (base <= 0) {
-    jumpToState(p.moves.length);
-    return;
+  jumpJob = null;
+  heldDirectionRef = 0;
+  holdAfterWrap = false;
+  queuedSteps.length = 0;
+  if (animTarget !== null) {
+    const to = animTarget;
+    const landing = animLandingStage;
+    animTarget = null;
+    animLandingStage = null;
+    try { cubeView.finishAnimation(); } catch (err) { /* ignore */ }
+    setMoveIndex(to);
+    const p = activePlan();
+    if (p) {
+      state.selectedStage = landing === null
+        ? stageForBoundary(p, to)
+        : clamp(landing, 0, p.stages.length - 1);
+      cubeView.setFacelets(p.states[to].facelets, currentHighlightKeys());
+    }
   }
-  goalIndex = clamp(base - 1, 0, p.moves.length);
-  goalKind = 'step';
-  goalTotal = null;
-  goalStage = null;
-  renderTransport();
-  startDriver();
 }
 
-// Animate a move-chip jump through every intermediate state. Clicking another
-// chip while a turn is in flight retargets the driver after that turn lands.
+// Click-to-jump ignores playback speed: 1 move animates briskly, 2-4 moves
+// chain inside the renderer's rAF loop, and 5+ moves snap to just before the
+// target and animate only the final landing move. Never wraps.
 function goToState(stateIndex, stageIdx = null) {
   const p = activePlan();
   if (!p || !p.moves.length) return;
@@ -1834,30 +2033,66 @@ function goToState(stateIndex, stageIdx = null) {
   const explicitStage = stageIdx === null || stageIdx === undefined
     ? null
     : clamp(Math.round(Number(stageIdx) || 0), 0, p.stages.length - 1);
-  const inFlight = animTarget !== null;
-  const base = inFlight ? animTarget : state.moveIndex;
-  state.playing = false;
-  if (!inFlight && target === state.moveIndex) {
-    clearGoal();
+  fastCancelForJump();
+  if (target === currentStepRef.value) {
+    animTarget = null;
+    animLandingStage = null;
     state.selectedStage = explicitStage === null ? stageForBoundary(p, target) : explicitStage;
     cubeView.setHighlight(currentHighlightKeys());
     renderPlaybackUI();
     return;
   }
-  goalIndex = target;
-  goalKind = 'jump';
-  goalTotal = Math.abs(target - base);
-  goalStage = explicitStage;
+  jumpJob = { target, stageIdx: explicitStage };
   renderTransport();
   startDriver();
 }
 
-// Pause stops after the turn currently on screen and drops any queued manual
-// or jump moves without snapping the cube.
+// First non-repeat arrow keydown arms the hold. OS auto-repeat events are
+// ignored; the driver itself advances one move at a time while the key is
+// down, pauses a beat at N/N or 0/N, and stops as soon as it is released.
+function beginArrowHold(dir) {
+  const p = activePlan();
+  if (!p || !p.moves.length) return;
+  cancelBeatWait();
+  state.playing = false;
+  jumpJob = null;
+  if (heldDirectionRef !== dir) queuedSteps.length = 0;
+  heldDirectionRef = dir;
+  holdAfterWrap = false;
+  const N = p.moves.length;
+  const from = currentStepRef.value;
+  if (animTarget === null) {
+    if ((dir > 0 && from >= N) || (dir < 0 && from <= 0)) {
+      // A deliberate tap past the boundary wraps immediately (snappy); if
+      // the key stays down, the driver waits a beat before stepping on.
+      applyJumpInstant(dir > 0 ? 0 : N);
+      renderPlaybackUI();
+      holdAfterWrap = true;
+      startDriver();
+      return;
+    }
+  }
+  if (queuedSteps.length >= MAX_QUEUED_STEPS) queuedSteps.shift();
+  queuedSteps.push({ dir, brisk: true });
+  startDriver();
+}
+
+function handleSolverKeyUp(e) {
+  if (document.body.dataset.view !== 'solver') return;
+  const key = e.key;
+  if (key !== 'ArrowLeft' && key !== 'ArrowRight') return;
+  const dir = key === 'ArrowRight' ? 1 : -1;
+  if (heldDirectionRef !== dir) return;
+  clearArrowHold();
+}
+
+// Pause stops after the turn currently on screen and drops held keys, queued
+// steps and jumps without snapping the cube.
 function pause() {
   if (!activePlan()) return;
   state.playing = false;
-  clearGoal();
+  jumpJob = null;
+  clearArrowHold();
   if (animTarget !== null) {
     renderTransport();
     renderMoveStrip();
@@ -1869,10 +2104,14 @@ function pause() {
 function play() {
   const p0 = activePlan();
   if (!p0 || !p0.moves.length) return;
-  clearGoal();
+  cancelBeatWait();
+  jumpJob = null;
+  heldDirectionRef = 0;
+  holdAfterWrap = false;
+  queuedSteps.length = 0;
   const inFlight = animTarget !== null;
-  if (!inFlight && state.moveIndex >= p0.moves.length) {
-    state.moveIndex = 0;
+  if (!inFlight && currentStepRef.value >= p0.moves.length) {
+    setMoveIndex(0);
     state.selectedStage = 0;
     cubeView.setFacelets(p0.states[0].facelets, currentHighlightKeys());
   }
@@ -1898,7 +2137,7 @@ function loadSelection(selection) {
   cancelMotion();
   state.selection = selection;
   state.resultEpoch++;
-  state.moveIndex = 0;
+  setMoveIndex(0);
   state.selectedStage = 0;
   state.renderedStageKey = null;
   // White-cross plans are displayed in the standard speedcuber z2 frame
@@ -1920,7 +2159,7 @@ function applyResult(res) {
   else if (hasTab('white')) state.selection = { type: 'tab', tab: 'white' };
   else if (hasTab('yellow')) state.selection = { type: 'tab', tab: 'yellow' };
   else state.selection = { type: 'plan', index: 0 };
-  state.moveIndex = 0;
+  setMoveIndex(0);
   state.selectedStage = 0;
   state.renderedStageKey = null;
   const shownScramble = res.scramble || '';
@@ -2196,6 +2435,15 @@ function nullView() {
       onProgress?.(1);
       return Promise.resolve();
     },
+    animateSequence(steps) {
+      for (const step of Array.isArray(steps) ? steps : []) {
+        if (!step) continue;
+        const keys = typeof step.highlightKeys === 'function' ? step.highlightKeys() : step.highlightKeys;
+        this.setFacelets(step.facelets, keys);
+        step.onProgress?.(1);
+      }
+      return Promise.resolve();
+    },
     finishAnimation() {}, flipView() {}, resetView() {}, setCrossColor() {}, resize() {}, dispose() {},
   };
 }
@@ -2262,7 +2510,7 @@ function setAppView(view, options = {}) {
   if (next !== 'solver' && prev === 'solver') {
     if (isModalOpen()) closeModal();
     if (isDrawerOpen()) closeSettings();
-    if (state.playing || goalIndex !== null) pause();
+    if (hasMotionIntent()) pause();
     tooltips?.hideNow?.();
   }
 
@@ -2431,7 +2679,7 @@ function bindEvents() {
     if (e.key === 'Escape') {
       if (isModalOpen()) { closeModal(); return; }
       if (isDrawerOpen()) { closeSettings(); return; }
-      if (state.playing || goalIndex !== null) pause();
+      if (hasMotionIntent()) pause();
       return;
     }
     if (isModalOpen() || isDrawerOpen()) return;
@@ -2450,30 +2698,41 @@ function bindEvents() {
       return;
     }
     if (!activePlan()) return;
-    switch (e.key) {
+    const key = e.key;
+    switch (key) {
       case ' ':
         e.preventDefault();
         togglePlay();
         break;
       case 'ArrowRight':
-        e.preventDefault();
-        stepForward();
-        break;
       case 'ArrowLeft':
         e.preventDefault();
-        stepBack();
+        // OS auto-repeat events must never queue steps: the driver advances
+        // continuously while the direction is held and keyup stops it.
+        if (e.repeat) return;
+        beginArrowHold(key === 'ArrowRight' ? 1 : -1);
         break;
       case 'Home':
         e.preventDefault();
-        jumpToState(0);
+        if (!e.repeat) jumpToState(0);
         break;
       case 'End':
         e.preventDefault();
-        jumpToState(activePlan().moves.length);
+        if (!e.repeat) jumpToState(activePlan().moves.length);
         break;
       default:
         break;
     }
+  });
+
+  document.addEventListener('keyup', handleSolverKeyUp);
+  // Losing focus or hiding the tab mid-hold must release the arrow like a
+  // keyup so the cube settles instead of running to the boundary on its own.
+  window.addEventListener('blur', () => {
+    if (document.body.dataset.view === 'solver') clearArrowHold();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && document.body.dataset.view === 'solver') clearArrowHold();
   });
 }
 
