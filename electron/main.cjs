@@ -303,7 +303,10 @@ function registerUpdaterIpc() {
   });
   ipcMain.handle('updater:restart-and-install', () => {
     if (!app.isPackaged || !autoUpdater) return { ok: false, unavailable: true };
-    setImmediate(() => autoUpdater.quitAndInstall(false, true));
+    // Run the already-downloaded installer silently and relaunch once it
+    // finishes, so the update is a single close-and-reopen instead of a second
+    // visible installer step after the app exits.
+    setImmediate(() => autoUpdater.quitAndInstall(true, true));
     return { ok: true };
   });
 }

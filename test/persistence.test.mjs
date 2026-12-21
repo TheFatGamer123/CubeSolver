@@ -409,6 +409,7 @@ try {
   const main = fs.readFileSync(path.join(root, 'electron', 'main.cjs'), 'utf8');
   ok(main.includes("app.getPath('userData')"), 'storage rooted at app.getPath(userData)');
   ok(/if \(!app\.isPackaged\) return;/.test(main), 'auto updater only initialises when packaged');
+  ok(main.includes('autoUpdater.quitAndInstall(true, true)'), 'restart-and-install runs the downloaded installer silently and relaunches once');
   ok(!main.includes("require('./preferences"), 'main has no legacy preference file store');
   const preload = fs.readFileSync(path.join(root, 'electron', 'preload.cjs'), 'utf8');
   for (const api of ['loadLibraryProgress', 'saveLibraryProgress', 'loadSettings', 'saveSettings', 'loadPreferences', 'savePreferences', 'loadTimerData', 'saveTimerData', 'loadUiState', 'saveUiState', 'flushStorage', 'checkForUpdates', 'restartAndInstall', 'onUpdateStatus']) {
