@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import {
   HOLD_STEP_MS, HOLD_STEP_DOUBLE_MS, HOLD_BOUNDARY_BEAT_MS,
+  HOLD_ENGAGE_DELAY_MS,
   JUMP_SINGLE_MS, JUMP_SINGLE_DOUBLE_MS,
   JUMP_CHAIN_BUDGET_MS, JUMP_SKIP_MIN_DISTANCE,
   JUMP_SKIP_FINAL_MS, JUMP_SKIP_FINAL_DOUBLE_MS, MAX_QUEUED_STEPS,
@@ -16,6 +17,11 @@ const inRange = (v, lo, hi, label) => assert.ok(v >= lo && v <= hi, `${label} ${
 inRange(HOLD_STEP_MS, 90, 120, 'HOLD_STEP_MS');
 inRange(HOLD_STEP_DOUBLE_MS, 90, 120, 'HOLD_STEP_DOUBLE_MS');
 inRange(HOLD_BOUNDARY_BEAT_MS, 200, 250, 'HOLD_BOUNDARY_BEAT_MS');
+// A tap must not turn into continuous scrubbing: the hold only engages after a
+// deliberate press, comfortably longer than one brisk turn (so normal slow key
+// taps move exactly one step instead of leaking a second "ghost" step).
+inRange(HOLD_ENGAGE_DELAY_MS, 200, 350, 'HOLD_ENGAGE_DELAY_MS');
+assert.ok(HOLD_ENGAGE_DELAY_MS > HOLD_STEP_DOUBLE_MS + 100, 'hold engages after a clear deliberate press');
 assert.equal(holdDurationFor('R'), HOLD_STEP_MS);
 assert.equal(holdDurationFor("U'"), HOLD_STEP_MS);
 assert.equal(holdDurationFor('R2'), HOLD_STEP_DOUBLE_MS);

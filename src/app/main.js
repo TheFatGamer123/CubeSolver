@@ -22,7 +22,7 @@ import { createTooltips } from './tooltip.js';
 import { AlgorithmsView } from '../features/algorithms/AlgorithmsView.js';
 import { TimerView } from '../features/timer/TimerView.js';
 import {
-  HOLD_BOUNDARY_BEAT_MS, MAX_QUEUED_STEPS, holdDurationFor,
+  HOLD_BOUNDARY_BEAT_MS, HOLD_ENGAGE_DELAY_MS, MAX_QUEUED_STEPS, holdDurationFor,
   jumpSingleDurationFor, jumpSkipFinalDurationFor, planJump,
 } from '../components/playbackTiming.js';
 
@@ -109,6 +109,8 @@ let heldDirectionRef = 0; // -1 | 0 | 1 arrow key currently held
 const queuedSteps = []; // discrete non-repeat step requests { dir, brisk }
 let holdAfterWrap = false;
 let beatWait = null;
+let heldSince = 0; // performance.now() of the current arrow press
+let holdWait = null;
 let driverToken = null; // playbackToken of the active sequential driver
 let copyResetTimer = 0;
 let drawerTimer = 0;
@@ -1655,13 +1657,36 @@ function waitBeat() {
   });
 }
 
+// Cancellable pause before a held arrow starts scrubbing continuously.
+// Keyup cancels it, so a short tap leaves only its single brisk turn.
+function waitHoldEngage(ms) {
+  cancelHoldWait();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      if (holdWait && holdWait.timer === timer) holdWait = null;
+      resolve(true);
+    }, Math.max(0, ms));
+    holdWait = { timer, resolve };
+  });
+}
+
+function cancelHoldWait() {
+  const wait = holdWait;
+  if (!wait) return;
+  holdWait = null;
+  clearTimeout(wait.timer);
+  wait.resolve(false);
+}
+
 // Clear the held arrow and discard every unstarted queued move; the driver
 // lets only the single in-flight turn settle and then stops.
 function clearArrowHold() {
   heldDirectionRef = 0;
+  heldSince = 0;
   holdAfterWrap = false;
   queuedSteps.length = 0;
   cancelBeatWait();
+  cancelHoldWait();
 }
 
 function cancelMotion() {
@@ -1956,6 +1981,15 @@ async function drive(token) {
         }
         continue;
       }
+      // Only a deliberate hold scrubs continuously. A tap must stay a single
+      // step even if the key is released slightly after its brisk turn lands.
+      const remaining = HOLD_ENGAGE_DELAY_MS - (performance.now() - heldSince);
+      if (remaining > 0) {
+        const armed = await waitHoldEngage(remaining);
+        if (token !== playbackToken) return;
+        if (!armed || heldDirectionRef !== dir) continue;
+        continue;
+      }
       const to = clamp(from + dir, 0, N);
       const moveName = moveForStep(p, from, to);
       const stages = stepStages(p, from, to);
@@ -1982,9 +2016,11 @@ function queueDiscreteStep(dir) {
   const p = activePlan();
   if (!p || !p.moves.length) return;
   cancelBeatWait();
+  cancelHoldWait();
   state.playing = false;
   jumpJob = null;
   heldDirectionRef = 0;
+  heldSince = 0;
   holdAfterWrap = false;
   if (queuedSteps.length >= MAX_QUEUED_STEPS) queuedSteps.shift();
   queuedSteps.push({ dir, brisk: false });
@@ -2000,9 +2036,11 @@ function stepBack() { queueDiscreteStep(-1); }
 function fastCancelForJump() {
   playbackToken++;
   cancelBeatWait();
+  cancelHoldWait();
   state.playing = false;
   jumpJob = null;
   heldDirectionRef = 0;
+  heldSince = 0;
   holdAfterWrap = false;
   queuedSteps.length = 0;
   if (animTarget !== null) {
@@ -2054,9 +2092,16 @@ function beginArrowHold(dir) {
   const p = activePlan();
   if (!p || !p.moves.length) return;
   cancelBeatWait();
+  cancelHoldWait();
   state.playing = false;
   jumpJob = null;
-  if (heldDirectionRef !== dir) queuedSteps.length = 0;
+  const now = performance.now();
+  if (heldDirectionRef !== dir) {
+    queuedSteps.length = 0;
+    heldSince = now;
+  } else if (!heldSince) {
+    heldSince = now;
+  }
   heldDirectionRef = dir;
   holdAfterWrap = false;
   const N = p.moves.length;
@@ -2105,8 +2150,10 @@ function play() {
   const p0 = activePlan();
   if (!p0 || !p0.moves.length) return;
   cancelBeatWait();
+  cancelHoldWait();
   jumpJob = null;
   heldDirectionRef = 0;
+  heldSince = 0;
   holdAfterWrap = false;
   queuedSteps.length = 0;
   const inFlight = animTarget !== null;

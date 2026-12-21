@@ -2,15 +2,21 @@
 // move-chip click-to-jump. Kept free of DOM/Three.js so both the Solver and the
 // algorithm follow-along use identical pacing and Node tests can cover it.
 //
-// Manual arrow holds advance one brisk move at a time (90-120 ms) and pause on
-// a boundary so holding visibly reaches N/N or 0/N. Click-to-jump ignores the
-// playback-speed multiplier and stays on a tight total budget: 1 move animates
-// crisply, 2-4 moves chain inside the renderer's rAF loop, and 5+ moves skip
-// straight to the state before the target and animate only the final turn.
+// Manual arrow holds advance one brisk move at a time (90-120 ms) after a
+// short deliberate-hold threshold (so a normal tap never leaks a second move)
+// and pause on a boundary so holding visibly reaches N/N or 0/N. Click-to-jump
+// ignores the playback-speed multiplier and stays on a tight total budget: 1
+// move animates crisply, 2-4 moves chain inside the renderer's rAF loop, and
+// 5+ moves skip straight to the state before the target and animate only the
+// final turn.
 
 export const HOLD_STEP_MS = 105;
 export const HOLD_STEP_DOUBLE_MS = 115;
 export const HOLD_BOUNDARY_BEAT_MS = 220;
+// A press only starts continuous scrubbing after it has been held this long.
+// Normal key taps (even slightly slow ones that outlast one brisk turn) move
+// exactly one step instead of leaking a second "ghost" step.
+export const HOLD_ENGAGE_DELAY_MS = 250;
 
 export const JUMP_SINGLE_MS = 175;
 export const JUMP_SINGLE_DOUBLE_MS = 190;

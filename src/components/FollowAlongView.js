@@ -8,7 +8,7 @@ import { CubeView } from './CubeViewport3D.js';
 import { MoveStrip } from './MoveStrip.js';
 import { PlaybackBar } from './PlaybackBar.js';
 import {
-  HOLD_BOUNDARY_BEAT_MS, MAX_QUEUED_STEPS, holdDurationFor,
+  HOLD_BOUNDARY_BEAT_MS, HOLD_ENGAGE_DELAY_MS, MAX_QUEUED_STEPS, holdDurationFor,
   jumpSingleDurationFor, jumpSkipFinalDurationFor, planJump,
 } from './playbackTiming.js';
 import { invertMove, parseAlg } from '../core/cubeState.js';
@@ -103,6 +103,8 @@ export class FollowAlongView {
     this._queuedSteps = []; // discrete non-repeat step requests { dir, brisk }
     this._holdAfterWrap = false;
     this._beatWait = null;
+    this._heldSince = 0; // performance.now() of the current arrow press
+    this._holdWait = null;
     this.playing = false;
     this.loop = false;
     this.speed = 1;
@@ -603,16 +605,39 @@ export class FollowAlongView {
     wait.resolve(false);
   }
 
+  // Cancellable pause before a held arrow starts scrubbing continuously.
+  // Keyup cancels it, so a short tap leaves only its single brisk turn.
+  _waitHoldEngage(ms) {
+    this._cancelHoldWait();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (this._holdWait && this._holdWait.timer === timer) this._holdWait = null;
+        resolve(true);
+      }, Math.max(0, ms));
+      this._holdWait = { timer, resolve };
+    });
+  }
+
+  _cancelHoldWait() {
+    const wait = this._holdWait;
+    if (!wait) return;
+    this._holdWait = null;
+    clearTimeout(wait.timer);
+    wait.resolve(false);
+  }
+
   // Snap any in-flight turn to its landing state and cancel queued motion.
   // Used by instant navigation (Home/End/scrub, loading another algorithm) and
   // never by normal stepping, holds or click jumps (those use fast commit).
   _settle() {
     this._cancelLoopWait();
     this._cancelBeatWait();
+    this._cancelHoldWait();
     this.token++;
     this.playing = false;
     this.jumpJob = null;
     this.heldDirectionRef = 0;
+    this._heldSince = 0;
     this._holdAfterWrap = false;
     this._queuedSteps.length = 0;
     if (this.animTarget != null) {
@@ -644,7 +669,9 @@ export class FollowAlongView {
         if (token === this.token && !this.destroyed) {
           this.playing = false;
           this.jumpJob = null;
+          this._cancelHoldWait();
           this.heldDirectionRef = 0;
+          this._heldSince = 0;
           this._queuedSteps.length = 0;
           this.animTarget = null;
           this._syncUI();
@@ -700,7 +727,9 @@ export class FollowAlongView {
       if (!N) {
         this.playing = false;
         this.jumpJob = null;
+        this._cancelHoldWait();
         this.heldDirectionRef = 0;
+        this._heldSince = 0;
         this._queuedSteps.length = 0;
         break;
       }
@@ -838,6 +867,15 @@ export class FollowAlongView {
           }
           continue;
         }
+        // Only a deliberate hold scrubs continuously. A tap must stay a single
+        // step even if the key is released slightly after its brisk turn lands.
+        const remaining = HOLD_ENGAGE_DELAY_MS - (performance.now() - this._heldSince);
+        if (remaining > 0) {
+          const armed = await this._waitHoldEngage(remaining);
+          if (this.destroyed || token !== this.token) return;
+          if (!armed || this.heldDirectionRef !== dir) continue;
+          continue;
+        }
         const to = clamp(from + dir, 0, N);
         const moveName = this._moveForStep(from, to);
         const movingIndex = dir > 0 ? from : to;
@@ -862,7 +900,9 @@ export class FollowAlongView {
     this.jumpJob = null;
     this._cancelLoopWait();
     this._cancelBeatWait();
+    this._cancelHoldWait();
     this.heldDirectionRef = 0;
+    this._heldSince = 0;
     this._holdAfterWrap = false;
     this._queuedSteps.length = 0;
     this._syncUI();
@@ -872,8 +912,10 @@ export class FollowAlongView {
     if (this.destroyed || this.playing || !this.moves.length) return;
     this._cancelLoopWait();
     this._cancelBeatWait();
+    this._cancelHoldWait();
     this.jumpJob = null;
     this.heldDirectionRef = 0;
+    this._heldSince = 0;
     this._holdAfterWrap = false;
     this._queuedSteps.length = 0;
     if (this.animTarget == null && this.index >= this.moves.length) {
@@ -895,9 +937,11 @@ export class FollowAlongView {
   _fastCancelForJump() {
     this._cancelLoopWait();
     this._cancelBeatWait();
+    this._cancelHoldWait();
     this.playing = false;
     this.jumpJob = null;
     this.heldDirectionRef = 0;
+    this._heldSince = 0;
     this._holdAfterWrap = false;
     this._queuedSteps.length = 0;
     const target = this.animTarget;
@@ -937,9 +981,11 @@ export class FollowAlongView {
     if (!this.moves.length) return;
     this._cancelLoopWait();
     this._cancelBeatWait();
+    this._cancelHoldWait();
     this.playing = false;
     this.jumpJob = null;
     this.heldDirectionRef = 0;
+    this._heldSince = 0;
     this._holdAfterWrap = false;
     if (this._queuedSteps.length >= MAX_QUEUED_STEPS) this._queuedSteps.shift();
     this._queuedSteps.push({ dir, brisk: false });
@@ -973,9 +1019,16 @@ export class FollowAlongView {
     if (!N) return;
     this._cancelLoopWait();
     this._cancelBeatWait();
+    this._cancelHoldWait();
     this.playing = false;
     this.jumpJob = null;
-    if (this.heldDirectionRef !== dir) this._queuedSteps.length = 0;
+    const now = performance.now();
+    if (this.heldDirectionRef !== dir) {
+      this._queuedSteps.length = 0;
+      this._heldSince = now;
+    } else if (!this._heldSince) {
+      this._heldSince = now;
+    }
     this.heldDirectionRef = dir;
     this._holdAfterWrap = false;
     const from = this.index;
@@ -998,9 +1051,11 @@ export class FollowAlongView {
   // single in-flight turn settle smoothly and then stops.
   _releaseHeldDirection() {
     this.heldDirectionRef = 0;
+    this._heldSince = 0;
     this._holdAfterWrap = false;
     this._queuedSteps.length = 0;
     this._cancelBeatWait();
+    this._cancelHoldWait();
   }
 
   handleKeyUp(e) {
@@ -1050,9 +1105,11 @@ export class FollowAlongView {
     this.token++;
     this._cancelLoopWait();
     this._cancelBeatWait();
+    this._cancelHoldWait();
     this.playing = false;
     this.jumpJob = null;
     this.heldDirectionRef = 0;
+    this._heldSince = 0;
     this._holdAfterWrap = false;
     this._queuedSteps.length = 0;
     this.animTarget = null;
