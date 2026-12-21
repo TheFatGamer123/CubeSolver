@@ -13,7 +13,7 @@ const SCHEMA_VERSION = 2;
 const STAGES = ['f2l', 'oll', 'pll'];
 const MAX_CUSTOM_ALGS = 8;
 const MAX_ALG_LENGTH = 400;
-const MAX_TIMER_SESSIONS = 500;
+const MAX_LEGACY_TIMER_SESSIONS = 500;
 const MAX_TIMER_SESSION_CHARS = 16 * 1024;
 
 export function emptyLibraryProgress() {
@@ -40,7 +40,7 @@ function cleanAlgList(list) {
 function cleanTimerSessions(list) {
   if (!Array.isArray(list)) return [];
   const out = [];
-  const start = Math.max(0, list.length - MAX_TIMER_SESSIONS);
+  const start = Math.max(0, list.length - MAX_LEGACY_TIMER_SESSIONS);
   for (let i = start; i < list.length; i++) {
     const item = list[i];
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
@@ -170,4 +170,253 @@ export async function saveLibraryProgress(progress) {
     console.warn('Library progress localStorage save failed:', err);
     return false;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Speedcubing timer store (sessions, solves and timer settings)
+//
+// Stored separately from algorithm-library progress in timer.json under
+// app.getPath('userData') so a large solve history can never affect (or be
+// overwritten by) learned cases and custom algorithms.
+// ---------------------------------------------------------------------------
+const TIMER_FALLBACK_KEY = 'cubesolver.timer.v1';
+export const TIMER_STORE_VERSION = 1;
+export const MAX_TIMER_SESSIONS = 20;
+export const MAX_SOLVES_PER_SESSION = 2000;
+export const MAX_TIMER_SCRAMBLE_LENGTH = 400;
+export const MAX_TIMER_COMMENT_LENGTH = 1000;
+const TIMER_PENALTIES = ['none', '+2', 'DNF'];
+
+export const DEFAULT_TIMER_SETTINGS = Object.freeze({
+  inspection: false,
+  holdDelayMs: 300,
+  hideTime: false,
+  audioAlerts: true,
+});
+
+export function defaultTimerSettings() {
+  return { ...DEFAULT_TIMER_SETTINGS };
+}
+
+export function emptyTimerStore() {
+  return {
+    version: TIMER_STORE_VERSION,
+    settings: defaultTimerSettings(),
+    activeSessionId: 'session-1',
+    sessions: [{ id: 'session-1', name: 'Session 1', createdAt: 0, solves: [] }],
+  };
+}
+
+function cleanTimerText(value, max) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+function cleanTimerComment(value) {
+  return String(value ?? '').replace(/\r\n?/g, '\n').trim().slice(0, MAX_TIMER_COMMENT_LENGTH);
+}
+
+function cleanTimerSettings(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const delay = Number(src.holdDelayMs);
+  const holdDelayMs = Number.isFinite(delay) ? Math.min(2000, Math.max(50, Math.round(delay))) : DEFAULT_TIMER_SETTINGS.holdDelayMs;
+  return {
+    inspection: src.inspection === undefined ? DEFAULT_TIMER_SETTINGS.inspection : Boolean(src.inspection),
+    holdDelayMs,
+    hideTime: src.hideTime === undefined ? DEFAULT_TIMER_SETTINGS.hideTime : Boolean(src.hideTime),
+    audioAlerts: src.audioAlerts === undefined ? DEFAULT_TIMER_SETTINGS.audioAlerts : Boolean(src.audioAlerts),
+  };
+}
+
+function cleanTimerSolves(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const timeMs = Number(item.timeMs);
+    if (!Number.isFinite(timeMs) || timeMs < 0) continue;
+    const rawStamp = Number(item.timestamp);
+    const timestamp = Number.isFinite(rawStamp) && rawStamp > 0 ? Math.round(rawStamp) : 0;
+    let id = cleanTimerText(item.id, 64);
+    if (!id) id = `solve-${timestamp || i}-${Math.round(timeMs)}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      timeMs: Math.min(24 * 60 * 60 * 1000, Math.round(timeMs)),
+      penalty: TIMER_PENALTIES.includes(item.penalty) ? item.penalty : 'none',
+      scramble: cleanTimerText(item.scramble, MAX_TIMER_SCRAMBLE_LENGTH),
+      timestamp,
+      comment: cleanTimerComment(item.comment),
+    });
+  }
+  return out.length > MAX_SOLVES_PER_SESSION ? out.slice(-MAX_SOLVES_PER_SESSION) : out;
+}
+
+/**
+ * Normalise a persisted timer store. Unknown fields are ignored additively;
+ * junk solves/sessions are dropped rather than resetting valid data; the store
+ * always contains at least one session so the timer UI has somewhere to record.
+ */
+export function sanitizeTimerStore(raw) {
+  const clean = emptyTimerStore();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return clean;
+  clean.settings = cleanTimerSettings(raw.settings);
+  const sessions = [];
+  const seenSessionIds = new Set();
+  if (Array.isArray(raw.sessions)) {
+    for (const item of raw.sessions) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      let id = cleanTimerText(item.id, 64);
+      if (!id || seenSessionIds.has(id)) {
+        let n = sessions.length + 1;
+        do { id = `session-${n++}`; } while (seenSessionIds.has(id));
+      }
+      seenSessionIds.add(id);
+      const createdAt = Number(item.createdAt);
+      sessions.push({
+        id,
+        name: cleanTimerText(item.name, 60) || `Session ${sessions.length + 1}`,
+        createdAt: Number.isFinite(createdAt) && createdAt > 0 ? Math.round(createdAt) : 0,
+        solves: cleanTimerSolves(item.solves),
+      });
+    }
+  }
+  const trimmed = sessions.length > MAX_TIMER_SESSIONS ? sessions.slice(-MAX_TIMER_SESSIONS) : sessions;
+  if (!trimmed.length) return clean;
+  clean.sessions = trimmed;
+  const active = cleanTimerText(raw.activeSessionId, 64);
+  clean.activeSessionId = trimmed.some((s) => s.id === active) ? active : trimmed[0].id;
+  return clean;
+}
+
+let timerLoaded = false;
+let timerCached = null;
+let timerLoadPromise = null;
+let timerSaveChain = Promise.resolve();
+
+export function timerStoreHydrated() {
+  return timerLoaded;
+}
+
+function readLegacyTimer() {
+  try {
+    const raw = globalThis.localStorage?.getItem(TIMER_FALLBACK_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (err) {
+    console.warn('Legacy timer localStorage read failed:', err);
+    return null;
+  }
+}
+
+function clearLegacyTimer() {
+  try {
+    globalThis.localStorage?.removeItem(TIMER_FALLBACK_KEY);
+  } catch {
+    // Ignore unavailable local storage.
+  }
+}
+
+async function readTimerStore() {
+  const b = bridge();
+  if (b && typeof b.loadTimerData === 'function') {
+    let res;
+    try {
+      res = await b.loadTimerData();
+    } catch (err) {
+      console.warn('Timer IPC load failed:', err);
+      return { store: emptyTimerStore(), hydrated: false };
+    }
+    if (!res || typeof res !== 'object' || res.ok === false) {
+      console.warn('Timer IPC load failed:', res && res.error);
+      return { store: emptyTimerStore(), hydrated: false };
+    }
+    if (res.exists === false) {
+      // First run of timer.json: adopt an earlier localStorage value once.
+      const legacy = readLegacyTimer();
+      if (legacy) {
+        const clean = sanitizeTimerStore(legacy);
+        try {
+          const saved = await b.saveTimerData(clean);
+          if (saved && saved.ok !== false) clearLegacyTimer();
+          else console.warn('Timer migration save failed:', saved && saved.error);
+        } catch (err) {
+          console.warn('Timer migration save failed:', err);
+        }
+        return { store: clean, hydrated: true };
+      }
+      return { store: emptyTimerStore(), hydrated: true };
+    }
+    clearLegacyTimer();
+    return { store: sanitizeTimerStore(res.timer ?? res.data), hydrated: true };
+  }
+  return { store: sanitizeTimerStore(readLegacyTimer()), hydrated: true };
+}
+
+export function loadTimerStore() {
+  if (timerLoaded && timerCached) return Promise.resolve(timerCached);
+  if (timerLoadPromise) return timerLoadPromise;
+  timerLoadPromise = readTimerStore().then(({ store, hydrated }) => {
+    timerCached = store;
+    if (hydrated) timerLoaded = true;
+    timerLoadPromise = null;
+    return timerCached;
+  }, (err) => {
+    console.warn('Timer load failed, using defaults:', err);
+    timerCached = emptyTimerStore();
+    timerLoadPromise = null;
+    return timerCached;
+  });
+  return timerLoadPromise;
+}
+
+/**
+ * Persist the timer store. Saves are serialised, wait for the initial read and
+ * refuse to write until hydration succeeded, so an empty default store can
+ * never overwrite timer.json. Resolves to `{ ok, error? }` and never throws.
+ */
+export function saveTimerStore(store) {
+  const clean = sanitizeTimerStore(store);
+  const run = async () => {
+    if (timerLoadPromise) {
+      try { await timerLoadPromise; } catch { /* load handles its own errors */ }
+    }
+    if (!timerLoaded && !(bridge() && typeof bridge().loadTimerData === 'function')) {
+      try { await loadTimerStore(); } catch { /* fall back to browser storage */ }
+    }
+    if (!timerLoaded) {
+      try { await loadTimerStore(); } catch { /* stay unhydrated */ }
+    }
+    if (!timerLoaded) {
+      return { ok: false, error: 'Timer data could not be loaded yet, so the change was not saved.' };
+    }
+    timerCached = clean;
+    const b = bridge();
+    if (b && typeof b.saveTimerData === 'function') {
+      try {
+        const res = await b.saveTimerData(clean);
+        if (!res || res.ok !== false) return { ok: true };
+        console.warn('Timer IPC save failed:', res.error);
+        return { ok: false, error: res.error || 'Could not save timer data.' };
+      } catch (err) {
+        console.warn('Timer IPC save failed:', err);
+        return { ok: false, error: err && err.message ? err.message : String(err) };
+      }
+    }
+    try {
+      if (!globalThis.localStorage) return { ok: false, error: 'Local storage is unavailable.' };
+      globalThis.localStorage.setItem(TIMER_FALLBACK_KEY, JSON.stringify(clean));
+      return { ok: true };
+    } catch (err) {
+      console.warn('Timer localStorage save failed:', err);
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    }
+  };
+  timerSaveChain = timerSaveChain.then(run, run);
+  return timerSaveChain;
+}
+
+export function flushTimerStore() {
+  return timerSaveChain.then(() => true, () => false);
 }

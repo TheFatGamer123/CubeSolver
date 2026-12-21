@@ -76,6 +76,11 @@ if (!gotLock) {
       return { ok, exists, preferences: data, ...meta };
     });
     ipcMain.handle('preferences:save', (_event, preferences) => storage.save('preferences', preferences));
+    ipcMain.handle('timer:load', () => {
+      const { ok, exists, data, ...meta } = storage.load('timer');
+      return { ok, exists, timer: data, ...meta };
+    });
+    ipcMain.handle('timer:save', (_event, timer) => storage.save('timer', timer));
     ipcMain.handle('ui:load', () => {
       const { ok, exists, data, ...meta } = storage.load('uiState');
       return { ok, exists, ui: data, ...meta };

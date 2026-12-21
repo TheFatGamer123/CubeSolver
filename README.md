@@ -1,6 +1,6 @@
 # CubeSolver
 
-A Windows desktop app that turns a 3×3 scramble into an efficient **pure CFOP** solve and explains every move: a 3D walkthrough, per-move notes, stage stats, and the alternatives the planner considered. It optimises **estimated human execution time** (fingertricks, grip changes, rotations, pauses, recognition) instead of move count.
+A Windows desktop app that turns a 3×3 scramble into an efficient **pure CFOP** solve and explains every move: a 3D walkthrough, per-move notes, stage stats, and the alternatives the planner considered. It optimises **estimated human execution time** (fingertricks, grip changes, rotations, pauses, recognition) instead of move count. It also includes a WCA-style speedcubing **timer** with inspection, sessions, solve notes and trimmed averages.
 
 ## Run it
 
@@ -8,7 +8,7 @@ Download the latest **CubeSolver-Setup-<version>.exe** from the [GitHub Releases
 
 For a no-install copy use **CubeSolver-Portable-<version>.exe** from the same release. Portable builds unpack themselves on launch, so keep the EXE somewhere writable. Locally built artifacts land in `release\` (`CubeSolver-Setup-<version>.exe`, `CubeSolver-Portable-<version>.exe`, `win-unpacked\`, `latest.yml`).
 
-- Durable data lives in `%APPDATA%\CubeSolver`: `library-progress.json` (learned F2L/OLL/PLL cases, custom algorithms and timer sessions), `settings.json`, `preferences.json` (library preview and reduced motion), `ui-state.json` and `window-state.json`. Uninstalling keeps this folder, and loading is additive/schema-versioned so updating or uninstalling never resets progress. Older builds' localStorage data is migrated once on first launch.
+- Durable data lives in `%APPDATA%\CubeSolver`: `library-progress.json` (learned F2L/OLL/PLL cases and custom algorithms), `timer.json` (timer sessions, solves, notes and timer settings), `settings.json`, `preferences.json` (cube style, library preview and reduced motion), `ui-state.json` and `window-state.json`. Uninstalling keeps this folder, and loading is additive/schema-versioned so updating or uninstalling never resets progress. Older builds' localStorage data is migrated once on first launch.
 - Develop from source with `npm start` (runs Electron against the repo; needs `npm install`).
 
 ## Using the app
@@ -19,9 +19,10 @@ For a no-install copy use **CubeSolver-Portable-<version>.exe** from the same re
 - **Move strip**: under the cube, a scrollable horizontal strip lists every move in the solve grouped by stage. The current move is underlined in mint and kept centred; click any move to jump to the cube position right after it.
 - **Transport**: play/pause, jump to start, jump to end, scrub and speed (0.5×–4×). Turns glide smoothly and their duration scales with the speed setting; a double turn such as `R2` is one continuous 180° rotation, and the scrub bar moves with the animation as it plays. Step forward and backward with the `←` / `→` keys (the cube animates either way, and stepping back plays the inverse turn). `Space` plays/pauses, `Home` / `End` jump to start/end, `R` resets the camera view, `Esc` closes dialogs, and the move strip and scrub bar stay in sync with the cube animation throughout.
 - **Selected plan** card shows the headline time and six key stats; expand **Time split & cost model** under it for the bar chart, legend and cost notes.
-- **Viewer**: drag to orbit, scroll to zoom, double-click or press `R` to reset; the flip button shows the opposite side. The cube is a classic **stickered black-body** 3×3 with bright rounded stickers and matte black seams, lit by a camera-following rig so every orbit angle stays evenly lit without bright glints in the seams. It opens in a speedcuber's three-quarter view from above-right so the top, front and right faces are visible, starting from the standard scramble orientation — white on top, green facing you. Yellow-cross solves stay white-up with green facing you. White-cross solves are turned 180° around the front-back axis so yellow is on top, green faces you, orange is on the right and the white cross is underneath — the standard speedcubing orientation used by OLL/PLL diagrams, so the displayed permutation and the standard algorithm text line up. The move labels, positions, slots and notes shown for the solve are conjugated to that view, so every displayed turn matches the face that visibly moves (for example `R2` turns the right face and algorithms read in standard right-handed notation). `R` / reset returns to the orientation for the active cross. The **Highlight active pieces** switch (under the cube) outlines the pieces the current step is about in mint and dims the rest of the cube; OLL and PLL also highlight the last-layer centre (yellow for white cross, white for yellow cross). There is only this one switch.
+- **Viewer**: drag to orbit, scroll to zoom, double-click or press `R` to reset; the flip button shows the opposite side. The cube is a classic **stickered black-body** 3×3 with bright rounded stickers and matte black seams, lit by a camera-following rig so every orbit angle stays evenly lit without bright glints in the seams. It opens in a speedcuber's three-quarter view from above-right so the top, front and right faces are visible, starting from the standard scramble orientation — white on top, green facing you. Yellow-cross solves stay white-up with green facing you. White-cross solves are turned 180° around the front-back axis so yellow is on top, green faces you, orange is on the right and the white cross is underneath — the standard speedcubing orientation used by OLL/PLL diagrams, so the displayed permutation and the standard algorithm text line up. The move labels, positions, slots and notes shown for the solve are conjugated to that view, so every displayed turn matches the face that visibly moves (for example `R2` turns the right face and algorithms read in standard right-handed notation). `R` / reset returns to the orientation for the active cross. The **Highlight active pieces** switch (under the cube) outlines the pieces the current step is about in mint and dims the rest of the cube; OLL and PLL also highlight the last-layer centre (yellow for white cross, white for yellow cross). There is only this one switch. **Settings → Appearance → Cube style** switches every cube view - solver, follow-along, library previews and the Timer preview - between the stickered black-body cube and a stickerless coloured-plastic cube.
 - **LIBRARY →** on a stage opens the stored algorithms for that F2L / OLL / PLL case, with the algorithm used in this solve and the alternatives ordered by usage weight.
 - **Algorithm Library**: browse F2L, OLL and PLL cards with search, All / Learned / To Learn filters and collapsible groups. Hovering an OLL or PLL card pops out a shared 3D cube showing that case's setup: the grid tile stays flat while the popout follows the pointer and tilts toward it. Turn **3D hover preview on OLL / PLL** on or off and choose **Cursor tilt** or **Static 3/4 angle** under **Settings → Appearance**; the preview respects both the app's **Reduce motion** switch and Windows' reduced-motion setting. Click a card to open follow-along and mark it learned (saved immediately).
+- **Timer**: open the **Timer** tab for a low-latency speedcubing timer. Hold `Space` (or press and hold the timer area) until the clock turns mint, release to start, and press any key or click the timer area to stop; `Esc` cancels a run. **Inspection** adds the WCA 15-second countdown with warnings at 8 s and 12 s, `+2` from 15-17 s and DNF after 17 s. **Hide time** shows `Solving...` while the clock runs, **Audio** controls the inspection beeps, and **Hold** chooses the start delay. Results appear in the **Last 6** strip and **Session stats** (single, ao5, ao12, ao50, ao100 and mean, each Now / Best) using WCA trimmed averages - the best and worst 5% are dropped (rounded up), a DNF counts as the worst result, and two or more DNFs in the dropped window make the average DNF. Click a solve for its scramble, editable note, `+2` / `DNF` / `Delete` and **Open in Solver**; `Ctrl+Z` undoes the last penalty or delete. Sessions can be created, renamed and deleted, times can be typed under **Manual** (`12.34` or `1:05.21`), and the scramble preview expands to a full 3D viewer. Every solve and timer setting is saved to `timer.json`.
 - **Settings**: speed (TPS) and search effort presets, beam/search tuning, **2-look OLL / 2-look PLL** switches, recognition & lookahead model, and execution cost model. *Apply & re-solve* stores them and solves the current scramble again. The settings drawer and case-library dialog slide/fade in and out. **Settings → Updates** has a manual **Check for updates** button.
 - **Auto-updates**: installed builds check GitHub Releases on launch. A dark in-app toast shows when an update is available, tracks download progress, and offers **Restart & Update** once ready; saves are flushed before restarting. Offline or failed checks stay quiet.
 - **Cross alternatives** and **Other solves found** list the alternatives behind the chosen plan; click their headers to collapse or expand them (the state is remembered while you work).
@@ -105,18 +106,20 @@ Other scripts:
 - `npm run build` — bundle UI + WASM into `dist/` (unminified; `node build.mjs --minify` for minified).
 - `npm run package` — legacy `@electron/packager` folder build (`scripts/package.mjs`), kept for old unpacked-folder workflows; `npm run dist` is the supported installer/portable release build.
 - Tests:
-  - `node --test test/*.test.mjs` — run every Node test suite (`engine`, `display`, `library`, `model`, `preferences`, `persistence`).
-  - `npm test` — engine geometry/move tables only.
-  - `node test/preferences.test.mjs` — preview/reduced-motion preferences, migration and hydration guards.
-  - `node test/persistence.test.mjs` — atomic userData stores, malformed-JSON `.bak` quarantine, legacy migration, packaging config and workflow checks.
+  - `node --test test/*.test.mjs` - run every Node test suite (`engine`, `display`, `library`, `model`, `preferences`, `persistence`, `timer`).
+  - `npm test` - engine geometry/move tables only.
+  - `node test/preferences.test.mjs` - preview/reduced-motion/cube-style preferences, migration and hydration guards.
+  - `node test/persistence.test.mjs` - atomic userData stores, malformed-JSON `.bak` quarantine, legacy migration, packaging config and workflow checks.
+  - `node test/timer.test.mjs` - timer state machine, inspection penalties, formatting, manual parsing, WCA averages, timer-store sanitising and browser/IPC persistence fallbacks.
   - Legacy/manual helpers remain in `test/` (`test-basic.mjs`, `validate.mjs`, `test-random.mjs`).
 
 ## Project layout
 
 | Path | What it is |
 | --- | --- |
-| `electron/main.cjs` | Desktop shell: frameless window with integrated title-bar controls, icon, single-instance lock, window state, external links to browser, context menu, shortcut blocking in packaged builds, TNoodle IPC. |
-| `electron/preload.cjs` | Sandboxed preload bridge exposing `window.cubesolver.nextScramble()`. |
+| `electron/main.cjs` | Desktop shell: frameless window with integrated title-bar controls, icon, single-instance lock, window state, external links to browser, context menu, shortcut blocking in packaged builds, TNoodle and durable-storage IPC. |
+| `electron/preload.cjs` | Sandboxed preload bridge exposing TNoodle scramble requests and timer/settings/library store load/save calls. |
+| `electron/storage.cjs` | Atomic, size-capped JSON stores under `app.getPath('userData')`, including `timer.json` and legacy migration. |
 | `electron/scramble-service.cjs` | Runs the bundled TNoodle jar in a persistent Java worker and serves scramble requests. |
 | `electron/assets/` | Generated app icon (`icon.ico`, `icon.png`). |
 | `tnoodle/` | Official TNoodle 1.3.0 jar (GPLv3, see `tnoodle/LICENSE`), the tiny `ScrambleWorker` wrapper and a trimmed Java runtime created with `jlink --add-modules java.base,java.logging`; copied to `resources/tnoodle` when packaged. |
@@ -124,6 +127,8 @@ Other scripts:
 | `scripts/make-icon.mjs` | Generates the icon files. |
 | `index.html` | The UI page loaded by the desktop shell. Opened bare in a browser it can still solve typed scrambles, but **Generate** needs the desktop bridge. |
 | `src/app/` | Frontend: `main.js` (controller, rendering, playback), `three-cube.js` (Three.js viewer, animations, highlighting, orbit), `display.js` (display-frame orientation and notation conjugation), `settings.js` (defaults, presets, drawer, request builder), `library.js` (case library dialogs), `tooltip.js` (custom tooltip portal), `model.js`, `wasm.js`, `format.js`, `styles.css`. |
+| `src/features/timer/` | Speedcubing timer: `TimerView.js`, pure `timerEngine.js` (state machine, inspection, formatting, WCA averages), session controls, stats, history, solve-detail modal, audio alerts and `timer.css`. |
+| `src/core/storage.js` | Renderer-side durable storage helpers, timer-store sanitising, legacy migration and browser localStorage fallbacks. |
 | `src/cube/engine.js`, `src/algs/data.js` | JS cube move tables, scramble generator, and the OLL/PLL/F2L case + algorithm data used by the UI and tests. |
 | `rust/src/` | Solver core: `cube.rs`, `moves_gen.rs`, `tables.rs` (F2L cases, OLL/PLL tables, pattern databases), `search.rs` (beam search, cost-aware IDA*, PDBs), `cost.rs` (execution cost model), `config.rs` (defaults), `planner.rs` (stage planning, recognition/overlap, notes, alternatives, JSON output), `json.rs`, `lib.rs` (C ABI for WASM), `algs_gen.rs`. |
 | `build.mjs` | Bundles the frontend with esbuild (classic IIFE) and embeds the WASM binary as base64. |
@@ -134,7 +139,7 @@ Other scripts:
 
 ## Data credits
 
-Case data and algorithm usage weights come from [reco.nz](https://reco.nz/); F2L reference algorithms come from [Cubology](https://cubology.app/3x3/cfop/f2l/). The cube engine, pattern databases, search, cost model and planner are original to this project. The app makes no network requests at runtime.
+Case data and algorithm usage weights come from [reco.nz](https://reco.nz/); F2L reference algorithms come from [Cubology](https://cubology.app/3x3/cfop/f2l/). The cube engine, pattern databases, search, cost model, planner and timer are original to this project. The solver, scramble generator and timer work offline; the only network access is the optional GitHub Releases update check.
 
 ## Known limitations
 

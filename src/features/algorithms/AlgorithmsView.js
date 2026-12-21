@@ -292,6 +292,7 @@ export class AlgorithmsView {
     if (JSON.stringify(next) === JSON.stringify(this.preferences)) return;
     this.preferences = next;
     this.hoverPreview?.setPreferences(next);
+    this.follow?.setPreferences?.(next);
     if (!this.follow) this._renderGroups();
   }
 
@@ -518,6 +519,7 @@ export class AlgorithmsView {
       item,
       caseKey: `${stage}:${id}`,
       tooltips: this.tooltips,
+      preferences: this.preferences,
       onBack: () => this.closeFollow(),
       isLearned: () => this._isLearned(stage, id),
       setLearned: (learned) => this.setLearned(stage, id, learned),

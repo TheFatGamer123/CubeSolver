@@ -577,6 +577,14 @@ export function renderSettingsForm(s, preferences = null) {
         </select>
         <span class="field-hint">Cursor tilt turns the cube and leans the popout toward the pointer as you move across a card. Static holds the 3/4 angle. Reduced motion keeps it still.</span>
       </label>
+      <label class="field">
+        <span class="field-label">Cube style</span>
+        <select class="select" data-pref="cubeStyle">
+          <option value="stickered"${previewPrefs.cubeStyle === 'stickered' ? ' selected' : ''}>Stickered (black body)</option>
+          <option value="stickerless"${previewPrefs.cubeStyle === 'stickerless' ? ' selected' : ''}>Stickerless (coloured plastic)</option>
+        </select>
+        <span class="field-hint">Applied to the Solver, follow-along and Timer cube previews.</span>
+      </label>
     </div>
     ${switchField('reduceMotion', 'Reduce motion', 'Turn off popout transition, cursor tilt and other UI animation.', previewPrefs.reduceMotion, 'data-pref')}
   </section>
@@ -599,6 +607,8 @@ export function readPreferencesForm(form, basePreferences) {
       out.libraryPreview.enabled = Boolean(el.checked);
     } else if (path === 'libraryPreview.motion') {
       out.libraryPreview.motion = el.value === 'static' ? 'static' : 'tilt';
+    } else if (path === 'cubeStyle') {
+      out.cubeStyle = el.value === 'stickerless' ? 'stickerless' : 'stickered';
     } else if (path === 'reduceMotion') {
       out.reduceMotion = Boolean(el.checked);
     }

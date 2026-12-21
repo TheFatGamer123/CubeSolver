@@ -19,6 +19,9 @@ export const DEFAULT_PREFERENCES = {
     // 'static' = fixed three-quarter view. Reduced motion keeps it static.
     motion: 'tilt',
   },
+  // 'stickered' = black plastic body with inset rounded stickers;
+  // 'stickerless' = flush coloured plastic tiles with narrow dark seams.
+  cubeStyle: 'stickered',
   reduceMotion: false,
 };
 
@@ -39,6 +42,7 @@ export function sanitizePreferences(raw) {
       // existing saved preference gets the intended interactive motion.
       motion: preview.motion === 'static' ? 'static' : 'tilt',
     },
+    cubeStyle: src.cubeStyle === 'stickerless' ? 'stickerless' : 'stickered',
     reduceMotion: src.reduceMotion === true,
   };
 }

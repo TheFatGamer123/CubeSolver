@@ -1,0 +1,1489 @@
+// Speedcubing Timer view: scramble bar + 3D preview, low-latency clock,
+// WCA inspection, manual entry, session stats/history, solve details and
+// durable sessions through timer.json.
+import { CubeView } from '../../app/three-cube.js';
+import { sanitizePreferences } from '../../core/preferences.js';
+import {
+  loadTimerStore, saveTimerStore, sanitizeTimerStore, emptyTimerStore, flushTimerStore,
+  timerStoreHydrated, MAX_TIMER_SESSIONS, MAX_SOLVES_PER_SESSION,
+} from '../../core/storage.js';
+import { generateScramble } from '../../core/cubeState.js';
+import {
+  TimerEngine, TIMER_STATES as S, formatTime, formatSolveResult, parseManualTime,
+  scrambleFacelets,
+} from './timerEngine.js';
+import { createAudioAlerts } from './audioAlerts.js';
+import { escapeHtml, blurOnPointer, makeId, formatTimestamp } from './util.js';
+import { StatsPanel } from './components/StatsPanel.js';
+import { SolveHistory } from './components/SolveHistory.js';
+import { SessionControls } from './components/SessionControls.js';
+import { SolveDetailModal } from './components/SolveDetailModal.js';
+import './timer.css';
+
+const MAX_UNDO = 30;
+const MAX_COMMENT_LENGTH = 1000;
+const MAX_TIME_MS = 24 * 60 * 60 * 1000;
+const HOLD_DELAY_OPTIONS = [150, 300, 550];
+
+function isEditableTarget(target) {
+  if (!target) return false;
+  const tag = target.tagName ? target.tagName.toLowerCase() : '';
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+  return Boolean(target.isContentEditable);
+}
+
+function isModifierKeyEvent(e) {
+  const key = e.key;
+  return key === 'Shift' || key === 'Control' || key === 'Alt' || key === 'Meta'
+    || key === 'CapsLock' || key === 'AltGraph' || key === 'OS' || key === 'Super';
+}
+
+function isButtonLikeTarget(target) {
+  if (!target || typeof target.closest !== 'function') return false;
+  return Boolean(target.closest('button, a, [role="button"], [role="link"]'));
+}
+
+function penaltyFromButton(penalty) {
+  return penalty === '+2' || penalty === 'DNF' ? penalty : 'none';
+}
+
+export class TimerView {
+  constructor(container, options = {}) {
+    this.container = container;
+    this.tooltips = options.tooltips || null;
+    this.generateScramble = typeof options.generateScramble === 'function' ? options.generateScramble : null;
+    this.onOpenInSolver = typeof options.onOpenInSolver === 'function' ? options.onOpenInSolver : null;
+    this.preferences = sanitizePreferences(options.preferences);
+
+    this.active = false;
+    this.destroyed = false;
+    this.hydrated = false;
+    this.store = emptyTimerStore();
+    this.engine = new TimerEngine({
+      now: () => performance.now(),
+      inspection: this.store.settings.inspection,
+      holdDelayMs: this.store.settings.holdDelayMs,
+    });
+    this.audio = createAudioAlerts();
+
+    this.lastShownSolveId = null;
+    this.undoStack = [];
+    this._saveChain = Promise.resolve();
+    this._persistDelay = 0;
+    this._saveErrorShown = false;
+    this._statusTimer = 0;
+    this._copyTimer = 0;
+    this._loadPromise = null;
+
+    this._raf = 0;
+    this._frame = this._frame.bind(this);
+    this._keyHolding = false;
+    this._pointerHolding = false;
+    this._warned8 = false;
+    this._warned12 = false;
+    this._lastClockText = '';
+    this._lastClockClass = '';
+    this._lastHint = '';
+
+    this.currentScramble = '';
+    this.scrambles = [];
+    this.scramblePos = -1;
+    this._scrambleBusy = false;
+    this._scrambleSeq = 0;
+
+    this.previewCube = null;
+    this.previewFailed = false;
+    this.expandedCube = null;
+    this.expandEl = null;
+    this.allSolvesEl = null;
+    this.detailHost = null;
+    this.overlayHost = null;
+    this.detailSolve = null;
+    this.manualOpen = false;
+
+    this._buildShell();
+    this._buildOverlays();
+    this._bindUi();
+
+    this._onKeyDown = (e) => this._handleKeyDown(e);
+    this._onKeyUp = (e) => this._handleKeyUp(e);
+    this._onPointerUp = () => this._handlePointerUp();
+    this._onPointerCancel = () => this._handlePointerCancel();
+    this._onWindowBlur = () => this._handleWindowBlur();
+    document.addEventListener('keydown', this._onKeyDown);
+    document.addEventListener('keyup', this._onKeyUp);
+    window.addEventListener('pointerup', this._onPointerUp);
+    window.addEventListener('pointercancel', this._onPointerCancel);
+    window.addEventListener('blur', this._onWindowBlur);
+
+    this._renderAll();
+    this._loadPromise = this._hydrate();
+  }
+
+  // ------------------------------------------------------------------ DOM
+  _buildShell() {
+    this.container.innerHTML = `<div class="timer-shell" data-shell>
+      <header class="timer-header timer-fade" data-header>
+        <div class="timer-scramble-panel">
+          <div class="timer-scramble-top">
+            <span class="timer-eyebrow">Scramble</span>
+            <div class="timer-scramble-actions">
+              <button class="timer-text-btn" data-scramble-copy type="button" data-tooltip="Copy scramble">Copy</button>
+              <button class="timer-text-btn" data-scramble-new type="button" data-tooltip="Generate a new WCA scramble">New scramble</button>
+              <button class="timer-text-btn" data-scramble-prev type="button" data-tooltip="Go back to the previous scramble">Previous scramble</button>
+            </div>
+          </div>
+          <div class="timer-scramble is-empty" data-scramble aria-live="polite">Generating scramble…</div>
+        </div>
+        <div class="timer-preview-panel">
+          <div class="timer-preview-mount" data-preview-mount></div>
+          <button class="timer-expand-btn" data-expand-preview type="button" aria-label="Expand cube preview" data-tooltip="Expand cube preview">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <section class="timer-stage" data-stage aria-label="Timer. Hold Space or press and hold the timer to start.">
+        <div class="timer-stage-inner">
+          <div class="timer-clock-slot"><div class="timer-clock" data-clock>0.00</div></div>
+          <div class="timer-hint" data-hint>Hold Space to start</div>
+        </div>
+      </section>
+
+      <div class="timer-controls timer-fade" data-controls>
+        <button class="timer-chip" data-toggle="inspection" type="button" aria-pressed="false" data-tooltip="WCA 15-second inspection with warnings at 8 s and 12 s"><span class="timer-chip-dot" aria-hidden="true"></span>Inspection</button>
+        <button class="timer-chip" data-toggle="hideTime" type="button" aria-pressed="false" data-tooltip="Hide the running clock while solving">Hide time</button>
+        <button class="timer-chip" data-toggle="audioAlerts" type="button" aria-pressed="true" data-tooltip="Play beeps at 8 s and 12 s of inspection">Audio</button>
+        <label class="timer-hold-wrap" data-tooltip="How long Space or the pointer must be held before the timer is ready">Hold
+          <select class="timer-hold-select" data-hold-delay aria-label="Hold delay"></select>
+        </label>
+        <span class="timer-sep" aria-hidden="true"></span>
+        <button class="timer-chip" data-action="manual" type="button" aria-expanded="false" aria-controls="timer-manual-form" data-tooltip="Enter a solve time by hand (12.34 or 1:05.21)">Manual</button>
+        <span class="timer-sep" aria-hidden="true"></span>
+        <button class="timer-chip timer-chip-plus" data-solve-action="+2" type="button" data-tooltip="Add a +2 penalty to the latest solve">+2</button>
+        <button class="timer-chip timer-chip-dnf" data-solve-action="DNF" type="button" data-tooltip="Mark the latest solve as DNF">DNF</button>
+        <button class="timer-chip timer-chip-danger" data-solve-action="delete" type="button" data-tooltip="Delete the latest solve">Delete</button>
+      </div>
+
+      <form class="timer-manual-row timer-fade" id="timer-manual-form" data-manual-form autocomplete="off" hidden>
+        <label class="sr-only" for="timer-manual-input">Manual time</label>
+        <input class="timer-manual-input" id="timer-manual-input" data-manual-input type="text" inputmode="decimal" spellcheck="false" placeholder="12.34 or 1:05.21" aria-describedby="timer-manual-error" />
+        <button class="btn btn-ghost btn-sm" data-manual-add type="submit">Add solve</button>
+        <button class="btn btn-ghost btn-sm" data-manual-cancel type="button">Cancel</button>
+        <span class="timer-manual-error" id="timer-manual-error" data-manual-error role="alert"></span>
+      </form>
+
+      <div class="timer-status" data-status role="status" aria-live="polite"></div>
+
+      <div class="timer-bottom timer-fade" data-bottom>
+        <div class="timer-stats-col" data-stats-mount></div>
+        <div class="timer-right-col">
+          <div data-session-mount></div>
+          <div data-history-mount></div>
+        </div>
+      </div>
+    </div>`;
+
+    const q = (sel) => this.container.querySelector(sel);
+    this.shellEl = q('[data-shell]');
+    this.headerEl = q('[data-header]');
+    this.controlsEl = q('[data-controls]');
+    this.bottomEl = q('[data-bottom]');
+    this.scrambleEl = q('[data-scramble]');
+    this.copyBtn = q('[data-scramble-copy]');
+    this.newBtn = q('[data-scramble-new]');
+    this.prevBtn = q('[data-scramble-prev]');
+    this.previewMount = q('[data-preview-mount]');
+    this.expandBtn = q('[data-expand-preview]');
+    this.stageEl = q('[data-stage]');
+    this.clockEl = q('[data-clock]');
+    this.hintEl = q('[data-hint]');
+    this.holdSelect = q('[data-hold-delay]');
+    this.manualBtn = q('[data-action="manual"]');
+    this.manualForm = q('[data-manual-form]');
+    this.manualInput = q('[data-manual-input]');
+    this.manualError = q('[data-manual-error]');
+    this.manualCancel = q('[data-manual-cancel]');
+    this.statusEl = q('[data-status]');
+    this.plusBtn = q('[data-solve-action="+2"]');
+    this.dnfBtn = q('[data-solve-action="DNF"]');
+    this.deleteSolveBtn = q('[data-solve-action="delete"]');
+    this.fadeRegions = [this.headerEl, this.controlsEl, this.manualForm, this.bottomEl];
+    this.toggleBtns = new Map([
+      ['inspection', q('[data-toggle="inspection"]')],
+      ['hideTime', q('[data-toggle="hideTime"]')],
+      ['audioAlerts', q('[data-toggle="audioAlerts"]')],
+    ]);
+    this._holdOptionsSig = '';
+
+    this.statsPanel = new StatsPanel(q('[data-stats-mount]'));
+    this.history = new SolveHistory(q('[data-history-mount]'), {
+      onSelectSolve: (id) => this._openSolveDetail(id),
+      onAllSolves: () => this._openAllSolves(),
+    });
+    this.sessionControls = new SessionControls(q('[data-session-mount]'), {
+      onSelect: (id) => this._selectSession(id),
+      onCreate: () => this._createSession(),
+      onRename: (id, name) => this._renameSession(id, name),
+      onDelete: (id) => this._deleteSession(id),
+    });
+  }
+
+  _buildOverlays() {
+    this.overlayHost = document.createElement('div');
+    this.overlayHost.className = 'timer-overlay-host';
+
+    this.allSolvesEl = document.createElement('div');
+    this.allSolvesEl.className = 'timer-all-overlay';
+    this.allSolvesEl.hidden = true;
+    this.overlayHost.appendChild(this.allSolvesEl);
+
+    this.expandEl = document.createElement('div');
+    this.expandEl.className = 'timer-expand-overlay';
+    this.expandEl.hidden = true;
+    this.overlayHost.appendChild(this.expandEl);
+
+    this.detailHost = document.createElement('div');
+    this.detailHost.className = 'timer-detail-host';
+    this.overlayHost.appendChild(this.detailHost);
+    document.body.appendChild(this.overlayHost);
+
+    this.detailModal = new SolveDetailModal(this.detailHost, {
+      onClose: () => this._closeSolveDetail(),
+      onPenalty: (id, next) => this._changeSolvePenalty(id, next),
+      onDelete: (id) => this._deleteSolve(id),
+      onComment: (id, text) => this._setSolveComment(id, text),
+      onOpenInSolver: (scramble) => this._openInSolver(scramble),
+    });
+
+    this.allSolvesEl.addEventListener('click', (e) => {
+      if (this.allSolvesEl.hidden) return;
+      const backdrop = this.allSolvesEl.firstElementChild;
+      if (e.target === backdrop || e.target.closest('[data-all-close]')) {
+        this._closeAllSolves();
+        return;
+      }
+      const row = e.target.closest('[data-all-solve-id]');
+      if (!row) return;
+      blurOnPointer(e, row);
+      this._openSolveDetail(row.dataset.allSolveId);
+    });
+
+    this.expandEl.addEventListener('click', (e) => {
+      if (this.expandEl.hidden) return;
+      const backdrop = this.expandEl.firstElementChild;
+      if (e.target === backdrop || e.target.closest('[data-expand-close]')) {
+        this._closeExpandedPreview();
+      }
+    });
+  }
+
+  _bindUi() {
+    this.stageEl.addEventListener('pointerdown', (e) => this._handleStagePointerDown(e));
+
+    this.copyBtn.addEventListener('click', (e) => {
+      blurOnPointer(e, this.copyBtn);
+      this._copyScramble();
+    });
+    this.newBtn.addEventListener('click', (e) => {
+      blurOnPointer(e, this.newBtn);
+      this._newScramble();
+    });
+    this.prevBtn.addEventListener('click', (e) => {
+      blurOnPointer(e, this.prevBtn);
+      this._previousScramble();
+    });
+    this.expandBtn.addEventListener('click', (e) => {
+      blurOnPointer(e, this.expandBtn);
+      this._openExpandedPreview();
+    });
+
+    this.controlsEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('button');
+      if (!btn || btn.disabled) return;
+      blurOnPointer(e, btn);
+      const toggle = btn.dataset.toggle;
+      if (toggle) {
+        this._toggleSetting(toggle);
+        return;
+      }
+      if (btn.dataset.action === 'manual') {
+        this._toggleManual();
+        return;
+      }
+      const solveAction = btn.dataset.solveAction;
+      if (solveAction) {
+        this._applySolveAction(solveAction);
+      }
+    });
+
+    this.holdSelect.addEventListener('change', () => {
+      this._setHoldDelay(this.holdSelect.value);
+      this.holdSelect.blur();
+    });
+
+    this.manualForm.addEventListener('submit', (e) => this._submitManual(e));
+    this.manualCancel.addEventListener('click', (e) => {
+      blurOnPointer(e, this.manualCancel);
+      this._closeManual();
+    });
+    this.manualInput.addEventListener('input', () => {
+      this.manualError.textContent = '';
+      this.manualInput.removeAttribute('aria-invalid');
+    });
+    this.manualInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this._closeManual();
+      }
+    });
+  }
+
+  // --------------------------------------------------------------- lifecycle
+  show() {
+    if (this.destroyed) return;
+    this.active = true;
+    this.container.hidden = false;
+    this._ensurePreview();
+    try { this.previewCube?.setActive?.(true); } catch { /* preview is optional */ }
+    if (!this.scrambles.length && !this._scrambleBusy) this._newScramble();
+    this._setScrambleUi();
+    const now = performance.now();
+    this._syncVisual(now);
+    requestAnimationFrame(() => {
+      if (!this.active || this.destroyed) return;
+      try { this.previewCube?.resize?.(); } catch { /* ignore */ }
+    });
+  }
+
+  hide() {
+    if (this.destroyed) return;
+    this._closeAllOverlays();
+    this._closeExpandedPreview();
+    this._closeManual();
+    if (this.engine.state !== S.IDLE) {
+      const prev = this.engine.state;
+      this.engine.cancel();
+      this._keyHolding = false;
+      this._pointerHolding = false;
+      this._afterStateChange(prev, this.engine.state, performance.now());
+    }
+    this._keyHolding = false;
+    this._pointerHolding = false;
+    this.active = false;
+    if (this._raf) {
+      cancelAnimationFrame(this._raf);
+      this._raf = 0;
+    }
+    try { this.previewCube?.setActive?.(false); } catch { /* ignore */ }
+    const activeEl = document.activeElement;
+    if (activeEl && this.container.contains(activeEl) && typeof activeEl.blur === 'function') activeEl.blur();
+    this.container.hidden = true;
+  }
+
+  destroy() {
+    if (this.destroyed) return;
+    this.hide();
+    this.destroyed = true;
+    clearTimeout(this._persistDelay);
+    this._persistDelay = 0;
+    clearTimeout(this._statusTimer);
+    this._statusTimer = 0;
+    clearTimeout(this._copyTimer);
+    this._copyTimer = 0;
+
+    document.removeEventListener('keydown', this._onKeyDown);
+    document.removeEventListener('keyup', this._onKeyUp);
+    window.removeEventListener('pointerup', this._onPointerUp);
+    window.removeEventListener('pointercancel', this._onPointerCancel);
+    window.removeEventListener('blur', this._onWindowBlur);
+
+    this._closeAllOverlays();
+    this._closeExpandedPreview();
+    this.detailModal?.close();
+    if (this.previewCube) {
+      try { this.previewCube.dispose(); } catch { /* ignore */ }
+      this.previewCube = null;
+    }
+    try { this.audio.destroy(); } catch { /* ignore */ }
+    this.sessionControls?.destroy();
+    this.history?.destroy();
+    this.overlayHost?.remove();
+    this.overlayHost = null;
+    this.container.innerHTML = '';
+  }
+
+  /** Apply app preferences (cube style for the mini/expanded previews). */
+  setPreferences(preferences) {
+    const next = sanitizePreferences(preferences);
+    const prev = this.preferences;
+    this.preferences = next;
+    if (next.cubeStyle !== prev.cubeStyle) {
+      try { this.previewCube?.setCubeStyle?.(next.cubeStyle); } catch { /* ignore */ }
+      try { this.expandedCube?.setCubeStyle?.(next.cubeStyle); } catch { /* ignore */ }
+    }
+  }
+
+  /** Wait for hydration and every queued/debounced timer save. */
+  async flush() {
+    if (this._loadPromise) {
+      try { await this._loadPromise; } catch { /* load handles its own errors */ }
+    }
+    if (this._persistDelay) {
+      clearTimeout(this._persistDelay);
+      this._persistDelay = 0;
+      this._persist();
+    }
+    try { await this._saveChain; } catch { /* handled in _persist */ }
+    try { await flushTimerStore(); } catch { /* ignore */ }
+    return true;
+  }
+
+  // --------------------------------------------------------------- hydration
+  async _hydrate() {
+    let loaded;
+    try {
+      loaded = await loadTimerStore();
+    } catch (err) {
+      console.warn('Timer data could not be loaded:', err);
+      loaded = emptyTimerStore();
+    }
+    if (this.destroyed) return;
+    this.store = sanitizeTimerStore(loaded);
+    this.hydrated = true;
+    this.engine.configure({
+      inspection: this.store.settings.inspection,
+      holdDelayMs: this.store.settings.holdDelayMs,
+    });
+    this._renderAll();
+    if (!timerStoreHydrated()) {
+      this._saveErrorShown = true;
+      this._setStatus('Timer data could not be loaded; changes may not be saved.', 'warn', 0);
+    }
+  }
+
+  // ------------------------------------------------------------- persistence
+  _showSaveResult(res) {
+    if (res && res.ok !== false) {
+      if (this._saveErrorShown) {
+        this._saveErrorShown = false;
+        if (this.statusEl.dataset.kind === 'warn') this._setStatus('', 'info', 0);
+      }
+      return;
+    }
+    this._saveErrorShown = true;
+    const detail = res && res.error ? `: ${res.error}` : '.';
+    this._setStatus(`Timer data could not be saved${detail}`, 'warn', 0);
+  }
+
+  _persist() {
+    clearTimeout(this._persistDelay);
+    this._persistDelay = 0;
+    if (!this.hydrated) return Promise.resolve({ ok: false, error: 'Timer data is still loading.' });
+    const job = saveTimerStore(this.store).then((res) => {
+      if (!this.destroyed) this._showSaveResult(res);
+      return res;
+    }, (err) => {
+      const res = { ok: false, error: err && err.message ? err.message : String(err) };
+      if (!this.destroyed) this._showSaveResult(res);
+      return res;
+    });
+    this._saveChain = job.then(() => {}, () => {});
+    return job;
+  }
+
+  _schedulePersist(delay = 350) {
+    if (!this.hydrated) return;
+    clearTimeout(this._persistDelay);
+    this._persistDelay = setTimeout(() => {
+      this._persistDelay = 0;
+      this._persist();
+    }, delay);
+  }
+
+  _setStatus(text, kind = 'info', timeout = 0) {
+    if (!this.statusEl) return;
+    clearTimeout(this._statusTimer);
+    this._statusTimer = 0;
+    this.statusEl.textContent = text || '';
+    this.statusEl.dataset.kind = kind;
+    if (timeout > 0 && text) {
+      this._statusTimer = setTimeout(() => {
+        this._statusTimer = 0;
+        if (this.destroyed || !this.statusEl) return;
+        this.statusEl.textContent = '';
+        this.statusEl.dataset.kind = '';
+      }, timeout);
+    }
+  }
+
+  // ------------------------------------------------------------------ store
+  _activeSession() {
+    const sessions = this.store.sessions;
+    const found = sessions.find((s) => s.id === this.store.activeSessionId);
+    if (found) return found;
+    this.store.activeSessionId = sessions[0].id;
+    return sessions[0];
+  }
+
+  _findSolve(solveId) {
+    const session = this._activeSession();
+    const index = session.solves.findIndex((s) => s.id === solveId);
+    if (index < 0) return null;
+    return { session, index, solve: session.solves[index], number: index + 1 };
+  }
+
+  _addSolve({ timeMs, penalty = 'none', scramble = '', comment = '' }) {
+    const session = this._activeSession();
+    const ms = Number.isFinite(Number(timeMs)) ? Math.min(MAX_TIME_MS, Math.max(0, Math.round(Number(timeMs)))) : 0;
+    const solve = {
+      id: makeId('solve'),
+      timeMs: ms,
+      penalty: penaltyFromButton(penalty),
+      scramble: String(scramble ?? '').replace(/\s+/g, ' ').trim().slice(0, 400),
+      timestamp: Date.now(),
+      comment: String(comment ?? '').replace(/\r\n?/g, '\n').trim().slice(0, MAX_COMMENT_LENGTH),
+    };
+    if (session.solves.length >= MAX_SOLVES_PER_SESSION) session.solves.shift();
+    session.solves.push(solve);
+    return solve;
+  }
+
+  _pushUndo(entry) {
+    this.undoStack.push(entry);
+    if (this.undoStack.length > MAX_UNDO) this.undoStack.shift();
+  }
+
+  // -------------------------------------------------------------- scrambling
+  _setScrambleUi() {
+    const has = Boolean(this.currentScramble);
+    if (this._scrambleBusy && !has) {
+      this.scrambleEl.textContent = 'Generating scramble…';
+      this.scrambleEl.classList.add('is-empty');
+    } else {
+      this.scrambleEl.textContent = has ? this.currentScramble : 'No scramble yet';
+      this.scrambleEl.classList.toggle('is-empty', !has);
+    }
+    this.copyBtn.disabled = !has;
+    this.newBtn.disabled = this._scrambleBusy;
+    this.newBtn.textContent = this._scrambleBusy ? 'Generating…' : 'New scramble';
+    this.prevBtn.disabled = this._scrambleBusy || this.scramblePos <= 0;
+    this._applyPreviewFacelets();
+    if (this.expandEl && !this.expandEl.hidden) {
+      const textEl = this.expandEl.querySelector('[data-expand-scramble]');
+      if (textEl) textEl.textContent = has ? this.currentScramble : 'No scramble';
+    }
+  }
+
+  async _newScramble() {
+    if (this._scrambleBusy) return;
+    this._scrambleBusy = true;
+    const seq = ++this._scrambleSeq;
+    this._setScrambleUi();
+    let text = '';
+    if (typeof this.generateScramble === 'function') {
+      try {
+        text = String((await this.generateScramble()) || '').trim();
+      } catch (err) {
+        console.warn('Timer scramble generation failed, using a local scramble:', err);
+        text = '';
+      }
+    }
+    if (this.destroyed || seq !== this._scrambleSeq) return;
+    this._scrambleBusy = false;
+    text = String(text || generateScramble(20)).replace(/\s+/g, ' ').trim();
+    if (!text) text = generateScramble(20);
+    this.scrambles = this.scrambles.slice(0, this.scramblePos + 1);
+    this.scrambles.push(text);
+    this.scramblePos = this.scrambles.length - 1;
+    this.currentScramble = text;
+    this._setScrambleUi();
+  }
+
+  _previousScramble() {
+    if (this._scrambleBusy || this.scramblePos <= 0) return;
+    this.scramblePos--;
+    this.currentScramble = this.scrambles[this.scramblePos] || '';
+    this._setScrambleUi();
+  }
+
+  async _copyScramble() {
+    const text = String(this.currentScramble || '').trim();
+    if (!text) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+      document.body.appendChild(ta);
+      ta.select();
+      try { copied = document.execCommand('copy'); } catch { copied = false; }
+      ta.remove();
+    }
+    if (!copied) {
+      this._setStatus('Could not copy the scramble.', 'warn', 1800);
+      return;
+    }
+    this.copyBtn.textContent = 'Copied';
+    this.copyBtn.classList.add('is-copied');
+    clearTimeout(this._copyTimer);
+    this._copyTimer = setTimeout(() => {
+      this._copyTimer = 0;
+      if (this.destroyed) return;
+      this.copyBtn.textContent = 'Copy';
+      this.copyBtn.classList.remove('is-copied');
+    }, 1300);
+  }
+
+  // ------------------------------------------------------------ 3D previews
+  _applyPreviewFacelets() {
+    // CubeView.setFacelets expects a 54-character facelet string.
+    const facelets = scrambleFacelets(this.currentScramble).join('');
+    try { this.previewCube?.setFacelets(facelets, []); } catch { /* ignore */ }
+    try { this.expandedCube?.setFacelets(facelets, []); } catch { /* ignore */ }
+  }
+
+  _ensurePreview() {
+    if (this.previewCube || this.previewFailed) return;
+    try {
+      this.previewCube = new CubeView(this.previewMount, {
+        cubeStyle: this.preferences.cubeStyle,
+        interactive: false,
+        active: true,
+        idleMotion: 'none',
+        zoom: 1.45,
+        fov: 34,
+      });
+      this.previewCube.setFacelets(scrambleFacelets(this.currentScramble).join(''), []);
+      const canvas = this.previewCube.renderer?.domElement;
+      canvas?.addEventListener('webglcontextlost', (e) => {
+        e.preventDefault();
+        this.previewFailed = true;
+        try { this.previewCube?.dispose(); } catch { /* ignore */ }
+        this.previewCube = null;
+        this.previewMount.innerHTML = '<div class="timer-preview-fallback">Preview unavailable</div>';
+      }, { once: true });
+    } catch (err) {
+      console.warn('Timer cube preview unavailable:', err);
+      this.previewFailed = true;
+      this.previewCube = null;
+      this.previewMount.innerHTML = '<div class="timer-preview-fallback">Preview unavailable</div>';
+    }
+  }
+
+  _openExpandedPreview() {
+    if (!this.expandEl) return;
+    this._renderExpandedPreview();
+    this.expandEl.hidden = false;
+    const mount = this.expandEl.querySelector('[data-expand-mount]');
+    if (!mount) return;
+    try {
+      this.expandedCube = new CubeView(mount, {
+        cubeStyle: this.preferences.cubeStyle,
+        interactive: true,
+        active: true,
+        idleMotion: 'none',
+        onOrbit: () => this.tooltips?.hideNow?.(),
+        zoom: 1.35,
+        fov: 34,
+      });
+      this.expandedCube.setFacelets(scrambleFacelets(this.currentScramble).join(''), []);
+    } catch (err) {
+      console.warn('Timer expanded preview unavailable:', err);
+      this.expandedCube = null;
+      mount.innerHTML = '<div class="timer-expand-fallback">3D preview unavailable (WebGL could not start).</div>';
+    }
+    const card = this.expandEl.querySelector('.timer-expand-card');
+    if (card && typeof card.focus === 'function') card.focus({ preventScroll: true });
+    requestAnimationFrame(() => {
+      if (this.destroyed || !this.expandedCube) return;
+      try { this.expandedCube.resize(); } catch { /* ignore */ }
+    });
+  }
+
+  _renderExpandedPreview() {
+    this.expandEl.innerHTML = `<div class="timer-modal-backdrop" data-expand-backdrop>
+      <div class="timer-modal-card timer-expand-card" role="dialog" aria-modal="true" aria-label="Cube preview" tabindex="-1">
+        <div class="timer-expand-head">
+          <div class="timer-expand-copy">
+            <div class="timer-modal-eyebrow">Scramble preview</div>
+            <div class="timer-expand-scramble" data-expand-scramble>${escapeHtml(this.currentScramble || 'No scramble')}</div>
+          </div>
+          <button class="timer-modal-close timer-expand-close" data-expand-close type="button" aria-label="Close cube preview">×</button>
+        </div>
+        <div class="timer-expand-mount" data-expand-mount></div>
+        <div class="timer-expand-hint">Drag to orbit · scroll to zoom · double-click to reset</div>
+      </div>
+    </div>`;
+  }
+
+  _closeExpandedPreview() {
+    if (!this.expandEl || this.expandEl.hidden) return;
+    if (this.expandedCube) {
+      try { this.expandedCube.setActive(false); } catch { /* ignore */ }
+      try { this.expandedCube.dispose(); } catch { /* ignore */ }
+      this.expandedCube = null;
+    }
+    this.expandEl.hidden = true;
+    this.expandEl.innerHTML = '';
+  }
+
+  // ----------------------------------------------------------------- timer
+  _isOverlayOpen() {
+    return Boolean(
+      (this.detailModal && this.detailModal.isOpen)
+      || (this.allSolvesEl && !this.allSolvesEl.hidden)
+      || (this.expandEl && !this.expandEl.hidden),
+    );
+  }
+
+  _closeTopOverlay() {
+    if (this.detailModal?.isOpen) {
+      this._closeSolveDetail();
+      return;
+    }
+    if (this.allSolvesEl && !this.allSolvesEl.hidden) {
+      this._closeAllSolves();
+      return;
+    }
+    if (this.expandEl && !this.expandEl.hidden) this._closeExpandedPreview();
+  }
+
+  _closeAllOverlays() {
+    if (this.detailModal?.isOpen) this._closeSolveDetail();
+    this._closeAllSolves();
+  }
+
+  _shouldAnimate() {
+    if (!this.active || this.destroyed) return false;
+    const state = this.engine.state;
+    if (state === S.INSPECTING || state === S.HOLDING || state === S.READY) return true;
+    return state === S.RUNNING && !this.store.settings.hideTime;
+  }
+
+  _scheduleFrame() {
+    if (this._raf || !this._shouldAnimate()) return;
+    this._raf = requestAnimationFrame(this._frame);
+  }
+
+  _frame() {
+    this._raf = 0;
+    if (!this.active || this.destroyed) return;
+    const t = performance.now();
+    const prev = this.engine.state;
+    const next = this.engine.tick(t);
+    if (next !== prev) this._afterStateChange(prev, next, t);
+
+    const info = this.engine.inspectionInfo(t);
+    if (info) {
+      if (info.elapsedMs >= 8000 && !this._warned8) {
+        this._warned8 = true;
+        if (this.store.settings.audioAlerts) this.audio.warn(8);
+      }
+      if (info.elapsedMs >= 12000 && !this._warned12) {
+        this._warned12 = true;
+        if (this.store.settings.audioAlerts) this.audio.warn(12);
+      }
+    }
+    this._renderClock(t);
+    if (this._shouldAnimate()) this._scheduleFrame();
+  }
+
+  _hintForState(state) {
+    switch (state) {
+      case S.INSPECTING: return 'Inspection · hold Space or pointer to start · Esc to cancel';
+      case S.HOLDING: return 'Keep holding…';
+      case S.READY: return 'Release to start';
+      case S.RUNNING: return 'Press any key to stop · Esc to cancel';
+      default: return this.store.settings.inspection ? 'Space starts inspection' : 'Hold Space to start';
+    }
+  }
+
+  _syncVisual(now = performance.now()) {
+    const state = this.engine.state;
+    const running = state === S.RUNNING;
+    this.shellEl.classList.toggle('is-running', running);
+    this.shellEl.classList.toggle('is-inspecting', state === S.INSPECTING);
+    this.shellEl.classList.toggle('is-holding', state === S.HOLDING);
+    this.shellEl.classList.toggle('is-ready', state === S.READY);
+    for (const region of this.fadeRegions) {
+      if (!region) continue;
+      region.inert = running;
+    }
+    const hint = this._hintForState(state);
+    if (hint !== this._lastHint) {
+      this.hintEl.textContent = hint;
+      this._lastHint = hint;
+    }
+    this._syncControls();
+    this._renderClock(now);
+  }
+
+  _renderClock(now = performance.now()) {
+    const state = this.engine.state;
+    let text = '0.00';
+    let clockClass = 'timer-clock';
+    let penalty = 'none';
+    let inspected = false;
+    let elapsed = 0;
+
+    if (state === S.RUNNING) {
+      if (this.store.settings.hideTime) {
+        text = 'Solving...';
+        clockClass += ' is-hidden-time';
+      } else {
+        text = formatTime(this.engine.elapsed(now));
+      }
+    } else if (state === S.INSPECTING || ((state === S.HOLDING || state === S.READY) && this.engine.inspectionStart !== null)) {
+      const info = this.engine.inspectionInfo(now);
+      if (info) {
+        text = info.clock;
+        penalty = info.penalty;
+        inspected = true;
+        elapsed = info.elapsedMs;
+      }
+    } else if (state === S.IDLE || state === S.STOPPED) {
+      const found = this.lastShownSolveId ? this._findSolve(this.lastShownSolveId) : null;
+      if (found) {
+        text = formatSolveResult(found.solve);
+        penalty = found.solve.penalty;
+      }
+    }
+
+    if (inspected) {
+      if (state === S.INSPECTING) {
+        clockClass += ' is-inspecting';
+        if (penalty === '+2') clockClass += ' is-plus2';
+        else if (penalty === 'DNF') clockClass += ' is-dnf';
+        else if (elapsed >= 12000) clockClass += ' is-warning';
+      }
+    }
+    if (state === S.HOLDING) clockClass += ' is-holding';
+    else if (state === S.READY) clockClass += ' is-ready';
+    else if (penalty === 'DNF' && (state === S.STOPPED || state === S.IDLE)) clockClass += ' is-dnf';
+    else if (penalty === '+2' && (state === S.STOPPED || state === S.IDLE)) clockClass += ' is-plus2';
+
+    if (text !== this._lastClockText) {
+      this.clockEl.textContent = text;
+      this._lastClockText = text;
+    }
+    if (clockClass !== this._lastClockClass) {
+      this.clockEl.className = clockClass;
+      this._lastClockClass = clockClass;
+    }
+  }
+
+  _syncHoldOptions() {
+    const delay = this.store.settings.holdDelayMs;
+    const opts = Array.from(new Set([...HOLD_DELAY_OPTIONS, delay])).sort((a, b) => a - b);
+    const sig = opts.join(',');
+    if (sig !== this._holdOptionsSig) {
+      this._holdOptionsSig = sig;
+      this.holdSelect.innerHTML = opts.map((ms) => `<option value="${ms}">${ms} ms${ms === 300 ? ' (default)' : ''}</option>`).join('');
+    }
+    this.holdSelect.value = String(delay);
+  }
+
+  _syncControls() {
+    const state = this.engine.state;
+    const active = state !== S.IDLE && state !== S.STOPPED;
+    const hydrated = this.hydrated;
+    const settings = this.store.settings;
+
+    for (const [key, btn] of this.toggleBtns) {
+      if (!btn) continue;
+      const on = Boolean(settings[key]);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      btn.classList.toggle('is-active', on);
+      btn.disabled = !hydrated;
+    }
+    this._syncHoldOptions();
+    this.holdSelect.disabled = !hydrated || state === S.RUNNING;
+
+    if (this.manualBtn) {
+      this.manualBtn.disabled = !hydrated || active;
+      this.manualBtn.classList.toggle('is-active', this.manualOpen);
+      this.manualBtn.setAttribute('aria-expanded', this.manualOpen ? 'true' : 'false');
+    }
+
+    const session = this._activeSession();
+    const newest = session.solves[session.solves.length - 1] || null;
+    const solveDisabled = !hydrated || active || !newest;
+    const plusOn = Boolean(newest && newest.penalty === '+2');
+    const dnfOn = Boolean(newest && newest.penalty === 'DNF');
+    this.plusBtn.disabled = solveDisabled;
+    this.dnfBtn.disabled = solveDisabled;
+    this.deleteSolveBtn.disabled = solveDisabled;
+    this.plusBtn.classList.toggle('is-active', plusOn);
+    this.plusBtn.setAttribute('aria-pressed', plusOn ? 'true' : 'false');
+    this.dnfBtn.classList.toggle('is-active', dnfOn);
+    this.dnfBtn.setAttribute('aria-pressed', dnfOn ? 'true' : 'false');
+  }
+
+  _afterStateChange(prev, next, now) {
+    this._syncVisual(now);
+    if (this._shouldAnimate()) this._scheduleFrame();
+    else if (this._raf) {
+      cancelAnimationFrame(this._raf);
+      this._raf = 0;
+    }
+  }
+
+  _pressStart(source) {
+    if (!this.active || !this.hydrated || this.destroyed) return false;
+    if (this._isOverlayOpen()) return false;
+    const prev = this.engine.state;
+    if (prev === S.HOLDING || prev === S.READY || prev === S.RUNNING) return false;
+    if (this.manualOpen) this._closeManual();
+    const now = performance.now();
+    const next = this.engine.press(now);
+    if (next === prev) return false;
+    if (next === S.INSPECTING) {
+      this._warned8 = false;
+      this._warned12 = false;
+    }
+    if (this.store.settings.audioAlerts) this.audio.unlock();
+    this._afterStateChange(prev, next, now);
+    return true;
+  }
+
+  _releaseHold() {
+    const prev = this.engine.state;
+    if (prev !== S.HOLDING && prev !== S.READY) return;
+    const now = performance.now();
+    const res = this.engine.release(now);
+    const next = this.engine.state;
+    this._keyHolding = false;
+    this._pointerHolding = false;
+    if (res && res.started) this._afterStateChange(prev, next, now);
+    else if (next !== prev) this._afterStateChange(prev, next, now);
+  }
+
+  _stopRun() {
+    if (this.engine.state !== S.RUNNING) return;
+    const now = performance.now();
+    const prev = this.engine.state;
+    const result = this.engine.stop(now);
+    if (!result) return;
+    this._keyHolding = false;
+    this._pointerHolding = false;
+    const solve = this._addSolve({
+      timeMs: result.timeMs,
+      penalty: result.penalty,
+      scramble: this.currentScramble,
+      comment: '',
+    });
+    this.lastShownSolveId = solve.id;
+    this._afterStateChange(prev, this.engine.state, now);
+    this._renderSolveData();
+    this._persist();
+  }
+
+  _cancelTimer() {
+    const prev = this.engine.state;
+    if (prev === S.IDLE) return;
+    this.engine.cancel();
+    this._keyHolding = false;
+    this._pointerHolding = false;
+    this._afterStateChange(prev, this.engine.state, performance.now());
+  }
+
+  // ----------------------------------------------------------- pointer/keys
+  _handleStagePointerDown(e) {
+    if (this._isOverlayOpen()) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    if (!this.active || !this.hydrated || this.destroyed) return;
+    // Keep keyboard focus from staying on a select/button while the user is
+    // timing with the pointer, otherwise the next keydown would target it.
+    const activeEl = document.activeElement;
+    if (activeEl && activeEl !== document.body && typeof activeEl.blur === 'function') {
+      activeEl.blur();
+    }
+    if (this.engine.state === S.RUNNING) {
+      this._stopRun();
+      return;
+    }
+    if (this.engine.state === S.HOLDING || this.engine.state === S.READY) return;
+    const started = this._pressStart('pointer');
+    if (started && this.engine.state === S.HOLDING) this._pointerHolding = true;
+  }
+
+  _handlePointerUp() {
+    if (!this._pointerHolding) return;
+    this._pointerHolding = false;
+    if (!this.active || this.destroyed) return;
+    if (this.engine.state === S.HOLDING || this.engine.state === S.READY) this._releaseHold();
+  }
+
+  _handlePointerCancel() {
+    if (!this._pointerHolding) return;
+    this._pointerHolding = false;
+    if (!this.active || this.destroyed) return;
+    this._cancelHoldOnly();
+  }
+
+  _cancelHoldOnly() {
+    const prev = this.engine.state;
+    if (prev !== S.HOLDING && prev !== S.READY) return;
+    this.engine.cancelHold();
+    this._keyHolding = false;
+    this._pointerHolding = false;
+    this._afterStateChange(prev, this.engine.state, performance.now());
+  }
+
+  _handleWindowBlur() {
+    this._keyHolding = false;
+    this._pointerHolding = false;
+    if (!this.active) return;
+    if (this.engine.state === S.HOLDING || this.engine.state === S.READY) this._cancelHoldOnly();
+  }
+
+  _handleKeyDown(e) {
+    if (this.destroyed || !this.active) return;
+    if (document.body.dataset.view !== 'timer') return;
+
+    if (this._isOverlayOpen()) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        this._closeTopOverlay();
+      }
+      return;
+    }
+
+    const key = typeof e.key === 'string' ? e.key : '';
+    const lower = key.toLowerCase();
+
+    if (key === 'Escape') {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (this.engine.state !== S.IDLE && this.engine.state !== S.STOPPED) {
+        e.preventDefault();
+        this._cancelTimer();
+      }
+      return;
+    }
+
+    // While running, any non-modifier key stops the solve immediately - even
+    // if focus happened to remain on an input/select from before the start.
+    if (this.engine.state === S.RUNNING) {
+      if (isModifierKeyEvent(e)) return;
+      e.preventDefault();
+      this._stopRun();
+      return;
+    }
+
+    if (isEditableTarget(e.target)) return;
+
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && lower === 'z') {
+      if (this.engine.state === S.IDLE || this.engine.state === S.STOPPED) {
+        e.preventDefault();
+        this._undo();
+      }
+      return;
+    }
+
+    if (isModifierKeyEvent(e) || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (key === ' ' || e.code === 'Space') {
+      // Keyboard-focused buttons/links keep native Space activation.
+      if (!this._keyHolding && isButtonLikeTarget(e.target)) return;
+      e.preventDefault();
+      if (e.repeat) return;
+      const started = this._pressStart('keyboard');
+      if (started) this._keyHolding = true;
+    }
+  }
+
+  _handleKeyUp(e) {
+    if (this.destroyed || !this.active) return;
+    if (document.body.dataset.view !== 'timer') return;
+    if (e.key !== ' ' && e.code !== 'Space') return;
+    if (!this._keyHolding) return;
+    this._keyHolding = false;
+    if (this._isOverlayOpen()) return;
+    if (this.engine.state === S.HOLDING || this.engine.state === S.READY) {
+      e.preventDefault();
+      this._releaseHold();
+    }
+  }
+
+  // ------------------------------------------------------------ manual entry
+  _toggleManual(force) {
+    const open = force === undefined ? !this.manualOpen : Boolean(force);
+    if (open && !this.hydrated) return;
+    this.manualOpen = open;
+    this.manualForm.hidden = !open;
+    this.manualBtn.classList.toggle('is-active', open);
+    this.manualBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    this.manualError.textContent = '';
+    this.manualInput.removeAttribute('aria-invalid');
+    if (open) {
+      this.manualInput.focus({ preventScroll: true });
+      try { this.manualInput.select(); } catch { /* ignore */ }
+    } else {
+      this.manualInput.value = '';
+      if (document.activeElement === this.manualInput) this.manualInput.blur();
+    }
+  }
+
+  _closeManual() {
+    if (this.manualOpen) this._toggleManual(false);
+  }
+
+  _submitManual(e) {
+    e.preventDefault();
+    if (!this.hydrated) return;
+    const raw = this.manualInput.value;
+    const ms = parseManualTime(raw);
+    if (ms === null) {
+      this.manualError.textContent = 'Enter seconds like 12.34 or minutes like 1:05.21.';
+      this.manualInput.setAttribute('aria-invalid', 'true');
+      return;
+    }
+    this.manualError.textContent = '';
+    this.manualInput.removeAttribute('aria-invalid');
+    if (this.engine.state === S.STOPPED || this.engine.state === S.IDLE) {
+      // Manual entry is only available between solves; keep the engine base
+      // state untouched so the next Space press behaves normally.
+    }
+    const solve = this._addSolve({
+      timeMs: ms,
+      penalty: 'none',
+      scramble: this.currentScramble,
+      comment: '',
+    });
+    this.lastShownSolveId = solve.id;
+    this.manualInput.value = '';
+    this._renderSolveData();
+    this._renderClock(performance.now());
+    this._persist();
+    this._setStatus('Added manual solve', 'info', 1600);
+    this.manualInput.focus({ preventScroll: true });
+  }
+
+  // ------------------------------------------------------------- settings UI
+  _toggleSetting(key) {
+    if (!this.hydrated) return;
+    if (!(key in this.store.settings)) return;
+    const next = !this.store.settings[key];
+    if (key === 'inspection') {
+      if (!next && this.engine.state !== S.IDLE && this.engine.state !== S.STOPPED) this._cancelTimer();
+      this.store.settings.inspection = next;
+      this.engine.configure({ inspection: next });
+    } else {
+      this.store.settings[key] = next;
+    }
+    this._syncVisual(performance.now());
+    this._persist();
+  }
+
+  _setHoldDelay(raw) {
+    if (!this.hydrated) return;
+    const value = Number(raw);
+    if (!Number.isFinite(value)) return;
+    const delay = Math.min(2000, Math.max(50, Math.round(value)));
+    this.store.settings.holdDelayMs = delay;
+    this.engine.configure({ holdDelayMs: delay });
+    this._syncControls();
+    this._persist();
+  }
+
+  // ------------------------------------------------------------- solve data
+  _renderAll() {
+    this._syncVisual(performance.now());
+    this._setScrambleUi();
+    this._renderSolveData();
+  }
+
+  _renderSolveData({ skipDetail = false } = {}) {
+    const active = this._activeSession();
+    this.statsPanel.update(active.solves);
+    this.history.update(active.solves);
+    this.sessionControls.update(this.store.sessions, active.id);
+    if (!skipDetail) this._refreshDetailModal();
+    this._refreshAllSolvesList();
+    this._renderClock(performance.now());
+    this._syncControls();
+  }
+
+  _afterSolveMutation() {
+    this._renderSolveData();
+    this._persist();
+  }
+
+  _applySolveAction(action) {
+    if (!this.hydrated) return;
+    const active = this._activeSession();
+    const newest = active.solves[active.solves.length - 1];
+    if (!newest) return;
+    if (action === 'delete') {
+      this._deleteSolve(newest.id);
+      return;
+    }
+    if (action === '+2' || action === 'DNF') {
+      const next = newest.penalty === action ? 'none' : action;
+      this._changeSolvePenalty(newest.id, next);
+    }
+  }
+
+  _changeSolvePenalty(solveId, penalty) {
+    if (!this.hydrated) return;
+    const found = this._findSolve(solveId);
+    if (!found) return;
+    const next = penaltyFromButton(penalty);
+    if (found.solve.penalty === next) return;
+    this._pushUndo({
+      type: 'penalty',
+      sessionId: found.session.id,
+      solveId,
+      prevPenalty: found.solve.penalty,
+      number: found.number,
+    });
+    found.solve.penalty = next;
+    this._afterSolveMutation();
+  }
+
+  _setSolveComment(solveId, text) {
+    if (!this.hydrated) return;
+    const found = this._findSolve(solveId);
+    if (!found) return;
+    const clean = String(text ?? '').replace(/\r\n?/g, '\n').slice(0, MAX_COMMENT_LENGTH);
+    if (found.solve.comment === clean) return;
+    found.solve.comment = clean;
+    this._renderSolveData({ skipDetail: true });
+    this._schedulePersist();
+  }
+
+  _deleteSolve(solveId) {
+    if (!this.hydrated) return;
+    const found = this._findSolve(solveId);
+    if (!found) return;
+    const wasShown = this.lastShownSolveId === solveId;
+    this._pushUndo({
+      type: 'delete',
+      sessionId: found.session.id,
+      index: found.index,
+      solve: { ...found.solve },
+      wasShown,
+      number: found.number,
+    });
+    found.session.solves.splice(found.index, 1);
+    if (wasShown) this.lastShownSolveId = null;
+    if (this.detailSolve && this.detailSolve.solveId === solveId) this._closeSolveDetail();
+    this._afterSolveMutation();
+    this._setStatus(`Deleted solve #${found.number} · Ctrl+Z to undo`, 'info', 2600);
+  }
+
+  _undo() {
+    let sawEntry = false;
+    while (this.undoStack.length) {
+      const entry = this.undoStack.pop();
+      const session = this.store.sessions.find((s) => s.id === entry.sessionId);
+      if (!session) continue;
+      if (entry.type === 'penalty') {
+        sawEntry = true;
+        const solve = session.solves.find((s) => s.id === entry.solveId);
+        if (!solve) continue;
+        solve.penalty = entry.prevPenalty;
+        this._afterSolveMutation();
+        this._setStatus(`Undid penalty on solve #${entry.number}`, 'info', 2200);
+        return true;
+      }
+      if (entry.type === 'delete') {
+        sawEntry = true;
+        if (session.solves.some((s) => s.id === entry.solve.id)) continue;
+        const at = Math.min(Math.max(0, entry.index), session.solves.length);
+        session.solves.splice(at, 0, { ...entry.solve });
+        if (entry.wasShown && this.store.activeSessionId === session.id) this.lastShownSolveId = entry.solve.id;
+        this._afterSolveMutation();
+        this._setStatus(`Restored solve #${at + 1}`, 'info', 2200);
+        return true;
+      }
+    }
+    this._setStatus(sawEntry ? 'Nothing to undo' : 'Nothing to undo', 'info', 1500);
+    return false;
+  }
+
+  // -------------------------------------------------------------- overlays
+  _openSolveDetail(solveId) {
+    const found = this._findSolve(solveId);
+    if (!found) return;
+    this.detailSolve = { solveId, number: found.number };
+    this.detailModal.open(found.solve, found.number);
+  }
+
+  _closeSolveDetail() {
+    if (!this.detailModal?.isOpen && !this.detailSolve) return;
+    this.detailModal.close();
+    this.detailSolve = null;
+    if (this._persistDelay) this._persist();
+  }
+
+  _refreshDetailModal() {
+    if (!this.detailSolve || !this.detailModal?.isOpen) return;
+    const found = this._findSolve(this.detailSolve.solveId);
+    if (!found) {
+      this._closeSolveDetail();
+      return;
+    }
+    this.detailSolve.number = found.number;
+    this.detailModal.updateSolve(found.solve, found.number);
+  }
+
+  _openInSolver(scramble) {
+    const text = String(scramble ?? '').trim();
+    if (!text || !this.onOpenInSolver) return;
+    this._closeAllOverlays();
+    this._closeExpandedPreview();
+    this.onOpenInSolver(text);
+  }
+
+  _openAllSolves() {
+    if (!this.hydrated || !this.allSolvesEl) return;
+    this.allSolvesEl.hidden = false;
+    this._renderAllSolves();
+    const card = this.allSolvesEl.querySelector('.timer-all-card');
+    if (card && typeof card.focus === 'function') card.focus({ preventScroll: true });
+  }
+
+  _closeAllSolves() {
+    if (!this.allSolvesEl) return;
+    if (this.detailModal?.isOpen && this.detailSolve) this._closeSolveDetail();
+    this.allSolvesEl.hidden = true;
+    this.allSolvesEl.innerHTML = '';
+  }
+
+  _refreshAllSolvesList() {
+    if (!this.allSolvesEl || this.allSolvesEl.hidden) return;
+    this._renderAllSolves();
+  }
+
+  _renderAllSolves() {
+    if (!this.allSolvesEl || this.allSolvesEl.hidden) return;
+    const active = this._activeSession();
+    const oldList = this.allSolvesEl.querySelector('[data-all-list]');
+    const scrollTop = oldList ? oldList.scrollTop : 0;
+    const total = active.solves.length;
+    const rows = active.solves.slice().reverse().map((solve, idx) => {
+      const number = total - idx;
+      const result = formatSolveResult(solve);
+      const classes = ['timer-all-row'];
+      if (solve.penalty === 'DNF') classes.push('is-dnf');
+      else if (solve.penalty === '+2') classes.push('is-plus2');
+      const scramble = String(solve.scramble || '').trim();
+      return `<button class="${classes.join(' ')}" data-all-solve-id="${escapeHtml(solve.id)}" type="button">
+        <span class="timer-all-row-num">#${number}</span>
+        <span class="timer-all-row-result">${escapeHtml(result)}</span>
+        <span class="timer-all-row-scramble" title="${escapeHtml(scramble || 'No scramble recorded')}">${escapeHtml(scramble || 'No scramble recorded')}</span>
+        <span class="timer-all-row-date">${escapeHtml(formatTimestamp(solve.timestamp))}</span>
+      </button>`;
+    }).join('');
+    this.allSolvesEl.innerHTML = `<div class="timer-modal-backdrop" data-all-backdrop>
+      <div class="timer-modal-card timer-all-card" role="dialog" aria-modal="true" aria-label="All solves" tabindex="-1">
+        <div class="timer-all-head">
+          <div>
+            <div class="timer-modal-eyebrow">Session</div>
+            <h2>All solves</h2>
+            <div class="timer-all-sub">${escapeHtml(active.name)} · ${total} solve${total === 1 ? '' : 's'} · newest first</div>
+          </div>
+          <button class="timer-modal-close timer-all-close" data-all-close type="button" aria-label="Close all solves">×</button>
+        </div>
+        <div class="timer-all-list" data-all-list>
+          ${rows || '<div class="timer-all-empty">No solves in this session yet.</div>'}
+        </div>
+      </div>
+    </div>`;
+    const newList = this.allSolvesEl.querySelector('[data-all-list]');
+    if (newList) newList.scrollTop = scrollTop;
+  }
+
+  // --------------------------------------------------------------- sessions
+  _selectSession(id) {
+    if (!this.hydrated) return;
+    if (!this.store.sessions.some((s) => s.id === id)) return;
+    if (this.store.activeSessionId === id) {
+      this.sessionControls.update(this.store.sessions, id);
+      return;
+    }
+    if (this.engine.state !== S.IDLE) this._cancelTimer();
+    this._closeAllOverlays();
+    this._closeExpandedPreview();
+    this._closeManual();
+    this.store.activeSessionId = id;
+    this.lastShownSolveId = null;
+    this._renderAll();
+    this._persist();
+  }
+
+  _createSession() {
+    if (!this.hydrated) return;
+    if (this.store.sessions.length >= MAX_TIMER_SESSIONS) {
+      this._setStatus(`Session limit reached (${MAX_TIMER_SESSIONS}). Delete a session to add another.`, 'warn', 3200);
+      return;
+    }
+    const usedIds = new Set(this.store.sessions.map((s) => s.id));
+    let n = 1;
+    while (usedIds.has(`session-${n}`)) n++;
+    const usedNames = new Set(this.store.sessions.map((s) => s.name));
+    let nameN = n;
+    let name = `Session ${nameN}`;
+    while (usedNames.has(name)) {
+      nameN++;
+      name = `Session ${nameN}`;
+    }
+    const session = { id: `session-${n}`, name, createdAt: Date.now(), solves: [] };
+    if (this.engine.state !== S.IDLE) this._cancelTimer();
+    this._closeAllOverlays();
+    this._closeExpandedPreview();
+    this._closeManual();
+    this.store.sessions.push(session);
+    this.store.activeSessionId = session.id;
+    this.lastShownSolveId = null;
+    this._renderAll();
+    this._persist();
+    this._setStatus(`Created ${name}`, 'info', 1800);
+  }
+
+  _renameSession(id, rawName) {
+    if (!this.hydrated) return;
+    const session = this.store.sessions.find((s) => s.id === id);
+    if (!session) return;
+    const name = String(rawName ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (!name || name === session.name) return;
+    session.name = name;
+    this._renderSolveData();
+    this._persist();
+  }
+
+  _deleteSession(id) {
+    if (!this.hydrated) return;
+    if (this.store.sessions.length <= 1) {
+      this._setStatus('Keep at least one session.', 'warn', 1800);
+      return;
+    }
+    const index = this.store.sessions.findIndex((s) => s.id === id);
+    if (index < 0) return;
+    if (this.engine.state !== S.IDLE) this._cancelTimer();
+    this._closeAllOverlays();
+    this._closeExpandedPreview();
+    this._closeManual();
+    const [removed] = this.store.sessions.splice(index, 1);
+    if (this.store.activeSessionId === id) {
+      const next = this.store.sessions[Math.min(index, this.store.sessions.length - 1)];
+      this.store.activeSessionId = next.id;
+      this.lastShownSolveId = null;
+    }
+    this._renderAll();
+    this._persist();
+    this._setStatus(`Deleted ${removed.name}`, 'info', 2000);
+  }
+}

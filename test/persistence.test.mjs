@@ -53,7 +53,9 @@ function fresh(relPath, label) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cubesolver-storage-'));
   try {
     const store = createStorage(dir);
-    eq(Object.keys(STORES).sort(), ['libraryProgress', 'preferences', 'settings', 'uiState', 'windowState'], 'known store keys');
+    eq(Object.keys(STORES).sort(), ['libraryProgress', 'preferences', 'settings', 'timer', 'uiState', 'windowState'], 'known store keys');
+    eq(STORES.timer.file, 'timer.json', 'timer store uses timer.json');
+    eq(STORES.timer.maxBytes, 4 * 1024 * 1024, 'timer store allows a 4 MB solve history');
     for (const key of Object.keys(STORES)) {
       ok(path.dirname(store.fileFor(key)) === path.resolve(dir), `${key} lives inside the userData directory`);
     }
@@ -79,6 +81,14 @@ function fresh(relPath, label) {
     eq(store.save('missing', {}).ok, false, 'unknown store key rejected on save');
     eq(store.load('missing').ok, false, 'unknown store key rejected on load');
     ok(Object.isFrozen(store), 'storage object is frozen');
+
+    // Dedicated timer store round-trips separately from library progress.
+    eq(store.save('timer', { version: 1, sessions: [] }), { ok: true }, 'timer store save succeeds');
+    eq(store.load('timer'), { ok: true, exists: true, data: { version: 1, sessions: [] } }, 'timer store round-trips');
+    ok(store.fileFor('timer').endsWith('timer.json'), 'timer store writes timer.json');
+    eq(store.save('timer', { blob: 'x'.repeat(4 * 1024 * 1024) }).ok, false, 'timer store rejects >4 MB payload');
+    eq(store.load('timer').data, { version: 1, sessions: [] }, 'rejected oversized timer save leaves previous file');
+    eq(store.load('libraryProgress').data.learned.f2l, ['F2L 1', 'F2L 2'], 'timer saves never touch library progress');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -401,9 +411,11 @@ try {
   ok(/if \(!app\.isPackaged\) return;/.test(main), 'auto updater only initialises when packaged');
   ok(!main.includes("require('./preferences"), 'main has no legacy preference file store');
   const preload = fs.readFileSync(path.join(root, 'electron', 'preload.cjs'), 'utf8');
-  for (const api of ['loadLibraryProgress', 'saveLibraryProgress', 'loadSettings', 'saveSettings', 'loadPreferences', 'savePreferences', 'loadUiState', 'saveUiState', 'flushStorage', 'checkForUpdates', 'restartAndInstall', 'onUpdateStatus']) {
+  for (const api of ['loadLibraryProgress', 'saveLibraryProgress', 'loadSettings', 'saveSettings', 'loadPreferences', 'savePreferences', 'loadTimerData', 'saveTimerData', 'loadUiState', 'saveUiState', 'flushStorage', 'checkForUpdates', 'restartAndInstall', 'onUpdateStatus']) {
     ok(preload.includes(api), `preload exposes ${api}`);
   }
+  ok(main.includes("ipcMain.handle('timer:load'"), 'main handles timer:load');
+  ok(main.includes("ipcMain.handle('timer:save'"), 'main handles timer:save');
   ok(fs.existsSync(path.join(root, '.github', 'workflows', 'release.yml')), 'release workflow exists');
   const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'release.yml'), 'utf8');
   ok(/tags:\s*\n\s*- 'v\*'/.test(workflow), 'workflow triggers on v* tags');

@@ -11,6 +11,7 @@ import { invertMove, parseAlg } from '../core/cubeState.js';
 import { caseAlgorithms, caseLabel } from '../features/algorithms/data/index.js';
 import { LIBRARY_COLOR_MAP, F2L_TARGET_CUBIE_KEYS, buildAlgorithmStates } from '../features/algorithms/caseState.js';
 import { willMoveCubieIds } from '../app/model.js';
+import { sanitizePreferences } from '../core/preferences.js';
 import { blurOnPointer, clamp, escapeHtml } from '../features/algorithms/util.js';
 
 const LOOP_RESTART_DELAY = 650;
@@ -59,6 +60,7 @@ export class FollowAlongView {
     this.getCustomAlgs = typeof options.getCustomAlgs === 'function' ? options.getCustomAlgs : () => [];
     this.addCustomAlg = typeof options.addCustomAlg === 'function' ? options.addCustomAlg : () => ({ ok: false, error: 'Saving is unavailable.' });
     this.onOrbit = typeof options.onOrbit === 'function' ? options.onOrbit : () => {};
+    this.preferences = sanitizePreferences(options.preferences);
 
     this.destroyed = false;
     this.moves = [];
@@ -98,6 +100,14 @@ export class FollowAlongView {
     this._syncLearned();
     this._syncHighlightPill();
     if (typeof this.root.focus === 'function') this.root.focus({ preventScroll: true });
+  }
+
+  /** Apply new app preferences (cube style / reduced motion) while following. */
+  setPreferences(preferences) {
+    const next = sanitizePreferences(preferences);
+    const prev = this.preferences;
+    this.preferences = next;
+    if (next.cubeStyle !== prev.cubeStyle) this.cubeView?.setCubeStyle?.(next.cubeStyle);
   }
 
   _subgroupText() {
@@ -274,6 +284,7 @@ export class FollowAlongView {
     try {
       this.cubeView = new CubeView(this.cubeMount, {
         colorMap: LIBRARY_COLOR_MAP,
+        cubeStyle: this.preferences.cubeStyle,
         onOrbit: () => {
           this.tooltips?.hideNow?.();
           this.onOrbit();

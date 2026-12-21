@@ -15,6 +15,7 @@ const STORES = Object.freeze({
   libraryProgress: Object.freeze({ file: 'library-progress.json', maxBytes: 256 * 1024 }),
   settings: Object.freeze({ file: 'settings.json', maxBytes: 128 * 1024 }),
   preferences: Object.freeze({ file: 'preferences.json', maxBytes: 64 * 1024 }),
+  timer: Object.freeze({ file: 'timer.json', maxBytes: 4 * 1024 * 1024 }),
   uiState: Object.freeze({ file: 'ui-state.json', maxBytes: 64 * 1024 }),
   windowState: Object.freeze({ file: 'window-state.json', maxBytes: 16 * 1024 }),
 });

@@ -27,7 +27,15 @@ const CUBIE_SIZE = 1.0;
 const CUBIE_RADIUS = 0.065;
 const STICKER_SIZE = 0.80;
 const STICKER_RADIUS = 0.10;
+// Stickerless plastic tiles are flush to the cubie face and almost fill it,
+// leaving just a narrow dark seam between neighbouring pieces.
+const STICKERLESS_SIZE = 0.972;
+const STICKERLESS_RADIUS = 0.085;
 const HALF = CUBIE_SIZE / 2;
+const STICKER_OFFSET = HALF + 0.003;
+const STICKERLESS_OFFSET = HALF + 0.0012;
+const RING_OFFSET = HALF + 0.0045;
+const STICKERLESS_RING_OFFSET = HALF + 0.0027;
 const HIGHLIGHT_COLOR = 0x3ecf8e;
 const HIGHLIGHT_FADE_MS = 170;
 const RING_INSET = 0.04;
@@ -108,6 +116,7 @@ export class CubeView {
     this.container = container;
     this.onOrbit = opts.onOrbit || null;
     this.colorMap = opts.colorMap || CUBE_COLORS;
+    this.cubeStyle = opts.cubeStyle === 'stickerless' ? 'stickerless' : 'stickered';
     this.highlightColor = new THREE.Color(HIGHLIGHT_COLOR);
     // Preview viewer uses the same cube renderer with interaction off, an
     // optional pointer-driven cursor tilt, on-demand activation and framing.
@@ -234,17 +243,34 @@ export class CubeView {
 
   _buildCubies() {
     const bodyGeo = new RoundedBoxGeometry(CUBIE_SIZE, CUBIE_SIZE, CUBIE_SIZE, 4, CUBIE_RADIUS);
-    // Rounded-square sticker: flat, slightly raised above the plastic.
-    const stickerGeo = new THREE.ShapeGeometry(roundedRectShape(STICKER_SIZE, STICKER_RADIUS), 6);
-    // Outline ring: outer edge matches the sticker exactly, with a rounded
-    // hole leaving a clean accent border on the sticker's rim.
-    const ringShape = roundedRectShape(STICKER_SIZE, STICKER_RADIUS);
-    ringShape.holes.push(roundedRect(
-      new THREE.Path(),
-      STICKER_SIZE - RING_INSET * 2,
-      Math.max(0.02, STICKER_RADIUS - RING_INSET),
-    ));
-    const ringGeo = new THREE.ShapeGeometry(ringShape, 6);
+    const ringShapeFor = (size, radius) => {
+      // Outline ring: outer edge matches the tile exactly, with a rounded
+      // hole leaving a clean accent border on the tile's rim.
+      const shape = roundedRectShape(size, radius);
+      shape.holes.push(roundedRect(
+        new THREE.Path(),
+        size - RING_INSET * 2,
+        Math.max(0.02, radius - RING_INSET),
+      ));
+      return new THREE.ShapeGeometry(shape, 6);
+    };
+    // Both tile styles share one cubie body; switching style swaps the tile
+    // geometry and its height above the plastic without rebuilding the cube.
+    this._tileGeos = {
+      stickered: {
+        sticker: new THREE.ShapeGeometry(roundedRectShape(STICKER_SIZE, STICKER_RADIUS), 6),
+        ring: ringShapeFor(STICKER_SIZE, STICKER_RADIUS),
+        stickerOffset: STICKER_OFFSET,
+        ringOffset: RING_OFFSET,
+      },
+      stickerless: {
+        sticker: new THREE.ShapeGeometry(roundedRectShape(STICKERLESS_SIZE, STICKERLESS_RADIUS), 6),
+        ring: ringShapeFor(STICKERLESS_SIZE, STICKERLESS_RADIUS),
+        stickerOffset: STICKERLESS_OFFSET,
+        ringOffset: STICKERLESS_RING_OFFSET,
+      },
+    };
+    const metrics = this._tileGeos[this.cubeStyle];
     const zAxis = new THREE.Vector3(0, 0, 1);
 
     const addCubie = (key, localNormals) => {
@@ -286,13 +312,13 @@ export class CubeView {
           depthTest: true,
           depthWrite: true,
         });
-        const sticker = new THREE.Mesh(stickerGeo, stickerMat);
-        sticker.position.copy(n).multiplyScalar(HALF + 0.003);
+        const sticker = new THREE.Mesh(metrics.sticker, stickerMat);
+        sticker.position.copy(n).multiplyScalar(metrics.stickerOffset);
         sticker.quaternion.copy(q);
         group.add(sticker);
         stickers.push({ mesh: sticker, face, mat: stickerMat, brightColor, dimColor, blackoutColor });
-        const ring = new THREE.Mesh(ringGeo, ringMat);
-        ring.position.copy(n).multiplyScalar(HALF + 0.0045);
+        const ring = new THREE.Mesh(metrics.ring, ringMat);
+        ring.position.copy(n).multiplyScalar(metrics.ringOffset);
         ring.quaternion.copy(q);
         ring.visible = false;
         group.add(ring);
@@ -561,6 +587,29 @@ export class CubeView {
     }
   }
 
+  /** Switch between a classic stickered cube and a stickerless plastic cube. */
+  setCubeStyle(style = 'stickered') {
+    const next = style === 'stickerless' ? 'stickerless' : 'stickered';
+    if (this.cubeStyle === next) return;
+    this.cubeStyle = next;
+    const metrics = this._tileGeos && this._tileGeos[next];
+    if (!metrics) return;
+    for (const c of this.cubies.values()) {
+      for (let i = 0; i < c.stickers.length; i++) {
+        const mesh = c.stickers[i].mesh;
+        const dir = _v.copy(mesh.position).normalize();
+        mesh.geometry = metrics.sticker;
+        mesh.position.copy(dir).multiplyScalar(metrics.stickerOffset);
+        const ring = c.rings[i];
+        if (ring) {
+          ring.geometry = metrics.ring;
+          ring.position.copy(dir).multiplyScalar(metrics.ringOffset);
+        }
+      }
+    }
+    this._needsRender = true;
+  }
+
   /** Snap all cubies to the given facelet string (no animation). */
   setFacelets(facelets, highlightKeys = null) {
     const model = cubiesByHome(facelets);
@@ -774,6 +823,10 @@ export class CubeView {
         else obj.material.dispose();
       }
     });
+    for (const metrics of Object.values(this._tileGeos || {})) {
+      metrics.sticker?.dispose();
+      metrics.ring?.dispose();
+    }
     // Release the WebGL context immediately (shared preview must never leave
     // a stale context behind if the library view is torn down).
     this.renderer.forceContextLoss?.();

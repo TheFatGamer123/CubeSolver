@@ -20,6 +20,7 @@ import {
 import { caseDisplay, renderCaseModal } from './library.js';
 import { createTooltips } from './tooltip.js';
 import { AlgorithmsView } from '../features/algorithms/AlgorithmsView.js';
+import { TimerView } from '../features/timer/TimerView.js';
 
 const SOLVED_FACELETS = FACE_ORDER.map((f) => f.repeat(9)).join('');
 const TONE_BY_TYPE = { cross: 'cross', f2l: 'f2l', oll: 'oll', pll: 'pll' };
@@ -52,7 +53,7 @@ const els = {
   btnSettingsClose: $('btn-settings-close'), btnSettingsCancel: $('btn-settings-cancel'),
   btnSettingsReset: $('btn-settings-reset'), btnSettingsApply: $('btn-settings-apply'),
   modal: $('modal'), modalBackdrop: $('modal-backdrop'),
-  modeTabs: $('mode-tabs'), solverView: $('solver-view'), algorithmsView: $('algorithms-view'),
+  modeTabs: $('mode-tabs'), solverView: $('solver-view'), algorithmsView: $('algorithms-view'), timerView: $('timer-view'),
   modeButtons: [...document.querySelectorAll('#mode-tabs [data-mode]')],
   updateToast: $('update-toast'),
   updateTitle: document.querySelector('#update-toast [data-update-title]'),
@@ -89,6 +90,9 @@ const state = {
 let cubeView = null;
 let tooltips = null;
 let algorithmsView = null;
+let timerView = null;
+let pendingTimerScramble = null;
+let pendingTimerSolveTimer = 0;
 let playbackToken = 0;
 let animTarget = null; // move index an in-flight animation will land on
 let goalIndex = null; // manual target state queued by stepping or a chip jump
@@ -118,7 +122,9 @@ function applyPreferences(next, { persist = false } = {}) {
   const clean = sanitizePreferences(next);
   state.preferences = clean;
   document.documentElement.classList.toggle('reduce-motion', clean.reduceMotion);
+  try { cubeView?.setCubeStyle?.(clean.cubeStyle); } catch (err) { console.warn('Cube style update failed:', err); }
   algorithmsView?.setPreferences?.(clean);
+  timerView?.setPreferences?.(clean);
   if (persist) {
     savePreferences(clean).then((res) => {
       if (res && res.ok === false) console.warn('Preferences were not saved:', res.error);
@@ -228,6 +234,7 @@ function dismissUpdateToast() {
 async function flushAllSaves() {
   const jobs = [flushPreferences(), flushSettings(), flushUi()];
   if (algorithmsView && typeof algorithmsView.flush === 'function') jobs.push(algorithmsView.flush());
+  if (timerView && typeof timerView.flush === 'function') jobs.push(timerView.flush());
   try { await Promise.allSettled(jobs); } catch { /* each queue handles its own errors */ }
   try { await window.cubesolver?.flushStorage?.(); } catch (err) { console.warn('Storage flush failed:', err); }
 }
@@ -1945,9 +1952,49 @@ function setSolvingUI(on) {
   syncScrambleButtons();
 }
 
+// Cancel a queued Timer -> Solver request (if any) before a user-initiated solve.
+function cancelQueuedSolverScramble() {
+  if (pendingTimerSolveTimer) {
+    clearTimeout(pendingTimerSolveTimer);
+    pendingTimerSolveTimer = 0;
+  }
+  pendingTimerScramble = null;
+}
+
+// "Open in Solver" from the Timer: switch tabs, load the scramble and wait for
+// any in-flight solver run to finish before starting the new one.
+function queueScrambleInSolver(rawText) {
+  const scramble = String(rawText ?? '').replace(/\s+/g, ' ').trim();
+  if (!scramble) return;
+  cancelQueuedSolverScramble();
+  setAppView('solver');
+  els.input.value = scramble;
+  state.error = null;
+  renderError();
+  if (!state.solving) {
+    solveScramble(scramble);
+    return;
+  }
+  pendingTimerScramble = scramble;
+  const wait = () => {
+    pendingTimerSolveTimer = 0;
+    if (!pendingTimerScramble) return;
+    if (state.solving) {
+      pendingTimerSolveTimer = setTimeout(wait, 80);
+      return;
+    }
+    const target = pendingTimerScramble;
+    pendingTimerScramble = null;
+    if (String(els.input.value || '').trim() !== target) return;
+    solveScramble(target);
+  };
+  pendingTimerSolveTimer = setTimeout(wait, 80);
+}
+
 // Generate a fresh WCA scramble with TNoodle, then solve it.
 async function generateAndSolve() {
   if (state.generating || state.solving) return;
+  cancelQueuedSolverScramble();
   state.generating = true;
   state.error = null;
   renderError();
@@ -2188,7 +2235,11 @@ function positionModeThumb() {
 }
 
 function setAppView(view, options = {}) {
-  const next = view === 'algorithms' && algorithmsView ? 'algorithms' : 'solver';
+  const next = view === 'algorithms' && algorithmsView
+    ? 'algorithms'
+    : view === 'timer' && timerView
+      ? 'timer'
+      : 'solver';
   if (next === state.view && !options.force) {
     positionModeThumb();
     return;
@@ -2206,18 +2257,25 @@ function setAppView(view, options = {}) {
 
   if (els.solverView) els.solverView.hidden = next !== 'solver';
   if (els.algorithmsView) els.algorithmsView.hidden = next !== 'algorithms';
+  if (els.timerView) els.timerView.hidden = next !== 'timer';
+
+  if (next !== 'solver' && prev === 'solver') {
+    if (isModalOpen()) closeModal();
+    if (isDrawerOpen()) closeSettings();
+    if (state.playing || goalIndex !== null) pause();
+    tooltips?.hideNow?.();
+  }
 
   if (next === 'algorithms') {
-    if (prev === 'solver') {
-      if (isModalOpen()) closeModal();
-      if (isDrawerOpen()) closeSettings();
-      if (state.playing || goalIndex !== null) pause();
-      tooltips?.hideNow?.();
-    }
+    timerView?.hide?.();
     algorithmsView?.show?.();
+  } else if (next === 'timer') {
+    algorithmsView?.hide?.();
+    timerView?.show?.();
   } else {
     algorithmsView?.hide?.();
-    if (prev === 'algorithms' && cubeView && typeof cubeView.resize === 'function') {
+    timerView?.hide?.();
+    if ((prev === 'algorithms' || prev === 'timer') && cubeView && typeof cubeView.resize === 'function') {
       requestAnimationFrame(() => { try { cubeView.resize(); } catch (err) { /* ignore */ } });
     }
   }
@@ -2245,6 +2303,7 @@ function bindEvents() {
   els.form.addEventListener('submit', (e) => {
     e.preventDefault();
     blurOnPointer(e, els.btnSolve);
+    cancelQueuedSolverScramble();
     solveScramble(els.input.value);
   });
   els.btnGenerate.addEventListener('click', (e) => {
@@ -2368,7 +2427,7 @@ function bindEvents() {
   });
 
   document.addEventListener('keydown', (e) => {
-    if (document.body.dataset.view === 'algorithms') return;
+    if (document.body.dataset.view !== 'solver') return;
     if (e.key === 'Escape') {
       if (isModalOpen()) { closeModal(); return; }
       if (isDrawerOpen()) { closeSettings(); return; }
@@ -2448,11 +2507,25 @@ async function init() {
 
   bindEvents();
   bindUpdateUi();
+  window.addEventListener('pagehide', () => { flushAllSaves(); });
   algorithmsView = new AlgorithmsView(els.algorithmsView, {
     tooltips,
     preferences: state.preferences,
     getHighlight: () => state.highlight,
     setHighlight: (on) => setHighlight(Boolean(on)),
+  });
+  timerView = new TimerView(els.timerView, {
+    tooltips,
+    preferences: state.preferences,
+    generateScramble: async () => {
+      try {
+        return await requestTnoodleScramble();
+      } catch {
+        // Browser/dev fallback: TimerView generates a local 20-move scramble.
+        return '';
+      }
+    },
+    onOpenInSolver: (scramble) => queueScrambleInSolver(scramble),
   });
   setAppView('solver', { silent: true });
   syncUpdateUi();

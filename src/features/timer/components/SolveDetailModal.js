@@ -1,0 +1,126 @@
+// Solve detail overlay: scramble, date, editable note, +2 / DNF / Delete and
+// Open in Solver. Owned by TimerView; Timer keyboard shortcuts pause while open.
+import { formatSolveResult, formatTime } from '../timerEngine.js';
+import { escapeHtml, formatTimestamp, blurOnPointer } from '../util.js';
+
+function penaltyNote(solve) {
+  if (solve.penalty === 'DNF') return 'DNF penalty';
+  if (solve.penalty === '+2') return '+2 penalty (2.00 s added)';
+  return 'No penalty';
+}
+
+export class SolveDetailModal {
+  constructor(host, handlers = {}) {
+    this.host = host;
+    this.onClose = handlers.onClose || (() => {});
+    this.onPenalty = handlers.onPenalty || (() => {});
+    this.onDelete = handlers.onDelete || (() => {});
+    this.onComment = handlers.onComment || (() => {});
+    this.onOpenInSolver = handlers.onOpenInSolver || (() => {});
+    this.isOpen = false;
+    this.solve = null;
+    this.solveNumber = 0;
+
+    this.host.addEventListener('click', (e) => {
+      if (!this.isOpen) return;
+      if (e.target === this.host.firstElementChild || e.target.closest('[data-modal-close]')) {
+        this.onClose();
+        return;
+      }
+      const penaltyBtn = e.target.closest('[data-penalty]');
+      if (penaltyBtn && this.solve) {
+        blurOnPointer(e, penaltyBtn);
+        const next = this.solve.penalty === penaltyBtn.dataset.penalty ? 'none' : penaltyBtn.dataset.penalty;
+        this.onPenalty(this.solve.id, next);
+        return;
+      }
+      const deleteBtn = e.target.closest('[data-delete]');
+      if (deleteBtn && this.solve) {
+        blurOnPointer(e, deleteBtn);
+        this.onDelete(this.solve.id);
+        return;
+      }
+      const openBtn = e.target.closest('[data-open-solver]');
+      if (openBtn && this.solve) {
+        blurOnPointer(e, openBtn);
+        if (this.solve.scramble) this.onOpenInSolver(this.solve.scramble);
+      }
+    });
+
+    this.host.addEventListener('input', (e) => {
+      const note = e.target.closest('[data-note-input]');
+      if (note && this.solve) this.onComment(this.solve.id, note.value);
+    });
+  }
+
+  open(solve, solveNumber = 0) {
+    if (!solve) return;
+    this.solve = solve;
+    this.solveNumber = solveNumber;
+    this.isOpen = true;
+    this._render();
+    const card = this.host.querySelector('.timer-solve-modal');
+    if (card && typeof card.focus === 'function') card.focus({ preventScroll: true });
+  }
+
+  updateSolve(solve, solveNumber = this.solveNumber) {
+    if (!this.isOpen || !solve) return;
+    this.solve = solve;
+    this.solveNumber = solveNumber;
+    const active = document.activeElement;
+    // Re-rendering a penalty change should not steal focus from the note
+    // field if the user was typing there; only refresh the penalty buttons and
+    // the big result when needed.
+    const note = this.host.querySelector('[data-note-input]');
+    const noteHadFocus = active && note && active === note;
+    const selectionStart = noteHadFocus ? note.selectionStart : null;
+    const selectionEnd = noteHadFocus ? note.selectionEnd : null;
+    this._render();
+    if (noteHadFocus) {
+      const nextNote = this.host.querySelector('[data-note-input]');
+      if (nextNote) {
+        nextNote.focus({ preventScroll: true });
+        try { nextNote.setSelectionRange(selectionStart, selectionEnd); } catch { /* ignore */ }
+      }
+    }
+  }
+
+  _render() {
+    const solve = this.solve;
+    if (!solve) {
+      this.host.innerHTML = '';
+      return;
+    }
+    const result = formatSolveResult(solve);
+    const raw = formatTime(solve.timeMs);
+    const scramble = String(solve.scramble || '').trim();
+    const date = formatTimestamp(solve.timestamp);
+    const plusActive = solve.penalty === '+2';
+    const dnfActive = solve.penalty === 'DNF';
+    this.host.innerHTML = `<div class="timer-modal-backdrop" data-solve-backdrop>
+      <div class="timer-modal-card timer-solve-modal" role="dialog" aria-modal="true" aria-label="Solve details" tabindex="-1">
+        <button class="timer-modal-close" data-modal-close type="button" aria-label="Close solve details">×</button>
+        <div class="timer-modal-eyebrow">Solve #${this.solveNumber}</div>
+        <div class="timer-solve-big${solve.penalty === 'DNF' ? ' is-dnf' : ''}">${escapeHtml(result)}</div>
+        <div class="timer-solve-sub">${escapeHtml(raw)} raw · ${escapeHtml(penaltyNote(solve))} · ${escapeHtml(date)}</div>
+        <div class="timer-detail-label">Scramble</div>
+        <div class="timer-detail-scramble${scramble ? '' : ' is-empty'}">${escapeHtml(scramble || 'No scramble recorded for this solve.')}</div>
+        <label class="timer-detail-label" for="timer-note-input">Note</label>
+        <textarea id="timer-note-input" class="timer-note-input" data-note-input rows="3" maxlength="1000" placeholder="Add a note about this solve…">${escapeHtml(solve.comment || '')}</textarea>
+        <div class="timer-detail-actions">
+          <button class="timer-chip-btn${plusActive ? ' is-active' : ''}" data-penalty="+2" type="button" aria-pressed="${plusActive ? 'true' : 'false'}">+2</button>
+          <button class="timer-chip-btn${dnfActive ? ' is-active' : ''}" data-penalty="DNF" type="button" aria-pressed="${dnfActive ? 'true' : 'false'}">DNF</button>
+          <button class="timer-chip-btn timer-chip-danger" data-delete type="button">Delete</button>
+          <span class="spacer"></span>
+          <button class="btn btn-primary btn-sm" data-open-solver type="button"${scramble ? '' : ' disabled'}>Open in Solver</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  close() {
+    this.isOpen = false;
+    this.solve = null;
+    this.host.innerHTML = '';
+  }
+}

@@ -163,6 +163,9 @@ export class CaseHoverPreview {
     if (this.cubeView && next.libraryPreview.motion !== prev.libraryPreview.motion) {
       this.cubeView.setIdleMotion(next.libraryPreview.motion);
     }
+    if (this.cubeView && next.cubeStyle !== prev.cubeStyle) {
+      this.cubeView.setCubeStyle(next.cubeStyle);
+    }
     if (next.libraryPreview.motion !== 'tilt' || next.reduceMotion) {
       this._resetCardTilt();
     }
@@ -281,6 +284,7 @@ export class CaseHoverPreview {
     try {
       this.cubeView = new CubeView(this.cubeMount, {
         colorMap: LIBRARY_COLOR_MAP,
+        cubeStyle: this.preferences.cubeStyle,
         interactive: false,
         active: false,
         idleMotion: this.preferences.libraryPreview.motion,
