@@ -1,0 +1,20 @@
+node_modules/
+dist/
+release/
+rust/target/
+
+# Environment / local secret files
+.env
+.env.*
+*.local
+*.pem
+*.pfx
+*.key
+
+# Logs and editor/OS noise
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

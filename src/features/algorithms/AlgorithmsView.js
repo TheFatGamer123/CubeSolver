@@ -1,0 +1,616 @@
+// CFOP Algorithm Library browser.
+//
+// Top stage tabs (F2L / OLL / PLL), compact search + All/Learned/To Learn
+// filter, collapsible groups and a responsive icon grid of static SVG cards.
+// Clicking a card opens FollowAlongView in place of the library. Progress
+// (learned cases + custom algorithms) is saved through core/storage.js.
+import {
+  LIBRARY_STAGES,
+  LIBRARY_STAGE_BY_KEY,
+  LIBRARY_TOTAL_CASES,
+  caseAlgorithms,
+  caseMatchesQuery,
+  normalizeQuery,
+} from './data/index.js';
+import { buildAlgorithmStates } from './caseState.js';
+import {
+  emptyLibraryProgress, loadLibraryProgress, saveLibraryProgress, sanitizeLibraryProgress,
+} from '../../core/storage.js';
+import { parseAlg, centersReturnHome } from '../../core/cubeState.js';
+import { CaseCard } from '../../components/CaseCard.js';
+import { FollowAlongView } from '../../components/FollowAlongView.js';
+import { CaseHoverPreview } from './CaseHoverPreview.js';
+import { sanitizePreferences } from '../../core/preferences.js';
+import { blurOnPointer, escapeHtml } from './util.js';
+import './algorithms.css';
+
+const MAX_CUSTOM_ALGS = 8;
+const MAX_ALG_CHARS = 400;
+const STAGE_ORDER = LIBRARY_STAGES.map((s) => s.key);
+const CHEVRON = '<svg class="alg-cat-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+export class AlgorithmsView {
+  constructor(container, options = {}) {
+    this.container = container;
+    this.tooltips = options.tooltips || null;
+    this.getHighlight = typeof options.getHighlight === 'function' ? options.getHighlight : () => true;
+    this.setHighlight = typeof options.setHighlight === 'function' ? options.setHighlight : () => {};
+    this.active = false;
+    this.destroyed = false;
+    this.stage = 'f2l';
+    this.query = '';
+    this.filter = 'all';
+    this.collapsed = new Set(); // "stage:group"
+    this.progress = emptyLibraryProgress();
+    this.loaded = false;
+    this.follow = null;
+    this._openedCase = null;
+    this._savedScroll = 0;
+    this._saveChain = Promise.resolve();
+    this._loadPromise = null;
+    this._pendingOps = [];
+    this.preferences = sanitizePreferences(options.preferences);
+
+    this._renderShell();
+    // One shared preview viewer for the whole library. It creates its WebGL
+    // cube lazily on the first OLL/PLL hover and reuses it for every case.
+    this.hoverPreview = new CaseHoverPreview({
+      preferences: this.preferences,
+      getCustomAlgs: (stage, id) => this._customAlgs(stage, id),
+      isLearned: (stage, id) => this._isLearned(stage, id),
+    });
+    this.hoverPreview.attach(this.groupsEl);
+    this._bind();
+    this._renderLibrary();
+
+    this._onKeyDown = (e) => this._handleKeyDown(e);
+    this._onResize = () => {
+      if (this.active) this._positionTabIndicator();
+    };
+    document.addEventListener('keydown', this._onKeyDown);
+    window.addEventListener('resize', this._onResize);
+    this._loadPromise = this._loadProgress();
+  }
+
+  // ------------------------------------------------------------------ shell
+  _renderShell() {
+    const tabs = LIBRARY_STAGES.map((stage) => `<button class="alg-tab" type="button" role="tab" data-stage-tab="${stage.key}" aria-selected="false" aria-controls="alg-cats" tabindex="-1">
+        <span class="alg-tab-label">${escapeHtml(stage.label)}</span>
+        <span class="alg-tab-count" data-tab-count="${stage.key}"></span>
+      </button>`).join('');
+
+    this.container.innerHTML = `
+      <div class="alg-library" data-pane="library">
+        <header class="alg-head">
+          <div class="alg-head-copy">
+            <div class="eyebrow">Speedsolving reference</div>
+            <h2 class="alg-title">CFOP Algorithm Library</h2>
+            <p class="alg-sub">F2L, OLL and PLL cases with speedsolving-first algorithms: fingertricks, difficulty, trade-offs and trigger recipes. Open a case to follow it in 3D — the cube starts from the inverse of the algorithm and solves as you play.</p>
+          </div>
+          <div class="alg-progress" aria-live="polite">
+            <div class="alg-progress-top">
+              <span class="alg-progress-dot" aria-hidden="true"></span>
+              <span class="alg-progress-text" data-progress-text>Loading progress…</span>
+            </div>
+            <div class="alg-progress-track" aria-hidden="true"><span class="alg-progress-fill" data-progress-fill></span></div>
+          </div>
+        </header>
+
+        <div class="alg-toolbar">
+          <div class="alg-tabs" role="tablist" aria-label="CFOP stage">
+            ${tabs}
+            <span class="alg-tab-indicator" aria-hidden="true"></span>
+          </div>
+          <div class="alg-controls">
+            <div class="alg-search">
+              <svg class="alg-search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m15.6 15.6 4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              <label class="sr-only" for="alg-search-input">Search cases, numbers or algorithms</label>
+              <input class="alg-search-input" id="alg-search-input" data-search type="search" placeholder="Search name, number or algorithm…" autocomplete="off" spellcheck="false" />
+              <button class="alg-search-clear" type="button" data-clear-search aria-label="Clear search" hidden>×</button>
+            </div>
+            <div class="alg-filters" role="group" aria-label="Filter cases">
+              <button class="alg-filter-btn is-active" type="button" data-filter="all" aria-pressed="true">All</button>
+              <button class="alg-filter-btn" type="button" data-filter="learned" aria-pressed="false">Learned</button>
+              <button class="alg-filter-btn" type="button" data-filter="to-learn" aria-pressed="false">To Learn</button>
+            </div>
+            <span class="alg-count" data-count></span>
+          </div>
+        </div>
+
+        <div class="alg-cats" id="alg-cats" data-groups></div>
+        <div class="alg-empty" data-empty hidden>
+          <strong>No cases match.</strong>
+          <span data-empty-detail>Try a different search or filter.</span>
+          <div><button class="btn btn-sm btn-ghost" type="button" data-reset-filters>Show all cases</button></div>
+        </div>
+
+        <footer class="alg-credit">Case numbering and reference usage: <a href="https://reco.nz/" target="_blank" rel="noopener">reco.nz</a> · <a href="https://cubology.app/3x3/cfop/f2l/" target="_blank" rel="noopener">Cubology</a>. Algorithm picks, fingertricks and notes curated for two-handed speedsolving.</footer>
+      </div>
+      <div class="alg-follow-host" data-pane="follow" hidden></div>`;
+
+    const q = (sel) => this.container.querySelector(sel);
+    this.libEl = q('[data-pane="library"]');
+    this.followHost = q('[data-pane="follow"]');
+    this.tabsEl = q('.alg-tabs');
+    this.tabButtons = [...this.container.querySelectorAll('[data-stage-tab]')];
+    this.tabIndicator = q('.alg-tab-indicator');
+    this.tabCounts = Object.fromEntries(this.tabButtons.map((btn) => [btn.dataset.stageTab, q(`[data-tab-count="${btn.dataset.stageTab}"]`)]));
+    this.searchInput = q('[data-search]');
+    this.clearSearchBtn = q('[data-clear-search]');
+    this.filterButtons = [...this.container.querySelectorAll('[data-filter]')];
+    this.countEl = q('[data-count]');
+    this.groupsEl = q('[data-groups]');
+    this.emptyEl = q('[data-empty]');
+    this.emptyDetailEl = q('[data-empty-detail]');
+    this.progressEl = q('.alg-progress');
+    this.progressText = q('[data-progress-text]');
+    this.progressFill = q('[data-progress-fill]');
+    this.resetFiltersBtn = q('[data-reset-filters]');
+  }
+
+  _bind() {
+    this.tabsEl.addEventListener('click', (e) => {
+      const tab = e.target.closest('[data-stage-tab]');
+      if (!tab) return;
+      this.setStage(tab.dataset.stageTab);
+      blurOnPointer(e, tab);
+    });
+
+    this.searchInput.addEventListener('input', () => {
+      this.query = this.searchInput.value;
+      this._renderGroups();
+      this._syncToolbar();
+    });
+    this.clearSearchBtn.addEventListener('click', (e) => {
+      this._setQuery('');
+      this.searchInput.focus({ preventScroll: true });
+      blurOnPointer(e, this.clearSearchBtn);
+    });
+
+    for (const btn of this.filterButtons) {
+      btn.addEventListener('click', (e) => {
+        const filter = btn.dataset.filter;
+        if (!filter || filter === this.filter) return;
+        this.filter = filter;
+        this._renderGroups();
+        this._syncToolbar();
+        blurOnPointer(e, btn);
+      });
+    }
+
+    this.resetFiltersBtn.addEventListener('click', (e) => {
+      this.filter = 'all';
+      this._setQuery('');
+      blurOnPointer(e, this.resetFiltersBtn);
+    });
+
+    this.groupsEl.addEventListener('click', (e) => {
+      const toggle = e.target.closest('[data-group-toggle]');
+      if (toggle) {
+        const section = toggle.closest('.alg-cat');
+        if (!section) return;
+        this.hoverPreview?.hideNow();
+        const key = section.dataset.groupKey || '';
+        const collapsed = !section.classList.contains('is-collapsed');
+        section.classList.toggle('is-collapsed', collapsed);
+        toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        const body = section.querySelector('.alg-cat-body');
+        if (body) body.hidden = collapsed;
+        const forced = Boolean(normalizeQuery(this.query)) || this.filter !== 'all';
+        if (!forced) {
+          if (collapsed) this.collapsed.add(key);
+          else this.collapsed.delete(key);
+        }
+        blurOnPointer(e, toggle);
+        return;
+      }
+      const card = e.target.closest('.case-card');
+      if (card) {
+        const stage = card.dataset.stage || this.stage;
+        const id = card.dataset.caseId;
+        this.hoverPreview?.hideNow();
+        blurOnPointer(e, card);
+        if (id) this.openCase(stage, id);
+      }
+    });
+  }
+
+  // --------------------------------------------------------------- progress
+  _applyLearned(progress, stage, id, learned) {
+    if (!LIBRARY_STAGE_BY_KEY[stage]) return;
+    const set = new Set(progress.learned[stage] || []);
+    if (learned) set.add(id);
+    else set.delete(id);
+    progress.learned[stage] = [...set];
+  }
+
+  _applyCustom(progress, key, moves) {
+    if (!key || !moves) return;
+    const list = (progress.customAlgs[key] || []).slice();
+    if (!list.includes(moves) && list.length < MAX_CUSTOM_ALGS) list.push(moves);
+    if (list.length) progress.customAlgs[key] = list;
+  }
+
+  async _loadProgress() {
+    let loaded = emptyLibraryProgress();
+    try {
+      loaded = sanitizeLibraryProgress(await loadLibraryProgress());
+    } catch (err) {
+      console.warn('Could not load library progress:', err);
+    }
+    if (this.destroyed) return;
+    // A click can land before the userData read resolves (for example on a
+    // slow disk). Replay those edits on top of the stored file instead of
+    // letting the late read erase them.
+    const pending = this._pendingOps;
+    this._pendingOps = [];
+    for (const op of pending) {
+      if (op.kind === 'learned') this._applyLearned(loaded, op.stage, op.id, op.learned);
+      else if (op.kind === 'custom') this._applyCustom(loaded, op.key, op.moves);
+    }
+    this.progress = loaded;
+    this.loaded = true;
+    this._refreshProgress();
+    if (!this.follow) this._renderGroups();
+  }
+
+  _persist() {
+    this._saveChain = this._saveChain
+      .then(() => this._loadPromise)
+      .then(() => {
+        if (this.destroyed) return false;
+        return saveLibraryProgress(sanitizeLibraryProgress(this.progress));
+      })
+      .catch((err) => {
+        console.warn('Could not save library progress:', err);
+        return false;
+      });
+  }
+
+  /** Wait for the initial read and every queued save (used before quitting for an update). */
+  async flush() {
+    await this._loadPromise;
+    await this._saveChain;
+    return true;
+  }
+
+  _isLearned(stage, id) {
+    return (this.progress.learned[stage] || []).includes(id);
+  }
+
+  _hoverPreviewEnabled() {
+    return Boolean(this.preferences.libraryPreview.enabled);
+  }
+
+  _hoverPreviewForCurrentStage() {
+    return (this.stage === 'oll' || this.stage === 'pll') && this._hoverPreviewEnabled();
+  }
+
+  /** Apply new app preferences (preview on/off, motion, reduced motion). */
+  setPreferences(preferences) {
+    const next = sanitizePreferences(preferences);
+    if (JSON.stringify(next) === JSON.stringify(this.preferences)) return;
+    this.preferences = next;
+    this.hoverPreview?.setPreferences(next);
+    if (!this.follow) this._renderGroups();
+  }
+
+  _customAlgs(stage, id) {
+    return (this.progress.customAlgs[`${stage}:${id}`] || []).slice();
+  }
+
+  setLearned(stage, id, learned) {
+    if (!LIBRARY_STAGE_BY_KEY[stage]) return;
+    const next = Boolean(learned);
+    this._applyLearned(this.progress, stage, id, next);
+    if (!this.loaded) this._pendingOps.push({ kind: 'learned', stage, id, learned: next });
+    this._persist();
+    this._refreshProgress();
+    if (!this.follow) this._renderGroups();
+  }
+
+  addCustomAlg(stage, id, raw) {
+    const stageData = LIBRARY_STAGE_BY_KEY[stage];
+    const item = stageData && stageData.cases.find((c) => c.id === id);
+    if (!item) return { ok: false, error: 'Case not found.' };
+    const text = String(raw ?? '').trim();
+    if (!text) return { ok: false, error: "Type an algorithm first, e.g. R U R' U'." };
+    if (text.length > MAX_ALG_CHARS) return { ok: false, error: `That algorithm is too long (${MAX_ALG_CHARS} characters max).` };
+    let moves;
+    try {
+      moves = parseAlg(text);
+    } catch (err) {
+      return { ok: false, error: "Could not read that algorithm. Use moves like R, U', F2, r, M or x." };
+    }
+    if (!moves.length) return { ok: false, error: 'Type at least one move.' };
+    const canonical = moves.join(' ');
+    let info;
+    try {
+      info = buildAlgorithmStates(moves);
+    } catch (err) {
+      return { ok: false, error: 'Could not apply that algorithm to the cube.' };
+    }
+    // A line whose whole-cube rotations / slice turns do not return the centers
+    // home would start the follow-along from a rotated frame, so reject it.
+    if (!centersReturnHome(moves) || !info.solved) {
+      return { ok: false, error: 'That algorithm does not end on a solved cube (net rotation left over). Add the cancelling rotation or remove it.' };
+    }
+    const key = `${stage}:${id}`;
+    const customs = (this.progress.customAlgs[key] || []).slice();
+    const baseMoves = (item.algs || []).map((a) => {
+      try { return parseAlg(a.moves).join(' '); } catch (err) { return String(a.moves || '').trim(); }
+    });
+    if (baseMoves.includes(canonical)) {
+      return { ok: true, moves: canonical, duplicate: true, index: baseMoves.indexOf(canonical) };
+    }
+    const existing = customs.indexOf(canonical);
+    if (existing >= 0) {
+      return { ok: true, moves: canonical, duplicate: true, index: baseMoves.length + existing };
+    }
+    if (customs.length >= MAX_CUSTOM_ALGS) {
+      return { ok: false, error: `You can save up to ${MAX_CUSTOM_ALGS} custom algorithms per case.` };
+    }
+    customs.push(canonical);
+    this.progress.customAlgs[key] = customs;
+    if (!this.loaded) this._pendingOps.push({ kind: 'custom', key, moves: canonical });
+    this._persist();
+    return { ok: true, moves: canonical, index: (item.algs || []).length + customs.length - 1 };
+  }
+
+  // --------------------------------------------------------------- rendering
+  _refreshProgress() {
+    let learnedTotal = 0;
+    for (const stage of LIBRARY_STAGES) {
+      const total = stage.cases.length;
+      const learned = Math.min(total, (this.progress.learned[stage.key] || []).length);
+      learnedTotal += learned;
+      const el = this.tabCounts[stage.key];
+      if (el) el.textContent = `${learned}/${total}`;
+    }
+    if (this.progressText) {
+      this.progressText.textContent = this.loaded
+        ? `${learnedTotal} of ${LIBRARY_TOTAL_CASES} cases learned`
+        : 'Loading progress…';
+    }
+    if (this.progressFill) {
+      const pct = LIBRARY_TOTAL_CASES ? (learnedTotal / LIBRARY_TOTAL_CASES) * 100 : 0;
+      this.progressFill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    }
+    if (this.progressEl) this.progressEl.classList.toggle('has-learned', learnedTotal > 0);
+  }
+
+  _syncTabs() {
+    for (const btn of this.tabButtons) {
+      const active = btn.dataset.stageTab === this.stage;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      btn.tabIndex = active ? 0 : -1;
+    }
+  }
+
+  _syncToolbar() {
+    if (this.clearSearchBtn) this.clearSearchBtn.hidden = !this.searchInput.value;
+    for (const btn of this.filterButtons) {
+      const active = btn.dataset.filter === this.filter;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+  }
+
+  _setQuery(value) {
+    this.searchInput.value = value;
+    this.query = value;
+    this._renderGroups();
+    this._syncToolbar();
+  }
+
+  _renderLibrary() {
+    if (!this.libEl) return;
+    this._syncTabs();
+    this._syncToolbar();
+    this._refreshProgress();
+    this._renderGroups();
+    if (this.active) this._positionTabIndicator();
+  }
+
+  _positionTabIndicator() {
+    if (!this.tabIndicator || !this.tabsEl || this.libEl.hidden) return;
+    const activeTab = this.tabButtons.find((btn) => btn.classList.contains('is-active'));
+    if (!activeTab || !this.tabsEl.offsetWidth) return;
+    const left = activeTab.offsetLeft;
+    const width = activeTab.offsetWidth;
+    this.tabIndicator.style.width = `${width}px`;
+    this.tabIndicator.style.transform = `translateX(${left}px)`;
+  }
+
+  _renderGroups() {
+    if (!this.groupsEl) return;
+    this.hoverPreview?.hideNow();
+    const stageData = LIBRARY_STAGE_BY_KEY[this.stage];
+    if (!stageData) return;
+    const learnedSet = new Set(this.progress.learned[this.stage] || []);
+    const query = normalizeQuery(this.query);
+    const filtering = this.filter !== 'all';
+    const forceOpen = Boolean(query) || filtering;
+    let visible = 0;
+    const parts = [];
+
+    for (const group of stageData.groups) {
+      const allCases = stageData.cases.filter((c) => c.group === group.label);
+      const cases = allCases.filter((c) => {
+        const learned = learnedSet.has(c.id);
+        if (this.filter === 'learned' && !learned) return false;
+        if (this.filter === 'to-learn' && learned) return false;
+        if (!query) return true;
+        return caseMatchesQuery(c, query, this._customAlgs(this.stage, c.id));
+      });
+      if (!cases.length) continue;
+      visible += cases.length;
+      const key = `${this.stage}:${group.label}`;
+      const collapsed = !forceOpen && this.collapsed.has(key);
+      const learnedCount = allCases.filter((c) => learnedSet.has(c.id)).length;
+      const countLabel = cases.length === allCases.length ? String(allCases.length) : `${cases.length} / ${allCases.length}`;
+      const cards = cases.map((c) => CaseCard(this.stage, c, {
+        learned: learnedSet.has(c.id),
+        customAlgs: this._customAlgs(this.stage, c.id),
+        hoverPreview: this._hoverPreviewForCurrentStage(),
+      })).join('');
+      parts.push(`<section class="alg-cat${collapsed ? ' is-collapsed' : ''}" data-group-key="${escapeHtml(key)}">
+        <button class="alg-cat-toggle" type="button" data-group-toggle="${escapeHtml(key)}" aria-expanded="${collapsed ? 'false' : 'true'}">
+          ${CHEVRON}
+          <span class="alg-cat-name">${escapeHtml(group.label)}</span>
+          <span class="alg-cat-count">${countLabel}</span>
+          <span class="alg-cat-learned">${learnedCount} / ${allCases.length} learned</span>
+        </button>
+        <div class="alg-cat-body"${collapsed ? ' hidden' : ''}>
+          <p class="alg-cat-cue">${escapeHtml(group.cue || '')}</p>
+          <div class="alg-grid">${cards}</div>
+        </div>
+      </section>`);
+    }
+
+    this.groupsEl.innerHTML = parts.join('');
+    const totalCases = stageData.cases.length;
+    if (this.countEl) {
+      this.countEl.textContent = visible === totalCases ? `${totalCases} cases` : `${visible} of ${totalCases} cases`;
+    }
+    const empty = visible === 0;
+    this.emptyEl.hidden = !empty;
+    this.groupsEl.hidden = empty;
+    if (empty) {
+      let detail = 'Try a different search or filter.';
+      if (query) {
+        const where = this.filter === 'learned' ? ' among learned cases' : this.filter === 'to-learn' ? ' among cases to learn' : '';
+        detail = `No ${stageData.label} cases match “${this.query.trim()}”${where}.`;
+      } else if (this.filter === 'learned') {
+        detail = `No ${stageData.label} cases are marked as learned yet.`;
+      } else if (this.filter === 'to-learn') {
+        detail = `Every ${stageData.label} case is already marked as learned.`;
+      }
+      this.emptyDetailEl.textContent = detail;
+    }
+  }
+
+  setStage(stage) {
+    if (!LIBRARY_STAGE_BY_KEY[stage] || stage === this.stage) return;
+    this.hoverPreview?.hideNow();
+    this.stage = stage;
+    this._syncTabs();
+    this._renderGroups();
+    requestAnimationFrame(() => this._positionTabIndicator());
+  }
+
+  // --------------------------------------------------------------- follow-along
+  openCase(stage, id) {
+    const stageData = LIBRARY_STAGE_BY_KEY[stage];
+    const item = stageData && stageData.cases.find((c) => c.id === id);
+    if (!item || this.follow) return;
+    this.hoverPreview?.hideNow();
+    this.tooltips?.hideNow?.();
+    this._openedCase = { stage, id };
+    this._savedScroll = window.scrollY || window.pageYOffset || 0;
+    this.libEl.hidden = true;
+    this.followHost.hidden = false;
+    window.scrollTo(0, 0);
+    this.follow = new FollowAlongView(this.followHost, {
+      stage,
+      stageLabel: stageData.label,
+      item,
+      caseKey: `${stage}:${id}`,
+      tooltips: this.tooltips,
+      onBack: () => this.closeFollow(),
+      isLearned: () => this._isLearned(stage, id),
+      setLearned: (learned) => this.setLearned(stage, id, learned),
+      getCustomAlgs: () => this._customAlgs(stage, id),
+      addCustomAlg: (raw) => this.addCustomAlg(stage, id, raw),
+      onOrbit: () => this.tooltips?.hideNow?.(),
+      isHighlighted: () => this.getHighlight(),
+      setHighlighted: (on) => this.setHighlight(on),
+    });
+  }
+
+  closeFollow() {
+    if (!this.follow) return;
+    this._destroyFollow(true);
+  }
+
+  _destroyFollow(restore) {
+    const follow = this.follow;
+    const opened = this._openedCase;
+    this.follow = null;
+    if (follow) {
+      try { follow.destroy(); } catch (err) { console.warn('Could not close follow-along cleanly:', err); }
+    }
+    this.followHost.innerHTML = '';
+    this.followHost.hidden = true;
+    this.libEl.hidden = false;
+    this.tooltips?.hideNow?.();
+    this._renderLibrary();
+    if (this.active && restore) {
+      window.scrollTo(0, this._savedScroll);
+      requestAnimationFrame(() => {
+        if (!this.active || this.follow) return;
+        this._positionTabIndicator();
+        if (!opened) return;
+        const cards = [...this.libEl.querySelectorAll('.case-card')];
+        const target = cards.find((el) => (el.dataset.stage || this.stage) === opened.stage && el.dataset.caseId === opened.id);
+        if (target && typeof target.focus === 'function') target.focus({ preventScroll: true });
+      });
+    }
+  }
+
+  // ------------------------------------------------------------------ keyboard
+  _handleKeyDown(e) {
+    if (this.destroyed || !this.active) return;
+    if (document.body.dataset.view !== 'algorithms') return;
+    if (this.follow) {
+      this.follow.handleKeyDown(e);
+      return;
+    }
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    const tab = e.target && e.target.closest ? e.target.closest('[data-stage-tab]') : null;
+    if (tab && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault();
+      const idx = STAGE_ORDER.indexOf(this.stage);
+      const dir = e.key === 'ArrowRight' ? 1 : -1;
+      const next = STAGE_ORDER[(idx + dir + STAGE_ORDER.length) % STAGE_ORDER.length];
+      this.setStage(next);
+      const nextBtn = this.tabButtons.find((b) => b.dataset.stageTab === next);
+      nextBtn?.focus({ preventScroll: true });
+    }
+  }
+
+  // ------------------------------------------------------------------ lifecycle
+  show() {
+    if (this.destroyed) return;
+    this.active = true;
+    this.container.hidden = false;
+    if (!this.follow) this._renderLibrary();
+    requestAnimationFrame(() => {
+      if (this.active) this._positionTabIndicator();
+    });
+  }
+
+  hide() {
+    if (this.destroyed) return;
+    this.active = false;
+    this.hoverPreview?.hideNow();
+    if (this.follow) this._destroyFollow(false);
+    this.tooltips?.hideNow?.();
+    this.container.hidden = true;
+  }
+
+  destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.hoverPreview?.destroy();
+    this.hoverPreview = null;
+    if (this.follow) {
+      try { this.follow.destroy(); } catch (err) { /* ignore */ }
+      this.follow = null;
+    }
+    document.removeEventListener('keydown', this._onKeyDown);
+    window.removeEventListener('resize', this._onResize);
+    this.container.innerHTML = '';
+  }
+}

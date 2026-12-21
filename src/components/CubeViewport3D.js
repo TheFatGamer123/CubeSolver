@@ -1,0 +1,783 @@
+// Three.js 3D cube viewer for 54-character facelet states.
+// - Classic stickered speedcube: glossy black plastic body, bright rounded
+//   stickers inset on each face, seams between cubies
+// - Drag to orbit, wheel to zoom, double-click to reset view
+// - Animates moves (including wide/slice/rotation turns) using moveRotation()
+// - Single requestAnimationFrame loop drives camera easing and move turns,
+//   so forward and backward steps animate at display refresh rate.
+// - Active pieces (the "will move" set for the remaining algorithm) stay at
+//   full brightness with a flush mint outline on the sticker edge while the
+//   rest of the cube dims back; level and outline fade smoothly (~170 ms).
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { FACE_ORDER, CORNER_DEFS, EDGE_DEFS, NORMAL } from '../core/cubeState.js';
+import { cubiesByHome, moveRotation } from '../app/model.js';
+
+const AXES = ['x', 'y', 'z'];
+// Sticker colours: white, red, green, yellow, orange, blue.
+const CUBE_COLORS = {
+  U: '#e9ecef', // white
+  R: '#d22328', // red
+  F: '#1a9e4f', // green
+  D: '#f4cb1b', // yellow
+  L: '#e5801b', // orange
+  B: '#1f50c4', // blue
+};
+const CUBIE_SIZE = 1.0;
+const CUBIE_RADIUS = 0.065;
+const STICKER_SIZE = 0.80;
+const STICKER_RADIUS = 0.10;
+const HALF = CUBIE_SIZE / 2;
+const HIGHLIGHT_COLOR = 0x3ecf8e;
+const HIGHLIGHT_FADE_MS = 170;
+const RING_INSET = 0.04;
+// Frame-time clamp for rAF-driven motion: a slow frame or screenshot pause
+// advances a turn by at most this much, so the slice never jumps mid-turn.
+const MAX_FRAME_DT_MS = 40;
+const DIM_STICKER_SCALE = 0.32;
+const BLACKOUT_STICKER_COLOR = 0x050607;
+const BODY_BRIGHT = { color: 0x0b0d0f, roughness: 0.68 };
+const BODY_DIM = { color: 0x07090b, roughness: 0.78 };
+const STICKER_BRIGHT_ROUGHNESS = 0.46;
+const STICKER_DIM_ROUGHNESS = 0.66;
+// Default speedcuber view: three-quarter from above-right so the top, front
+// and right faces are visible (moves on U/F/R stay in view). Yellow-cross
+// plans show white on top with green in front. White-cross plans are drawn
+// turned 180 degrees around the front-back axis (z2): yellow on top, green in
+// front, orange on the right - the standard algorithm/diagram frame.
+const DEFAULT_ORBIT = { theta: 0.62, phi: 0.95, radius: 10.9 };
+const MIN_RADIUS = 6.2;
+const MAX_RADIUS = 14.5;
+// Cursor tilt ("look at cursor") moves the preview camera around the default
+// three-quarter angle toward the pointer: right/left turns the cube up to ~32°
+// and top/bottom tilts it up to ~14°, while keeping U, F and R faces readable.
+const LOOK_YAW_RANGE = 0.56;
+const LOOK_PITCH_RANGE = 0.24;
+const LOOK_THETA_MIN = 0.04;
+const LOOK_THETA_MAX = 1.24;
+const LOOK_PHI_MIN = 0.48;
+const LOOK_PHI_MAX = 1.28;
+
+function roundedRect(target, w, r) {
+  const h = w / 2;
+  target.moveTo(-h + r, -h);
+  target.lineTo(h - r, -h);
+  target.quadraticCurveTo(h, -h, h, -h + r);
+  target.lineTo(h, h - r);
+  target.quadraticCurveTo(h, h, h - r, h);
+  target.lineTo(-h + r, h);
+  target.quadraticCurveTo(-h, h, -h, h - r);
+  target.lineTo(-h, -h + r);
+  target.quadraticCurveTo(-h, -h, -h + r, -h);
+  return target;
+}
+
+function roundedRectShape(w, r) {
+  return roundedRect(new THREE.Shape(), w, r);
+}
+
+const _m4 = new THREE.Matrix4();
+const _v = new THREE.Vector3();
+function quaternionFromBases(local, world) {
+  // R = W * L^T (orthonormal bases, columns = basis vectors).
+  _m4.set(
+    world[0][0] * local[0][0] + world[1][0] * local[1][0] + world[2][0] * local[2][0],
+    world[0][0] * local[0][1] + world[1][0] * local[1][1] + world[2][0] * local[2][1],
+    world[0][0] * local[0][2] + world[1][0] * local[1][2] + world[2][0] * local[2][2],
+    0,
+    world[0][1] * local[0][0] + world[1][1] * local[1][0] + world[2][1] * local[2][0],
+    world[0][1] * local[0][1] + world[1][1] * local[1][1] + world[2][1] * local[2][1],
+    world[0][1] * local[0][2] + world[1][1] * local[1][2] + world[2][1] * local[2][2],
+    0,
+    world[0][2] * local[0][0] + world[1][2] * local[1][0] + world[2][2] * local[2][0],
+    world[0][2] * local[0][1] + world[1][2] * local[1][1] + world[2][2] * local[2][1],
+    world[0][2] * local[0][2] + world[1][2] * local[1][2] + world[2][2] * local[2][2],
+    0,
+    0, 0, 0, 1,
+  );
+  const q = new THREE.Quaternion();
+  q.setFromRotationMatrix(_m4);
+  return q;
+}
+
+// Smooth cubic ease-in-out for turns (zero velocity at both ends).
+const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+
+export class CubeView {
+  constructor(container, opts = {}) {
+    this.container = container;
+    this.onOrbit = opts.onOrbit || null;
+    this.colorMap = opts.colorMap || CUBE_COLORS;
+    this.highlightColor = new THREE.Color(HIGHLIGHT_COLOR);
+    // Preview viewer uses the same cube renderer with interaction off, an
+    // optional pointer-driven cursor tilt, on-demand activation and framing.
+    this.interactive = opts.interactive !== false;
+    this.fixedFov = Number.isFinite(Number(opts.fov)) && Number(opts.fov) > 0 ? Number(opts.fov) : null;
+    this._idleMotion = opts.idleMotion === 'tilt' ? 'tilt' : 'none';
+    this._lookTarget = { x: 0, y: 0 };
+    this._active = opts.active !== false;
+    this._lastFrameNow = null;
+
+    this._motionQuery = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)')
+      : null;
+    this._reducedMotion = Boolean(this._motionQuery?.matches);
+    this._onMotionPreferenceChange = (e) => {
+      this._reducedMotion = Boolean(e.matches);
+      if (this._reducedMotion && this._idleMotion === 'tilt') this._resetIdlePose();
+      this._needsRender = true;
+    };
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setClearColor(0x000000, 0);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.NeutralToneMapping;
+    renderer.toneMappingExposure = 1.0;
+    // Live rotated transforms must be depth-tested/sorted every frame; opaque
+    // body and sticker materials write depth, transparent rings test against it.
+    renderer.sortObjects = true;
+    this.renderer = renderer;
+    container.appendChild(renderer.domElement);
+    renderer.domElement.classList.add('cube-canvas');
+    if (this.interactive) {
+      renderer.domElement.setAttribute('aria-label', '3D Rubik\'s cube view. Drag to rotate the view.');
+    } else {
+      renderer.domElement.setAttribute('aria-hidden', 'true');
+      renderer.domElement.style.pointerEvents = 'none';
+    }
+
+    const scene = new THREE.Scene();
+    this.scene = scene;
+
+    this.camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
+
+    // Studio rig attached to the camera so visible faces stay evenly lit at
+    // every orbit angle. Positions are camera-space (x right, y up, z toward
+    // the viewer): warm key upper-right, cool fill from the left, a low fill so
+    // lower rows stay readable, and a rim that picks out the silhouette.
+    this.lightRig = new THREE.Group();
+    scene.add(this.lightRig);
+    this.lightRig.add(new THREE.HemisphereLight(0xffffff, 0x10151a, 0.95));
+    const key = new THREE.DirectionalLight(0xfff7ec, 1.95);
+    key.position.set(-0.3, 2.0, 11.6);
+    this.lightRig.add(key);
+    const fill = new THREE.DirectionalLight(0xdde8ff, 0.8);
+    fill.position.set(-7.8, 2.3, 1.9);
+    this.lightRig.add(fill);
+    const low = new THREE.DirectionalLight(0xe4eeff, 0.42);
+    low.position.set(-1.4, -7.9, 1.0);
+    this.lightRig.add(low);
+    const rim = new THREE.DirectionalLight(0xffffff, 0.5);
+    rim.position.set(1.3, 0.3, -7.7);
+    this.lightRig.add(rim);
+
+    this.cubeRoot = new THREE.Group();
+    scene.add(this.cubeRoot);
+    this.cubeGroup = new THREE.Group();
+    this.cubeRoot.add(this.cubeGroup);
+
+    // Shared material palette. Every cubie owns cloned materials so its
+    // brightness and accent outline can fade independently.
+    this.bodyColor = new THREE.Color(BODY_BRIGHT.color);
+    this.dimBodyColor = new THREE.Color(BODY_DIM.color);
+    this.blackoutStickerColor = new THREE.Color(BLACKOUT_STICKER_COLOR);
+    // 'dim' is the default soft dim used by the solver and non-F2L library
+    // cases; 'blackout' is opt-in (F2L follow-along) and hides everything
+    // except the highlighted pair.
+    this._blackout = false;
+    this.faceColors = {};
+    for (const face of FACE_ORDER) {
+      this.faceColors[face] = new THREE.Color(this.colorMap[face] || CUBE_COLORS[face]);
+    }
+
+    this.cubies = new Map(); // home key -> cubie record with own materials
+    this.state = null;
+    // Highlight set: cubie home keys that will still move in the remaining
+    // algorithm. Non-empty => members stay bright with a mint edge ring while
+    // everything else dims; empty => whole cube returns to full brightness.
+    // Levels ease over HIGHLIGHT_FADE_MS so highlights peel off cleanly.
+    this.highlight = new Set();
+    this._highlightAnim = null;
+    this._anim = null;
+    this._buildCubies();
+
+    // Camera orbit state (spherical around origin) with eased transitions.
+    // `zoom` lets a small embedded viewer frame the cube tighter by shortening
+    // the default camera radius without affecting wheel zoom limits.
+    const baseOrbit = { ...DEFAULT_ORBIT };
+    const zoom = Number(opts.zoom);
+    if (Number.isFinite(zoom) && zoom > 0) baseOrbit.radius = DEFAULT_ORBIT.radius / zoom;
+    this.baseOrbit = baseOrbit;
+    this.orbit = { ...baseOrbit };
+    this.targetOrbit = { ...baseOrbit };
+    // Whole-cube orientation: white-cross solves are turned 180 degrees around
+    // the front-back axis (z2) so yellow is up, green faces the viewer and
+    // orange is on the right (white cross underneath). Yellow-cross solves stay
+    // white-up, green-front.
+    this.roll = 0;
+    this.targetRoll = 0;
+    this.crossColor = null;
+    this._motionQuery?.addEventListener?.('change', this._onMotionPreferenceChange);
+    this._applyCamera();
+    if (this.interactive) this._bindPointer();
+
+    this._resizeObserver = new ResizeObserver(() => this.resize());
+    this._resizeObserver.observe(container);
+    this.resize();
+
+    this._needsRender = true;
+    this._raf = 0;
+    this._loop = this._loop.bind(this);
+    if (this._active) this._raf = requestAnimationFrame(this._loop);
+  }
+
+  _buildCubies() {
+    const bodyGeo = new RoundedBoxGeometry(CUBIE_SIZE, CUBIE_SIZE, CUBIE_SIZE, 4, CUBIE_RADIUS);
+    // Rounded-square sticker: flat, slightly raised above the plastic.
+    const stickerGeo = new THREE.ShapeGeometry(roundedRectShape(STICKER_SIZE, STICKER_RADIUS), 6);
+    // Outline ring: outer edge matches the sticker exactly, with a rounded
+    // hole leaving a clean accent border on the sticker's rim.
+    const ringShape = roundedRectShape(STICKER_SIZE, STICKER_RADIUS);
+    ringShape.holes.push(roundedRect(
+      new THREE.Path(),
+      STICKER_SIZE - RING_INSET * 2,
+      Math.max(0.02, STICKER_RADIUS - RING_INSET),
+    ));
+    const ringGeo = new THREE.ShapeGeometry(ringShape, 6);
+    const zAxis = new THREE.Vector3(0, 0, 1);
+
+    const addCubie = (key, localNormals) => {
+      const group = new THREE.Group();
+      const bodyMat = new THREE.MeshStandardMaterial({
+        color: this.bodyColor.clone(),
+        roughness: BODY_BRIGHT.roughness,
+        metalness: 0.0,
+        transparent: false,
+        depthTest: true,
+        depthWrite: true,
+      });
+      const body = new THREE.Mesh(bodyGeo, bodyMat);
+      group.add(body);
+      // One ring material per cubie so its outline can fade independently.
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: HIGHLIGHT_COLOR,
+        toneMapped: false,
+        transparent: true,
+        opacity: 0,
+        depthTest: true,
+        depthWrite: false,
+      });
+      const stickers = [];
+      const rings = [];
+      for (const normal of localNormals) {
+        const face = FACE_ORDER.find((f) => NORMAL[f].every((v, i) => v === normal[i]));
+        const n = new THREE.Vector3(normal[0], normal[1], normal[2]);
+        const q = new THREE.Quaternion().setFromUnitVectors(zAxis, n);
+        const brightColor = this.faceColors[face].clone();
+        const dimColor = brightColor.clone().multiplyScalar(DIM_STICKER_SCALE);
+        const blackoutColor = this.blackoutStickerColor;
+        const stickerMat = new THREE.MeshStandardMaterial({
+          color: brightColor.clone(),
+          roughness: STICKER_BRIGHT_ROUGHNESS,
+          metalness: 0.0,
+          emissive: brightColor.clone().multiplyScalar(0.035),
+          transparent: false,
+          depthTest: true,
+          depthWrite: true,
+        });
+        const sticker = new THREE.Mesh(stickerGeo, stickerMat);
+        sticker.position.copy(n).multiplyScalar(HALF + 0.003);
+        sticker.quaternion.copy(q);
+        group.add(sticker);
+        stickers.push({ mesh: sticker, face, mat: stickerMat, brightColor, dimColor, blackoutColor });
+        const ring = new THREE.Mesh(ringGeo, ringMat);
+        ring.position.copy(n).multiplyScalar(HALF + 0.0045);
+        ring.quaternion.copy(q);
+        ring.visible = false;
+        group.add(ring);
+        rings.push(ring);
+      }
+      this.cubeGroup.add(group);
+      this.cubies.set(key, {
+        group, body, bodyMat, stickers, rings, ringMat, curPos: [0, 0, 0],
+        curBright: 1, curRing: 0, fromBright: 1, fromRing: 0, targetBright: 1, targetRing: 0,
+      });
+    };
+
+    for (let i = 0; i < 8; i++) {
+      addCubie(`c${i}`, CORNER_DEFS[i].faces.map((f) => NORMAL[f]));
+    }
+    for (let i = 0; i < 12; i++) {
+      addCubie(`e${i}`, EDGE_DEFS[i].faces.map((f) => NORMAL[f]));
+    }
+    for (let i = 0; i < 6; i++) addCubie(`m${i}`, [NORMAL[FACE_ORDER[i]]]);
+  }
+
+  _applyCamera() {
+    const { theta, phi, radius } = this.orbit;
+    const sp = Math.sin(phi);
+    this.camera.position.set(radius * sp * Math.sin(theta), radius * Math.cos(phi), radius * sp * Math.cos(theta));
+    this.camera.lookAt(-0.12, -0.255, 0);
+    // Carry the light rig with the camera so lighting never depends on which
+    // side of the cube is facing the viewer.
+    this.lightRig.position.copy(this.camera.position);
+    this.lightRig.quaternion.copy(this.camera.quaternion);
+  }
+
+  _bindPointer() {
+    const el = this.renderer.domElement;
+    let dragging = false;
+    let lastX = 0;
+    let lastY = 0;
+    let pointerId = null;
+    el.style.touchAction = 'none';
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      dragging = true;
+      pointerId = e.pointerId;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      el.setPointerCapture?.(e.pointerId);
+      el.classList.add('dragging');
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (!dragging || e.pointerId !== pointerId) return;
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      this.targetOrbit.theta -= dx * 0.0085;
+      this.targetOrbit.phi = Math.max(0.22, Math.min(Math.PI - 0.22, this.targetOrbit.phi - dy * 0.0085));
+      this._needsRender = true;
+      this.onOrbit?.();
+    });
+    const end = (e) => {
+      if (e.pointerId !== pointerId) return;
+      dragging = false;
+      pointerId = null;
+      el.classList.remove('dragging');
+    };
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+    el.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const factor = Math.exp(e.deltaY * 0.0011);
+      this.targetOrbit.radius = Math.max(MIN_RADIUS, Math.min(MAX_RADIUS, this.targetOrbit.radius * factor));
+      this._needsRender = true;
+      this.onOrbit?.();
+    }, { passive: false });
+    el.addEventListener('dblclick', () => this.resetView());
+  }
+
+  /** Swing the camera to the opposite side (top view <-> bottom view). */
+  flipView() {
+    const t = this.targetOrbit;
+    t.phi = Math.PI - t.phi;
+    t.phi = Math.max(0.22, Math.min(Math.PI - 0.22, t.phi));
+    this._needsRender = true;
+  }
+
+  /**
+   * Pick the canonical orientation for the active cross colour. White-cross
+   * solves turn 180 degrees around the front-back axis (z2): yellow on top,
+   * green facing the viewer, orange on the right (white cross underneath).
+   * Yellow-cross solves stay white-up with green facing the viewer.
+   */
+  setCrossColor(color) {
+    const next = color === 'white' || color === 'yellow' ? color : null;
+    if (this.crossColor === next) return;
+    this.crossColor = next;
+    this.resetView();
+  }
+
+  resetView() {
+    this.targetOrbit.theta = this.baseOrbit.theta;
+    this.targetOrbit.phi = this.baseOrbit.phi;
+    this.targetOrbit.radius = this.baseOrbit.radius;
+    this.targetRoll = this.crossColor === 'white' ? Math.PI : 0;
+    this._needsRender = true;
+  }
+
+  /** Move the camera straight back to the canonical framing (no easing). */
+  _resetIdlePose() {
+    const base = this.baseOrbit;
+    for (const key of ['theta', 'phi', 'radius']) {
+      this.orbit[key] = base[key];
+      this.targetOrbit[key] = base[key];
+    }
+    this._needsRender = true;
+  }
+
+  /**
+   * Point the preview cube at a normalized pointer position (-1..1 on each
+   * axis; -1 is left/top, +1 is right/bottom). The camera eases toward the
+   * resulting look angle while idleMotion is 'tilt'. Static mode ignores it.
+   */
+  setLookTarget(x = 0, y = 0) {
+    const nx = Math.max(-1, Math.min(1, Number.isFinite(Number(x)) ? Number(x) : 0));
+    const ny = Math.max(-1, Math.min(1, Number.isFinite(Number(y)) ? Number(y) : 0));
+    if (this._lookTarget.x === nx && this._lookTarget.y === ny) return;
+    this._lookTarget.x = nx;
+    this._lookTarget.y = ny;
+    this._needsRender = true;
+  }
+
+  /** Reset the cursor look target and snap the camera to the canonical pose. */
+  resetIdlePose() {
+    this._lookTarget.x = 0;
+    this._lookTarget.y = 0;
+    this._resetIdlePose();
+  }
+
+  /**
+   * Idle preview motion: 'none' holds the static three-quarter angle; 'tilt'
+   * turns the cube toward the pointer target set by setLookTarget(). Reduced
+   * motion (OS or app class) suppresses cursor tilt and holds the static pose.
+   */
+  setIdleMotion(mode = 'none') {
+    const next = mode === 'tilt' ? 'tilt' : 'none';
+    if (this._idleMotion === next) return;
+    this._idleMotion = next;
+    this._resetIdlePose();
+  }
+
+  /** Pause/resume the shared rAF loop while a preview is hidden. */
+  setActive(active = true) {
+    const next = active !== false;
+    if (this._active === next) return;
+    this._active = next;
+    if (next) {
+      this._lastFrameNow = null;
+      this._needsRender = true;
+      if (!this._raf) this._raf = requestAnimationFrame(this._loop);
+    } else {
+      cancelAnimationFrame(this._raf);
+      this._raf = 0;
+    }
+  }
+
+  resize() {
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    // Keep the cube comfortably framed in narrow/wide containers.
+    const minDim = Math.min(w, h);
+    this.camera.fov = this.fixedFov || (minDim < 320 ? 41 : 34);
+    this.camera.updateProjectionMatrix();
+    this._needsRender = true;
+  }
+
+  _loop(now) {
+    if (!this._active) {
+      this._raf = 0;
+      return;
+    }
+    this._raf = requestAnimationFrame(this._loop);
+    const dt = this._lastFrameNow === null ? 0 : Math.min(MAX_FRAME_DT_MS, Math.max(0, now - this._lastFrameNow));
+    this._lastFrameNow = now;
+
+    const o = this.orbit;
+    const t = this.targetOrbit;
+    let moved = false;
+    const k = 0.24;
+
+    const reduced = this._prefersReducedMotion();
+    if (this._idleMotion === 'tilt') {
+      if (!reduced && !this._anim) {
+        // Cursor tilt: orbit offset from the default framing toward the
+        // pointer (pointer right turns the front face right, pointer top
+        // tilts it upward). The easing loop below smooths the motion.
+        const base = this.baseOrbit;
+        const lx = this._lookTarget.x;
+        const ly = this._lookTarget.y;
+        t.theta = Math.max(LOOK_THETA_MIN, Math.min(LOOK_THETA_MAX, base.theta - lx * LOOK_YAW_RANGE));
+        t.phi = Math.max(LOOK_PHI_MIN, Math.min(LOOK_PHI_MAX, base.phi - ly * LOOK_PITCH_RANGE));
+        t.radius = base.radius;
+      } else if (reduced && !this._anim) {
+        // Reduced motion holds the canonical static 3/4 pose.
+        const base = this.baseOrbit;
+        if (o.theta !== base.theta || o.phi !== base.phi || o.radius !== base.radius
+          || t.theta !== base.theta || t.phi !== base.phi || t.radius !== base.radius) {
+          o.theta = t.theta = base.theta;
+          o.phi = t.phi = base.phi;
+          o.radius = t.radius = base.radius;
+          moved = true;
+        }
+      }
+    }
+    // Ease camera orbit toward the target.
+    for (const key of ['theta', 'phi', 'radius']) {
+      const d = t[key] - o[key];
+      if (Math.abs(d) > 1e-4) {
+        o[key] += d * k;
+        moved = true;
+      } else {
+        o[key] = t[key];
+      }
+    }
+    // Ease the whole-cube roll that puts yellow or white on top.
+    const rollDelta = this.targetRoll - this.roll;
+    if (Math.abs(rollDelta) > 1e-4) {
+      this.roll += rollDelta * k;
+      this.cubeRoot.rotation.x = 0;
+      this.cubeRoot.rotation.z = this.roll;
+      moved = true;
+    } else {
+      this.roll = this.targetRoll;
+      this.cubeRoot.rotation.x = 0;
+      this.cubeRoot.rotation.z = this.roll;
+    }
+    // Advance an in-flight move turn. The clock is anchored on the first
+    // requestAnimationFrame callback (not inside the click handler), so the
+    // first painted frame is exactly 0 degrees and the turn starts smoothly
+    // on the following frame. Per-frame time is clamped so a render hiccup can
+    // never teleport the slice halfway through the turn.
+    let animating = false;
+    const anim = this._anim;
+    if (anim) {
+      if (anim.t0 === null) {
+        anim.t0 = now;
+        anim.last = now;
+        anim.elapsed = 0;
+      } else {
+        const dt = Math.min(MAX_FRAME_DT_MS, Math.max(0, now - anim.last));
+        anim.last = now;
+        anim.elapsed = Math.min(anim.dur, anim.elapsed + dt);
+      }
+      const raw = anim.dur > 0 ? Math.min(1, Math.max(0, anim.elapsed / anim.dur)) : 1;
+      const eased = easeInOut(raw);
+      anim.pivot.rotation[anim.axis] = anim.total * eased;
+      anim.onProgress?.(eased);
+      animating = true;
+      if (raw >= 1) anim.finish();
+    }
+    const highlighting = this._stepHighlight(now);
+    if (moved || animating || highlighting || this._needsRender) {
+      this._applyCamera();
+      this.renderer.render(this.scene, this.camera);
+      this._needsRender = false;
+    }
+  }
+
+  /** Snap all cubies to the given facelet string (no animation). */
+  setFacelets(facelets, highlightKeys = null) {
+    const model = cubiesByHome(facelets);
+    if (!model) return;
+    for (const [key, info] of model) {
+      const c = this.cubies.get(key);
+      if (!c) continue;
+      c.group.position.set(info.pos[0], info.pos[1], info.pos[2]);
+      if (info.kind === 'center') {
+        const from = _v.set(info.local[0][0], info.local[0][1], info.local[0][2]).normalize();
+        const to = new THREE.Vector3(info.world[0][0], info.world[0][1], info.world[0][2]);
+        c.group.quaternion.setFromUnitVectors(from, to);
+      } else {
+        c.group.quaternion.copy(quaternionFromBases(info.local, info.world));
+      }
+      c.group.scale.setScalar(1);
+      // Store current world position for animation predicates.
+      c.curPos = info.pos;
+    }
+    this.state = facelets;
+    if (Array.isArray(highlightKeys)) this.setHighlight(highlightKeys);
+    this._needsRender = true;
+  }
+
+  _applyCubieHighlight(c) {
+    const b = c.curBright;
+    c.bodyMat.color.copy(this.dimBodyColor).lerp(this.bodyColor, b);
+    c.bodyMat.roughness = BODY_DIM.roughness + (BODY_BRIGHT.roughness - BODY_DIM.roughness) * b;
+    for (const s of c.stickers) {
+      const dimColor = this._blackout ? s.blackoutColor : s.dimColor;
+      s.mat.color.copy(dimColor).lerp(s.brightColor, b);
+      s.mat.emissive.copy(s.brightColor).multiplyScalar(0.035 * b);
+      s.mat.roughness = STICKER_DIM_ROUGHNESS + (STICKER_BRIGHT_ROUGHNESS - STICKER_DIM_ROUGHNESS) * b;
+    }
+    const r = Math.min(1, Math.max(0, c.curRing));
+    c.ringMat.opacity = r;
+    const showRing = r > 0.004;
+    for (const ring of c.rings) ring.visible = showRing;
+  }
+
+  /**
+   * Choose how non-highlighted cubies are drawn: 'dim' keeps their colours at
+   * reduced brightness (solver, OLL/PLL follow-along); 'blackout' hides them
+   * almost completely (F2L follow-along only).
+   */
+  setDimMode(mode = 'dim') {
+    const blackout = mode === 'blackout';
+    if (this._blackout === blackout) return;
+    this._blackout = blackout;
+    for (const c of this.cubies.values()) this._applyCubieHighlight(c);
+    this._needsRender = true;
+  }
+
+  /**
+   * Highlight the cubies that are still going to move (stable home keys).
+   * Non-empty keys: members stay at full brightness with a mint edge ring and
+   * every other cubie dims. Empty keys: the whole cube eases back to full
+   * brightness with no rings (solved state). Pass `{ immediate: true }` to
+   * snap instead of fading over ~170 ms.
+   */
+  setHighlight(keys = [], { immediate = false } = {}) {
+    const nextSet = keys instanceof Set ? new Set(keys) : new Set(keys || []);
+    const dim = nextSet.size > 0;
+    const targetsDiffer = Array.from(this.cubies.entries()).some(([key, c]) => {
+      const tBright = dim ? (nextSet.has(key) ? 1 : 0) : 1;
+      const tRing = nextSet.has(key) ? 1 : 0;
+      return c.targetBright !== tBright || c.targetRing !== tRing;
+    });
+    this.highlight = nextSet;
+    for (const [key, c] of this.cubies) {
+      c._nextBright = dim ? (nextSet.has(key) ? 1 : 0) : 1;
+      c._nextRing = nextSet.has(key) ? 1 : 0;
+    }
+    if (immediate || this._prefersReducedMotion()) {
+      this._highlightAnim = null;
+      for (const c of this.cubies.values()) {
+        c.fromBright = c.targetBright = c._nextBright;
+        c.fromRing = c.targetRing = c._nextRing;
+        c.curBright = c.targetBright;
+        c.curRing = c.targetRing;
+        this._applyCubieHighlight(c);
+      }
+      this._needsRender = true;
+      return;
+    }
+    // Same targets while a fade is already running: let it continue smoothly.
+    if (!targetsDiffer) return;
+    for (const c of this.cubies.values()) {
+      c.fromBright = c.curBright;
+      c.fromRing = c.curRing;
+      c.targetBright = c._nextBright;
+      c.targetRing = c._nextRing;
+    }
+    // Anchor the fade to the first rAF callback after the target changes.
+    this._highlightAnim = { t0: null, last: null, elapsed: 0, dur: HIGHLIGHT_FADE_MS };
+    this._needsRender = true;
+  }
+
+  _stepHighlight(now) {
+    const anim = this._highlightAnim;
+    if (!anim) return false;
+    if (anim.t0 === null) {
+      anim.t0 = now;
+      anim.last = now;
+      anim.elapsed = 0;
+    } else {
+      const dt = Math.min(MAX_FRAME_DT_MS, Math.max(0, now - anim.last));
+      anim.last = now;
+      anim.elapsed = Math.min(anim.dur, anim.elapsed + dt);
+    }
+    const raw = anim.dur > 0 ? Math.min(1, Math.max(0, anim.elapsed / anim.dur)) : 1;
+    const t = 1 - Math.pow(1 - raw, 3);
+    for (const c of this.cubies.values()) {
+      if (raw >= 1) {
+        c.curBright = c.targetBright;
+        c.curRing = c.targetRing;
+      } else {
+        c.curBright = c.fromBright + (c.targetBright - c.fromBright) * t;
+        c.curRing = c.fromRing + (c.targetRing - c.fromRing) * t;
+      }
+      this._applyCubieHighlight(c);
+    }
+    if (raw >= 1) this._highlightAnim = null;
+    this._needsRender = true;
+    return raw < 1;
+  }
+
+  _prefersReducedMotion() {
+    return this._reducedMotion
+      || Boolean(document.documentElement?.classList.contains('reduce-motion'));
+  }
+
+  /**
+   * Animate a single move from the current state, then snap to `nextFacelets`.
+   * Returns a Promise resolved when the cube has snapped to the new state.
+   * Works for any move the engine knows, including inverse moves, so stepping
+   * backward animates exactly like stepping forward. Double turns run as one
+   * continuous 180-degree rotation. `onProgress` receives the eased rotation
+   * fraction (0..1) every frame so the scrub bar can follow the turn.
+   */
+  animateMove(moveName, nextFacelets, durationMs, highlightKeys = null, onProgress = null) {
+    if (this._anim) this.finishAnimation();
+    const rot = moveRotation(moveName);
+    const dur = Math.max(0, durationMs);
+    // A getter lets the caller decide the landing highlights at settle time
+    // (e.g. the follow-along highlight toggle flipped mid-turn).
+    const resolveHighlightKeys = () => (typeof highlightKeys === 'function' ? highlightKeys() : highlightKeys);
+    const snap = () => {
+      onProgress?.(1);
+      this.setFacelets(nextFacelets, resolveHighlightKeys());
+    };
+    if (!rot || dur < 20 || this._prefersReducedMotion()) {
+      snap();
+      return Promise.resolve();
+    }
+    // Select every cubie currently inside a turning layer, including the
+    // center caps: face turns spin the face centre in place, while slice,
+    // wide and whole-cube turns carry their centres around the axis as part
+    // of the rotating layer (keeping the moving stickers together as one
+    // solid strip instead of letting edges pass through a stationary centre).
+    const selected = [];
+    for (const [, c] of this.cubies) {
+      if (rot.select(c.curPos)) selected.push(c);
+    }
+    if (selected.length === 0) {
+      snap();
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      const pivot = new THREE.Group();
+      this.cubeGroup.add(pivot);
+      // Move selected cubies under the pivot (pivot starts at identity, so
+      // local transforms are preserved; cubeGroup is also at identity).
+      for (const c of selected) pivot.add(c.group);
+      const axis = AXES[rot.axisIdx];
+      const total = (rot.angle * Math.PI) / 180;
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        if (this._anim && this._anim.finish === finish) this._anim = null;
+        pivot.rotation.set(0, 0, 0);
+        for (const c of selected) this.cubeGroup.add(c.group);
+        this.cubeGroup.remove(pivot);
+        onProgress?.(1);
+        this.setFacelets(nextFacelets, resolveHighlightKeys());
+        resolve();
+      };
+      this._anim = {
+        pivot, axis, total, t0: null, last: null, elapsed: 0, dur, finish, onProgress,
+      };
+      this._needsRender = true;
+    });
+  }
+
+  /** Snap any in-flight animation to its end state immediately. */
+  finishAnimation() {
+    if (this._anim) this._anim.finish();
+  }
+
+  dispose() {
+    this._active = false;
+    cancelAnimationFrame(this._raf);
+    this._raf = 0;
+    this._motionQuery?.removeEventListener?.('change', this._onMotionPreferenceChange);
+    this._resizeObserver?.disconnect();
+    this.scene.traverse((obj) => {
+      if (obj.geometry) obj.geometry.dispose();
+      if (obj.material) {
+        if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+        else obj.material.dispose();
+      }
+    });
+    // Release the WebGL context immediately (shared preview must never leave
+    // a stale context behind if the library view is torn down).
+    this.renderer.forceContextLoss?.();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+}

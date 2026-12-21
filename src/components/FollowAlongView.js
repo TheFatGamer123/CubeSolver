@@ -1,0 +1,878 @@
+// Follow-along view for one Algorithm Library case.
+//
+// The cube starts from the inverse of the selected algorithm, so pressing Play
+// (or stepping forward) executes the real algorithm and ends solved. Reuses
+// CubeViewport3D, MoveStrip and PlaybackBar. Keyboard shortcuts are routed by
+// AlgorithmsView so they only fire while this view is open in Algorithms mode.
+import { CubeView } from './CubeViewport3D.js';
+import { MoveStrip } from './MoveStrip.js';
+import { PlaybackBar } from './PlaybackBar.js';
+import { invertMove, parseAlg } from '../core/cubeState.js';
+import { caseAlgorithms, caseLabel } from '../features/algorithms/data/index.js';
+import { LIBRARY_COLOR_MAP, F2L_TARGET_CUBIE_KEYS, buildAlgorithmStates } from '../features/algorithms/caseState.js';
+import { willMoveCubieIds } from '../app/model.js';
+import { blurOnPointer, clamp, escapeHtml } from '../features/algorithms/util.js';
+
+const LOOP_RESTART_DELAY = 650;
+const DIFFICULTY_LABELS = ['Easy', 'Approachable', 'Intermediate', 'Advanced', 'Expert'];
+const ICONS = {
+  back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 9.8 17.3 19 7.5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  flip: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 9.5a8 8 0 0 1 13.6-3.2M19.5 14.5a8 8 0 0 1-13.6 3.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M18 2.8v3.8h-3.8M6 21.2v-3.8h3.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  reset: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 1 1 2.3 6.3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M4 4v6h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+};
+
+function nullCubeView() {
+  return {
+    setFacelets() {}, setHighlight() {}, setDimMode() {},
+    animateMove(_move, _facelets, _duration, _highlightKeys, onProgress) {
+      onProgress?.(1);
+      return Promise.resolve();
+    },
+    finishAnimation() {}, flipView() {}, resetView() {}, resize() {}, dispose() {},
+  };
+}
+
+function difficultyLabel(value) {
+  const n = clamp(Math.round(Number(value) || 3), 1, 5);
+  return DIFFICULTY_LABELS[n - 1];
+}
+
+function difficultyDots(value) {
+  const n = clamp(Math.round(Number(value) || 3), 1, 5);
+  let out = '';
+  for (let i = 1; i <= 5; i++) out += `<i class="${i <= n ? 'is-on' : ''}"></i>`;
+  return out;
+}
+
+export class FollowAlongView {
+  constructor(container, options = {}) {
+    this.container = container;
+    this.stage = options.stage;
+    this.stageLabel = options.stageLabel || String(options.stage || '').toUpperCase();
+    this.item = options.item;
+    this.caseKey = options.caseKey || `${this.stage}:${this.item?.id}`;
+    this.tooltips = options.tooltips || null;
+    this.onBack = typeof options.onBack === 'function' ? options.onBack : () => {};
+    this.isLearned = typeof options.isLearned === 'function' ? options.isLearned : () => false;
+    this.setLearned = typeof options.setLearned === 'function' ? options.setLearned : () => {};
+    this.getCustomAlgs = typeof options.getCustomAlgs === 'function' ? options.getCustomAlgs : () => [];
+    this.addCustomAlg = typeof options.addCustomAlg === 'function' ? options.addCustomAlg : () => ({ ok: false, error: 'Saving is unavailable.' });
+    this.onOrbit = typeof options.onOrbit === 'function' ? options.onOrbit : () => {};
+
+    this.destroyed = false;
+    this.moves = [];
+    this.states = [];
+    this.stepHighlights = [];
+    this.moveHighlights = [];
+    // F2L cases are pure pair drills: keep only the target front-right pair
+    // (DFR corner c4, white-blue-red + FR edge e8, blue-red) coloured and
+    // black out every other cubie, so the case reads like a textbook F2L
+    // diagram while it turns.
+    this.isF2L = String(options.stage || '').toLowerCase() === 'f2l';
+    this.f2lPairKeys = this.isF2L ? F2L_TARGET_CUBIE_KEYS.slice() : null;
+    // Shared with the solver's "Highlight active pieces" preference (main.js
+    // persists it in UI settings), so the toggle stays in sync across modes.
+    this.isHighlighted = typeof options.isHighlighted === 'function' ? options.isHighlighted : () => true;
+    this.setHighlighted = typeof options.setHighlighted === 'function' ? options.setHighlighted : () => {};
+    this.highlightEnabled = this.isHighlighted() !== false;
+    this.algs = [];
+    this.selectedAlg = 0;
+    this.index = 0;
+    this.animTarget = null;
+    this.goal = null; // manual desired state index (stepping / chip jump)
+    this.goalKind = null; // 'step' | 'jump'
+    this.goalTotal = null; // initial distance of a chip jump for pacing
+    this.playing = false;
+    this.loop = false;
+    this.speed = 1;
+    this.token = 0;
+    this._driverToken = null;
+    this._loopWait = null;
+    this._learned = Boolean(this.isLearned());
+
+    this._buildDom();
+    this._bind();
+    this._initCube();
+    this._loadAlgorithms(0);
+    this._syncLearned();
+    this._syncHighlightPill();
+    if (typeof this.root.focus === 'function') this.root.focus({ preventScroll: true });
+  }
+
+  _subgroupText() {
+    const item = this.item;
+    if (!item) return '';
+    if (item.subgroup && item.subgroup !== item.group) return item.subgroup;
+    return item.group || '';
+  }
+
+  _buildDom() {
+    const stage = this.stageLabel;
+    const item = this.item || { id: '', name: 'Case', group: '', recognition: '' };
+    const label = caseLabel(item);
+    const nickname = String(item.nickname || '').trim();
+    const cue = item.recognition || 'Look at the top-layer pattern and match it to the diagram.';
+    const subgroup = this._subgroupText();
+    this.container.innerHTML = `
+      <section class="follow-view" tabindex="-1" aria-label="Follow along: ${escapeHtml(label)}">
+        <div class="follow-top">
+          <button class="btn btn-ghost btn-sm follow-back" type="button" data-action="back" aria-label="Back to library">${ICONS.back}<span>Back to library</span></button>
+          <div class="follow-crumb">
+            <span class="follow-crumb-stage">${escapeHtml(stage)}</span>
+            <span class="follow-crumb-sep" aria-hidden="true">/</span>
+            <span>${escapeHtml(item.group || '')}</span>
+          </div>
+          <span class="spacer"></span>
+          <button class="btn btn-ghost btn-sm follow-learned" type="button" data-action="learned" aria-pressed="false" data-tooltip="Mark this case as learned">
+            <span class="follow-learned-check" aria-hidden="true">${ICONS.check}</span>
+            <span class="follow-learned-label">Mark as Learned</span>
+          </button>
+        </div>
+
+        <div class="follow-grid">
+          <div class="follow-stage-col">
+            <div class="follow-viewer card">
+              <div class="follow-cube-stage">
+                <div class="follow-cube-mount" data-cube-mount></div>
+                <div class="follow-cube-badge">${escapeHtml(label)}</div>
+                <button class="hl-pill follow-hl-pill" type="button" role="switch" aria-checked="${this.highlightEnabled}" data-action="toggle-highlight" data-tooltip="Highlight the pieces this case is solving" aria-label="Highlight active pieces">
+                  <span>Highlight active pieces</span><i class="hl-switch" aria-hidden="true"></i>
+                </button>
+                <div class="follow-cube-overlay">
+                  <button class="icon-btn glass" type="button" data-action="flip-view" data-tooltip="Flip view (top ↔ bottom)" aria-label="Flip view">${ICONS.flip}</button>
+                  <button class="icon-btn glass" type="button" data-action="reset-view" data-tooltip="Reset camera" aria-label="Reset camera">${ICONS.reset}</button>
+                </div>
+                <div class="follow-cube-fallback" data-cube-fallback hidden>3D viewer unavailable (WebGL could not start). Use the move strip and playback controls below.</div>
+              </div>
+              <div class="follow-strip-wrap">
+                <div data-move-strip></div>
+              </div>
+              <div data-playback-bar></div>
+              <div class="follow-orbit-hint">Drag to orbit · Scroll to zoom · Space play/pause · ← → step · Esc back to library</div>
+            </div>
+          </div>
+
+          <aside class="follow-info">
+            <div class="follow-head card">
+              <div class="eyebrow">${escapeHtml(stage)} case</div>
+              <h2 class="follow-title">${escapeHtml(item.name || item.id)}${nickname ? ` <span class="follow-title-nick"><span class="follow-title-sep" aria-hidden="true">/</span> ${escapeHtml(nickname)}</span>` : ''}</h2>
+              <div class="follow-tags">
+                <span class="follow-tag">${escapeHtml(item.group || 'Case')}</span>
+                ${subgroup && subgroup !== item.group ? `<span class="follow-tag follow-tag-sub">${escapeHtml(subgroup)}</span>` : ''}
+              </div>
+              <div class="follow-cue-wrap">
+                <div class="eyebrow">Recognition</div>
+                <p class="follow-cue">${escapeHtml(cue)}</p>
+              </div>
+            </div>
+
+            <div class="follow-algs card">
+              <div class="follow-algs-head">
+                <div>
+                  <div class="eyebrow">Algorithms</div>
+                  <div class="follow-algs-sub">One recommended line, plus alternatives only where they add something.</div>
+                </div>
+                <span class="follow-algs-count" data-alg-count></span>
+              </div>
+              <div class="alg-options" data-alg-options role="radiogroup" aria-label="Algorithms for ${escapeHtml(label || 'case')}"></div>
+              <div class="alg-detail" data-alg-detail></div>
+              <div class="follow-alg-actions">
+                <button class="btn btn-ghost btn-sm" type="button" data-action="copy-alg" data-tooltip="Copy the selected algorithm">Copy alg</button>
+                <span class="follow-alg-actions-spacer"></span>
+              </div>
+              <form class="follow-add-alg" data-add-alg-form novalidate autocomplete="off">
+                <label class="follow-add-label" for="alg-add-input">Add custom alg</label>
+                <div class="follow-add-row">
+                  <input id="alg-add-input" class="follow-add-input" name="customAlg" type="text" placeholder="R U R' U R U2 R'" spellcheck="false" maxlength="400" aria-label="Add custom algorithm" />
+                  <button class="btn btn-ghost btn-sm" type="submit">Add</button>
+                </div>
+                <div class="follow-form-error" data-add-error role="alert" hidden></div>
+              </form>
+            </div>
+          </aside>
+        </div>
+      </section>
+    `;
+    const q = (sel) => this.container.querySelector(sel);
+    this.root = q('.follow-view');
+    this.backBtn = q('[data-action="back"]');
+    this.learnedBtn = q('[data-action="learned"]');
+    this.learnedLabel = q('.follow-learned-label');
+    this.flipBtn = q('[data-action="flip-view"]');
+    this.resetBtn = q('[data-action="reset-view"]');
+    this.cubeMount = q('[data-cube-mount]');
+    this.highlightPill = q('[data-action="toggle-highlight"]');
+    this.cubeFallback = q('[data-cube-fallback]');
+    this.stripEl = q('[data-move-strip]');
+    this.playbackEl = q('[data-playback-bar]');
+    this.algsEl = q('[data-alg-options]');
+    this.algCountEl = q('[data-alg-count]');
+    this.algDetailEl = q('[data-alg-detail]');
+    this.copyBtn = q('[data-action="copy-alg"]');
+    this.addForm = q('[data-add-alg-form]');
+    this.addInput = q('#alg-add-input');
+    this.addError = q('[data-add-error]');
+  }
+
+  _bind() {
+    this._onRootClick = (e) => {
+      if (e.target.closest('[data-action="back"]')) {
+        blurOnPointer(e, this.backBtn);
+        this.onBack();
+        return;
+      }
+      const learned = e.target.closest('[data-action="learned"]');
+      if (learned) {
+        blurOnPointer(e, learned);
+        this._learned = !this._learned;
+        this.setLearned(this._learned);
+        this._syncLearned();
+        return;
+      }
+      const flip = e.target.closest('[data-action="flip-view"]');
+      if (flip) {
+        blurOnPointer(e, flip);
+        this.cubeView?.flipView?.();
+        return;
+      }
+      const reset = e.target.closest('[data-action="reset-view"]');
+      if (reset) {
+        blurOnPointer(e, reset);
+        this.cubeView?.resetView?.();
+        return;
+      }
+      const highlightToggle = e.target.closest('[data-action="toggle-highlight"]');
+      if (highlightToggle) {
+        blurOnPointer(e, highlightToggle);
+        this.setHighlightEnabled(!this.highlightEnabled);
+        return;
+      }
+      const copy = e.target.closest('[data-action="copy-alg"]');
+      if (copy) {
+        blurOnPointer(e, copy);
+        this._copyAlg();
+        return;
+      }
+      const algBtn = e.target.closest('[data-alg-index]');
+      if (algBtn) {
+        const index = Number(algBtn.dataset.algIndex);
+        blurOnPointer(e, algBtn);
+        if (Number.isFinite(index) && index !== this.selectedAlg) this._loadAlgorithms(index);
+      }
+    };
+    this.root.addEventListener('click', this._onRootClick);
+
+    this._onSubmit = (e) => {
+      e.preventDefault();
+      this._submitCustomAlg();
+    };
+    this.addForm.addEventListener('submit', this._onSubmit);
+  }
+
+  _initCube() {
+    try {
+      this.cubeView = new CubeView(this.cubeMount, {
+        colorMap: LIBRARY_COLOR_MAP,
+        onOrbit: () => {
+          this.tooltips?.hideNow?.();
+          this.onOrbit();
+        },
+      });
+    } catch (err) {
+      console.warn('3D cube viewer unavailable in follow-along:', err);
+      this.cubeView = nullCubeView();
+      this.cubeMount.innerHTML = '';
+      if (this.cubeFallback) this.cubeFallback.hidden = false;
+    }
+    // Full blackout is exclusive to F2L cases; every other surface (solver,
+    // OLL/PLL follow-along) keeps the softer colour dim.
+    this.cubeView.setDimMode?.(this.isF2L ? 'blackout' : 'dim');
+    this.moveStrip = new MoveStrip(this.stripEl, {
+      // MoveStrip reports the 0-based token index; state index = moves done,
+      // so token N jumps to the state *after* move N (animated smoothly).
+      onSeek: (moveIndex) => this.goToStep(moveIndex + 1),
+    });
+    this.playbackBar = new PlaybackBar(this.playbackEl, {
+      speed: this.speed,
+      onTogglePlay: () => this.togglePlay(),
+      onStepBack: () => { this.stepBack(); },
+      onStepForward: () => { this.stepForward(); },
+      onJumpStart: () => this.jumpToStart(),
+      onJumpEnd: () => this.jumpToEnd(),
+      onLoopToggle: () => { this.loop = !this.loop; this._syncUI(); },
+      onSpeedChange: (value) => { this.speed = value; this._syncUI(); },
+    });
+  }
+
+  // ------------------------------------------------------------------ algs
+  _loadAlgorithms(preferIndex = 0) {
+    this._settle();
+    this.algs = caseAlgorithms(this.item, this.getCustomAlgs());
+    this.selectedAlg = clamp(Number(preferIndex) || 0, 0, Math.max(0, this.algs.length - 1));
+    this._applyAlgorithm();
+  }
+
+  _applyAlgorithm() {
+    this._settle();
+    const alg = this.algs[this.selectedAlg];
+    let info;
+    try {
+      info = buildAlgorithmStates(alg ? alg.moves : '');
+    } catch (err) {
+      console.warn('Could not prepare algorithm state:', err);
+      info = buildAlgorithmStates(parseAlg("R U R' U'"));
+    }
+    this.moves = info.moves.slice();
+    this.states = info.states.slice();
+    // Dynamic "will move" highlight for every step i: cubies touched by any
+    // remaining move moves.slice(i) stay bright + ringed; the rest are blacked
+    // out. F2L stays pair-only at every step so the case is easy to read.
+    // moveHighlights[i] is just the cubies moving in that single turn, kept
+    // attached to the rotating layer while the turn plays.
+    if (this.f2lPairKeys) {
+      this.stepHighlights = this.states.map(() => this.f2lPairKeys.slice());
+      this.moveHighlights = this.moves.map(() => this.f2lPairKeys.slice());
+    } else {
+      this.stepHighlights = this.states.map((facelets, i) => willMoveCubieIds(facelets, this.moves.slice(i)));
+      this.moveHighlights = this.moves.map((move, i) => willMoveCubieIds(this.states[i], [move]));
+    }
+    this.index = 0;
+    this.cubeView?.setFacelets(this.states[0]);
+    this.cubeView?.setHighlight(this._highlightKeysAt(0), { immediate: true });
+    this.moveStrip?.setMoves(this.moves);
+    this._renderAlgOptions();
+    this._renderAlgDetail();
+    this._syncUI();
+  }
+
+  _renderAlgOptions() {
+    const total = this.algs.length;
+    this.algCountEl.textContent = total === 1 ? '1 line' : `${total} lines`;
+    this.algsEl.innerHTML = this.algs.map((alg, index) => {
+      const selected = index === this.selectedAlg;
+      const tag = alg.custom
+        ? (alg.label || `Custom ${index + 1}`)
+        : (index === 0 ? 'Recommended' : (alg.label || `Alternative ${index}`));
+      const count = alg.moveCount ? `${alg.moveCount} moves` : '';
+      return `<button class="alg-option${selected ? ' is-selected' : ''}${alg.recommended ? ' is-recommended' : ''}${alg.custom ? ' is-custom' : ''}" type="button" role="radio" aria-checked="${selected ? 'true' : 'false'}" data-alg-index="${index}">
+        <span class="alg-option-tag${index === 0 && !alg.custom ? ' is-rec' : ''}">${escapeHtml(tag)}</span>
+        <span class="alg-option-main">
+          <span class="alg-option-text">${escapeHtml(alg.moves)}</span>
+          <span class="alg-option-meta">${count ? `${count}${alg.difficultyLabel ? ` · ${escapeHtml(alg.difficultyLabel)}` : ''}` : (alg.difficultyLabel ? escapeHtml(alg.difficultyLabel) : 'Custom line')}</span>
+        </span>
+        <span class="alg-option-mark" aria-hidden="true"></span>
+      </button>`;
+    }).join('');
+  }
+
+  _renderAlgDetail() {
+    const alg = this.algs[this.selectedAlg];
+    if (!alg) { this.algDetailEl.innerHTML = ''; return; }
+    const count = Number.isFinite(alg.moveCount) ? alg.moveCount : parseAlg(alg.moves).length;
+    const difficulty = clamp(Math.round(Number(alg.difficulty) || 3), 1, 5);
+    const triggers = Array.isArray(alg.triggers) ? alg.triggers : [];
+    const pros = Array.isArray(alg.pros) ? alg.pros : [];
+    const cons = Array.isArray(alg.cons) ? alg.cons : [];
+    const fingertricks = alg.fingertricks || '';
+    const note = alg.note || '';
+    const list = (items, cls) => items.length
+      ? `<ul class="alg-points ${cls}">${items.map((t) => `<li>${escapeHtml(t)}</li>`).join('')}</ul>`
+      : '';
+    this.algDetailEl.innerHTML = `
+      <div class="alg-detail-stats">
+        <div class="alg-stat"><span class="alg-stat-k">Moves</span><span class="alg-stat-v">${count}</span></div>
+        <div class="alg-stat"><span class="alg-stat-k">Difficulty</span><span class="alg-stat-v alg-diff">${escapeHtml(alg.difficultyLabel || difficultyLabel(difficulty))}<span class="diff-dots" aria-hidden="true">${difficultyDots(difficulty)}</span></span></div>
+      </div>
+      ${triggers.length ? `<div class="alg-detail-block"><div class="alg-detail-k">Trigger recipe</div><div class="trigger-chips">${triggers.map((t) => `<span class="trigger-chip">${escapeHtml(t)}</span>`).join('')}</div></div>` : ''}
+      ${fingertricks ? `<div class="alg-detail-block"><div class="alg-detail-k">Fingertricks</div><p class="alg-fingertricks">${escapeHtml(fingertricks)}</p></div>` : ''}
+      ${(pros.length || cons.length) ? `<div class="alg-detail-block alg-proscons">
+        ${pros.length ? `<div><div class="alg-detail-k is-pro">Advantages</div>${list(pros, 'is-pro')}</div>` : ''}
+        ${cons.length ? `<div><div class="alg-detail-k is-con">Trade-offs</div>${list(cons, 'is-con')}</div>` : ''}
+      </div>` : ''}
+      ${note ? `<div class="alg-detail-block"><div class="alg-detail-k">Recognition note</div><p class="alg-note-text">${escapeHtml(note)}</p></div>` : ''}
+    `;
+  }
+
+  _syncLearned() {
+    const on = Boolean(this._learned);
+    this.learnedBtn.classList.toggle('is-learned', on);
+    this.root?.classList.toggle('is-learned', on);
+    this.learnedBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    this.learnedBtn.setAttribute('data-tooltip', on ? 'Learned — click to mark as not learned' : 'Mark this case as learned');
+    this.learnedLabel.textContent = on ? 'Learned' : 'Mark as Learned';
+  }
+
+  _showAddError(message) {
+    if (!this.addError) return;
+    this.addError.textContent = message || '';
+    this.addError.hidden = !message;
+  }
+
+  _copyAlg() {
+    const alg = this.algs[this.selectedAlg];
+    if (!alg) return;
+    const text = alg.moves;
+    const done = () => {
+      if (!this.copyBtn) return;
+      const old = this.copyBtn.textContent;
+      this.copyBtn.textContent = 'Copied';
+      setTimeout(() => { if (this.copyBtn && !this.destroyed) this.copyBtn.textContent = old; }, 1100);
+    };
+    try {
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(() => {});
+      }
+    } catch (err) { /* clipboard is optional */ }
+  }
+
+  _submitCustomAlg() {
+    const raw = String(this.addInput.value || '').trim();
+    if (!raw) {
+      this._showAddError("Type an algorithm first, e.g. R U R' U'.");
+      this.addInput.focus();
+      return;
+    }
+    if (raw.length > 400) {
+      this._showAddError('That algorithm is too long (400 characters max).');
+      return;
+    }
+    const res = this.addCustomAlg(raw);
+    if (!res || !res.ok) {
+      this._showAddError((res && res.error) || 'Could not save that algorithm.');
+      return;
+    }
+    this.addInput.value = '';
+    this._showAddError('');
+    const index = Number.isFinite(res.index) ? res.index : this.algs.length;
+    this._loadAlgorithms(index);
+  }
+
+  // --------------------------------------------------------------- playback
+  // ~300 ms quarter turn / ~420 ms double turn at 1x (double = 1.4x single so
+  // 180-degree turns read through 45/90/135 instead of flashing). Scales with
+  // playback speed for both manual stepping and Play.
+  _durationFor(move) {
+    const base = /2$/.test(String(move || '').trim()) ? 420 : 300;
+    const speed = Number(this.speed);
+    const divisor = Number.isFinite(speed) && speed > 0 ? speed : 1;
+    return Math.max(48, Math.round(base / divisor));
+  }
+
+  // Adaptive pacing for jumps: a single-click move uses the normal speed-scaled
+  // duration; multi-move jumps speed up so jumping across many moves reads as a
+  // smooth sequence of quick turns instead of a long wait. `steps` is the full
+  // jump distance for chip clicks, or the remaining queued steps for held keys.
+  _motionDuration(move, steps) {
+    const n = Math.max(1, Number(steps) || 1);
+    if (n <= 1) return this._durationFor(move);
+    const speed = Number(this.speed);
+    const divisor = Number.isFinite(speed) && speed > 0 ? speed : 1;
+    const double = /2$/.test(String(move || '').trim());
+    const base = n === 2 ? (double ? 215 : 170) : (double ? 135 : 115);
+    return Math.max(n >= 3 ? 32 : 40, Math.round(base / divisor));
+  }
+
+  _highlightKeysAt(index) {
+    return this.highlightEnabled ? (this.stepHighlights[index] || []) : [];
+  }
+
+  _movingKeysAt(index) {
+    return this.highlightEnabled ? (this.moveHighlights[index] || []) : [];
+  }
+
+  _syncHighlightPill() {
+    if (this.highlightPill) {
+      this.highlightPill.setAttribute('aria-checked', String(this.highlightEnabled));
+    }
+  }
+
+  setHighlightEnabled(on) {
+    const next = Boolean(on);
+    if (this.highlightEnabled === next) {
+      this._syncHighlightPill();
+      return;
+    }
+    this.highlightEnabled = next;
+    this.setHighlighted(next);
+    this._syncHighlightPill();
+    // While a turn is in flight keep only that turn's moving layer live; the
+    // landing highlight is resolved from the current toggle by animateMove.
+    let keys;
+    if (this.animTarget != null) {
+      const movingIndex = this.animTarget > this.index ? this.index : this.animTarget;
+      keys = this._movingKeysAt(movingIndex);
+    } else {
+      keys = this._highlightKeysAt(this.index);
+    }
+    this.cubeView?.setHighlight?.(keys);
+  }
+
+  // The counter, next-move readout and move strip all follow the last state
+  // the cube has actually landed on (`this.index`). While a turn is animating
+  // the strip keeps the completed move active and `Next` names the turn in
+  // progress; everything advances together when the animation finishes.
+  _activeIndex() {
+    return this.index > 0 ? this.index - 1 : -1;
+  }
+
+  _doneCount() {
+    return Math.max(0, this.index - 1);
+  }
+
+  _syncUI() {
+    if (this.destroyed) return;
+    this.moveStrip?.update({ active: this._activeIndex(), done: this._doneCount(), playing: this.playing });
+    this.playbackBar?.update({
+      playing: this.playing,
+      index: this.index,
+      total: this.moves.length,
+      loop: this.loop,
+      speed: this.speed,
+      nextMove: this.index < this.moves.length ? this.moves[this.index] : null,
+    });
+  }
+
+  _waitLoopDelay() {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (this._loopWait && this._loopWait.timer === timer) this._loopWait = null;
+        resolve(true);
+      }, LOOP_RESTART_DELAY);
+      this._loopWait = { timer, resolve };
+    });
+  }
+
+  _cancelLoopWait() {
+    const wait = this._loopWait;
+    if (!wait) return;
+    this._loopWait = null;
+    clearTimeout(wait.timer);
+    wait.resolve(false);
+  }
+
+  // Snap any in-flight turn to its landing state and cancel queued motion.
+  // Used by instant navigation (Home/End/scrub, loading another algorithm) and
+  // boundary wraps, never by normal stepping or jumps.
+  _settle() {
+    this._cancelLoopWait();
+    this.token++;
+    this.playing = false;
+    this.goal = null;
+    this.goalKind = null;
+    this.goalTotal = null;
+    if (this.animTarget != null) {
+      const target = this.animTarget;
+      this.index = target;
+      this.animTarget = null;
+      try { this.cubeView?.finishAnimation?.(); } catch (err) { /* ignore */ }
+      if (this.cubeView && this.states && this.states[target]) {
+        this.cubeView.setFacelets(this.states[target], this._highlightKeysAt(target));
+      }
+    }
+  }
+
+  _startDriver() {
+    if (this.destroyed) return;
+    const token = this.token;
+    if (this._driverToken === token) return;
+    this._driverToken = token;
+    this._drive(token)
+      .catch((err) => {
+        console.warn('Follow-along playback failed:', err);
+        if (token === this.token && !this.destroyed) {
+          this.playing = false;
+          this.goal = null;
+          this.goalKind = null;
+          this.goalTotal = null;
+          this.animTarget = null;
+          this._syncUI();
+        }
+      })
+      .finally(() => {
+        if (this._driverToken !== token) return;
+        this._driverToken = null;
+        if (this.destroyed || token !== this.token) return;
+        if (this.playing || this.goal != null) this._startDriver();
+      });
+  }
+
+  // One sequential motion loop handles Play and manual stepping/jumps. A new
+  // target only changes `goal`; the turn already on screen finishes naturally,
+  // then the loop pivots from the landed state to the new target.
+  async _drive(token) {
+    while (!this.destroyed && token === this.token) {
+      const N = this.moves.length;
+      if (!N) {
+        this.playing = false;
+        this.goal = null;
+        this.goalKind = null;
+        this.goalTotal = null;
+        break;
+      }
+
+      if (this.playing) {
+        if (this.index >= N) {
+          if (this.loop) {
+            const finished = await this._waitLoopDelay();
+            if (this.destroyed || token !== this.token) return;
+            if (!finished) continue;
+            if (!this.playing || !this.loop || this.index < N) continue;
+            this.index = 0;
+            this.animTarget = null;
+            this.cubeView.setFacelets(this.states[0], this._highlightKeysAt(0));
+            this._syncUI();
+            continue;
+          }
+          this.playing = false;
+          this._syncUI();
+          break;
+        }
+        const from = this.index;
+        const to = from + 1;
+        this.animTarget = to;
+        // During the turn only the moving layer is outlined; the next state's
+        // remaining-piece highlights fade in once animateMove lands.
+        this.cubeView.setHighlight(this._movingKeysAt(from));
+        this._syncUI();
+        await this.cubeView.animateMove(
+          this.moves[from],
+          this.states[to],
+          this._durationFor(this.moves[from]),
+          () => this._highlightKeysAt(to),
+          null,
+        );
+        if (token !== this.token || this.destroyed) return;
+        this.index = to;
+        this.animTarget = null;
+        this._syncUI();
+        continue;
+      }
+
+      if (this.goal == null) break;
+      const goal = clamp(Math.round(Number(this.goal) || 0), 0, N);
+      if (goal === this.index) {
+        this.goal = null;
+        this.goalKind = null;
+        this.goalTotal = null;
+        this.animTarget = null;
+        this._syncUI();
+        break;
+      }
+      const from = this.index;
+      const forward = goal > from;
+      const to = forward ? from + 1 : from - 1;
+      const moveName = forward ? this.moves[from] : invertMove(this.moves[to]);
+      const movingIndex = forward ? from : to;
+      const steps = this.goalKind === 'jump'
+        ? Math.max(1, this.goalTotal == null ? Math.abs(goal - from) : this.goalTotal)
+        : Math.abs(goal - from);
+      const duration = this.goalKind === 'jump'
+        ? this._motionDuration(moveName, steps)
+        : this._durationFor(moveName);
+      this.animTarget = to;
+      this.cubeView.setHighlight(this._movingKeysAt(movingIndex));
+      this._syncUI();
+      await this.cubeView.animateMove(
+        moveName,
+        this.states[to],
+        duration,
+        () => this._highlightKeysAt(to),
+        null,
+      );
+      if (token !== this.token || this.destroyed) return;
+      this.index = to;
+      this.animTarget = null;
+      this._syncUI();
+    }
+    if (token === this.token && !this.destroyed && !this.playing && this.goal == null) {
+      this.animTarget = null;
+      this._syncUI();
+    }
+  }
+
+  // Pause stops after the turn currently on screen; queued manual/jump moves
+  // are dropped without snapping the cube.
+  pause() {
+    if (this.destroyed) return;
+    this.playing = false;
+    this.goal = null;
+    this.goalKind = null;
+    this.goalTotal = null;
+    this._cancelLoopWait();
+    this._syncUI();
+  }
+
+  play() {
+    if (this.destroyed || this.playing || !this.moves.length) return;
+    this._cancelLoopWait();
+    this.goal = null;
+    this.goalKind = null;
+    this.goalTotal = null;
+    if (this.animTarget == null && this.index >= this.moves.length) {
+      this.index = 0;
+      this.cubeView.setFacelets(this.states[0], this._highlightKeysAt(0));
+    }
+    this.playing = true;
+    this._syncUI();
+    this._startDriver();
+  }
+
+  togglePlay() {
+    if (this.playing) this.pause();
+    else this.play();
+  }
+
+  // Jump to the state after a move chip, animating every intermediate move.
+  // A new click while moving finishes the current turn, drops the old queue,
+  // then heads to the new target from that landed state.
+  goToStep(stateIndex) {
+    if (this.destroyed) return;
+    const N = this.moves.length;
+    if (!N) return;
+    this._cancelLoopWait();
+    const target = clamp(Math.round(Number(stateIndex) || 0), 0, N);
+    const inFlight = this.animTarget != null;
+    const base = inFlight ? this.animTarget : this.index;
+    this.playing = false;
+    if (!inFlight && target === this.index) {
+      this.goal = null;
+      this.goalKind = null;
+      this.goalTotal = null;
+      this._syncUI();
+      return;
+    }
+    this.goal = target;
+    this.goalKind = 'jump';
+    this.goalTotal = Math.abs(target - base);
+    this._syncUI();
+    this._startDriver();
+  }
+
+  _stepBase() {
+    if (!this.playing && this.goal != null && this.goalKind === 'step') return this.goal;
+    if (this.animTarget != null) return this.animTarget;
+    return this.index;
+  }
+
+  // Forward at the final step wraps to the initial state; anywhere else adds
+  // one queued step. Letting the current turn land before moving on keeps
+  // rapid presses/key repeat in sync; wrapping flushes instantly for a clean
+  // reset rather than replaying the whole algorithm in reverse.
+  stepForward() {
+    if (this.destroyed) return;
+    const N = this.moves.length;
+    if (!N) return;
+    this._cancelLoopWait();
+    const base = this._stepBase();
+    this.playing = false;
+    if (base >= N) {
+      this._wrapTo(0);
+      return;
+    }
+    this.goal = clamp(base + 1, 0, N);
+    this.goalKind = 'step';
+    this.goalTotal = null;
+    this._syncUI();
+    this._startDriver();
+  }
+
+  // Backward at the initial state wraps to the final state; anywhere else
+  // queues one reverse turn.
+  stepBack() {
+    if (this.destroyed) return;
+    const N = this.moves.length;
+    if (!N) return;
+    this._cancelLoopWait();
+    const base = this._stepBase();
+    this.playing = false;
+    if (base <= 0) {
+      this._wrapTo(N);
+      return;
+    }
+    this.goal = clamp(base - 1, 0, N);
+    this.goalKind = 'step';
+    this.goalTotal = null;
+    this._syncUI();
+    this._startDriver();
+  }
+
+  _wrapTo(stateIndex) {
+    this._settle();
+    const next = clamp(Math.round(Number(stateIndex) || 0), 0, this.moves.length);
+    this.index = next;
+    this.animTarget = null;
+    // No `immediate` flag: the highlight shift eases in (~170 ms) so the
+    // boundary reset reads as a soft state change, not a hard flash.
+    this.cubeView.setFacelets(this.states[next], this._highlightKeysAt(next));
+    this._syncUI();
+  }
+
+  // Instant navigation for Home/End and the scrollbar-equivalent seek paths.
+  seekTo(stateIndex) {
+    if (this.destroyed) return;
+    this._settle();
+    const next = clamp(Math.round(Number(stateIndex) || 0), 0, this.moves.length);
+    if (next !== this.index) {
+      this.index = next;
+      this.cubeView.setFacelets(this.states[next], this._highlightKeysAt(next));
+    }
+    this._syncUI();
+  }
+
+  jumpToStart() { this.seekTo(0); }
+  jumpToEnd() { this.seekTo(this.moves.length); }
+
+  handleKeyDown(e) {
+    if (this.destroyed) return false;
+    const key = e.key;
+    if (key === 'Escape') {
+      e.preventDefault();
+      this.onBack();
+      return true;
+    }
+    if (key !== ' ' && key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') return false;
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return false;
+    const t = e.target;
+    const tag = t && t.tagName ? t.tagName.toLowerCase() : '';
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || (t && t.isContentEditable)) return false;
+    if (key === ' ' && e.repeat) return false;
+    if (key === ' ' && t && typeof t.closest === 'function' && t.closest('button, a, [role="button"], [role="radio"]')) return false;
+    if (key === ' ') {
+      e.preventDefault();
+      this.togglePlay();
+      return true;
+    }
+    if (key === 'ArrowRight') { e.preventDefault(); this.stepForward(); return true; }
+    if (key === 'ArrowLeft') { e.preventDefault(); this.stepBack(); return true; }
+    if (key === 'Home') { e.preventDefault(); this.jumpToStart(); return true; }
+    if (key === 'End') { e.preventDefault(); this.jumpToEnd(); return true; }
+    return false;
+  }
+
+  destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.token++;
+    this._cancelLoopWait();
+    this.playing = false;
+    this.goal = null;
+    this.goalKind = null;
+    this.goalTotal = null;
+    this.animTarget = null;
+    this._driverToken = null;
+    if (this.root) this.root.removeEventListener('click', this._onRootClick);
+    if (this.addForm) this.addForm.removeEventListener('submit', this._onSubmit);
+    try { this.moveStrip?.destroy?.(); } catch (err) { /* ignore */ }
+    try { this.playbackBar?.destroy?.(); } catch (err) { /* ignore */ }
+    try {
+      this.cubeView?.finishAnimation?.();
+      this.cubeView?.dispose?.();
+    } catch (err) { /* ignore */ }
+    this.tooltips?.hideNow?.();
+    this.moveStrip = null;
+    this.playbackBar = null;
+    this.cubeView = null;
+    this.container.innerHTML = '';
+  }
+}

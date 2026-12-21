@@ -1,0 +1,144 @@
+# CubeSolver
+
+A Windows desktop app that turns a 3×3 scramble into an efficient **pure CFOP** solve and explains every move: a 3D walkthrough, per-move notes, stage stats, and the alternatives the planner considered. It optimises **estimated human execution time** (fingertricks, grip changes, rotations, pauses, recognition) instead of move count.
+
+## Run it
+
+Download the latest **CubeSolver-Setup-<version>.exe** from the [GitHub Releases page](https://github.com/TheFatGamer123/CubeSolver/releases) and run it. It is a one-click, per-user install (no admin prompt) and installed builds check GitHub Releases for updates automatically.
+
+For a no-install copy use **CubeSolver-Portable-<version>.exe** from the same release. Portable builds unpack themselves on launch, so keep the EXE somewhere writable. Locally built artifacts land in `release\` (`CubeSolver-Setup-<version>.exe`, `CubeSolver-Portable-<version>.exe`, `win-unpacked\`, `latest.yml`).
+
+- Durable data lives in `%APPDATA%\CubeSolver`: `library-progress.json` (learned F2L/OLL/PLL cases, custom algorithms and timer sessions), `settings.json`, `preferences.json` (library preview and reduced motion), `ui-state.json` and `window-state.json`. Uninstalling keeps this folder, and loading is additive/schema-versioned so updating or uninstalling never resets progress. Older builds' localStorage data is migrated once on first launch.
+- Develop from source with `npm start` (runs Electron against the repo; needs `npm install`).
+
+## Using the app
+
+- Type a scramble (supports wide turns, slice moves, cube rotations and `'` / `2` suffixes) or press **Generate** and **Solve**. **Generate** asks the official WCA scrambler, [TNoodle](https://github.com/thewca/tnoodle) 1.3.0, for a fresh random-state 3×3 scramble and solves it; it runs offline from a bundled jar and trimmed Java runtime (no Java install needed). The copy icon inside the scramble field copies the current scramble.
+- **Auto-best / White cross / Yellow cross** tabs show the best solve for each cross choice. Auto picks the fastest estimated plan; the headline time is shown once above the timeline.
+- **Solve timeline**: seven stage chips stay on one row with a sliding active indicator. Click a stage to inspect it; the detail panel fades and slides gently when you switch stage or plan. The breakdown below adapts to the stage: **Cross** keeps a move-by-move list with compact colour-swatch piece chips, the cross-distance change (`5 → 4`) right-aligned in its own column, and grip / awkward-turn badges; **F2L** replaces the wordy list with a grouped algorithm (triggers in parentheses), concise `setup` / `pair` / `insert` sub-step labels and the effect badges for the pair; **OLL & PLL** drop the table entirely and show a short recognition note plus the algorithm as large move tokens grouped into triggers. **Click any row or move token** to jump the cube to that move; the active move token is filled in mint and completed moves dim as you step or play.
+- **Move strip**: under the cube, a scrollable horizontal strip lists every move in the solve grouped by stage. The current move is underlined in mint and kept centred; click any move to jump to the cube position right after it.
+- **Transport**: play/pause, jump to start, jump to end, scrub and speed (0.5×–4×). Turns glide smoothly and their duration scales with the speed setting; a double turn such as `R2` is one continuous 180° rotation, and the scrub bar moves with the animation as it plays. Step forward and backward with the `←` / `→` keys (the cube animates either way, and stepping back plays the inverse turn). `Space` plays/pauses, `Home` / `End` jump to start/end, `R` resets the camera view, `Esc` closes dialogs, and the move strip and scrub bar stay in sync with the cube animation throughout.
+- **Selected plan** card shows the headline time and six key stats; expand **Time split & cost model** under it for the bar chart, legend and cost notes.
+- **Viewer**: drag to orbit, scroll to zoom, double-click or press `R` to reset; the flip button shows the opposite side. The cube is a classic **stickered black-body** 3×3 with bright rounded stickers and matte black seams, lit by a camera-following rig so every orbit angle stays evenly lit without bright glints in the seams. It opens in a speedcuber's three-quarter view from above-right so the top, front and right faces are visible, starting from the standard scramble orientation — white on top, green facing you. Yellow-cross solves stay white-up with green facing you. White-cross solves are turned 180° around the front-back axis so yellow is on top, green faces you, orange is on the right and the white cross is underneath — the standard speedcubing orientation used by OLL/PLL diagrams, so the displayed permutation and the standard algorithm text line up. The move labels, positions, slots and notes shown for the solve are conjugated to that view, so every displayed turn matches the face that visibly moves (for example `R2` turns the right face and algorithms read in standard right-handed notation). `R` / reset returns to the orientation for the active cross. The **Highlight active pieces** switch (under the cube) outlines the pieces the current step is about in mint and dims the rest of the cube; OLL and PLL also highlight the last-layer centre (yellow for white cross, white for yellow cross). There is only this one switch.
+- **LIBRARY →** on a stage opens the stored algorithms for that F2L / OLL / PLL case, with the algorithm used in this solve and the alternatives ordered by usage weight.
+- **Algorithm Library**: browse F2L, OLL and PLL cards with search, All / Learned / To Learn filters and collapsible groups. Hovering an OLL or PLL card pops out a shared 3D cube showing that case's setup: the grid tile stays flat while the popout follows the pointer and tilts toward it. Turn **3D hover preview on OLL / PLL** on or off and choose **Cursor tilt** or **Static 3/4 angle** under **Settings → Appearance**; the preview respects both the app's **Reduce motion** switch and Windows' reduced-motion setting. Click a card to open follow-along and mark it learned (saved immediately).
+- **Settings**: speed (TPS) and search effort presets, beam/search tuning, **2-look OLL / 2-look PLL** switches, recognition & lookahead model, and execution cost model. *Apply & re-solve* stores them and solves the current scramble again. The settings drawer and case-library dialog slide/fade in and out. **Settings → Updates** has a manual **Check for updates** button.
+- **Auto-updates**: installed builds check GitHub Releases on launch. A dark in-app toast shows when an update is available, tracks download progress, and offers **Restart & Update** once ready; saves are flushed before restarting. Offline or failed checks stay quiet.
+- **Cross alternatives** and **Other solves found** list the alternatives behind the chosen plan; click their headers to collapse or expand them (the state is remembered while you work).
+- **Window chrome & finish**: the app uses a frameless dark title bar with the native minimise / maximise / close controls blended into it. Dragging empty header space moves the window; every control stays clickable. The interface is flat matte charcoal (`#0F1113`) with 1px dividers, one mint accent (`#3ECF8E`) and 150–220 ms ease-out transitions on hover, tabs, drawers and collapsible sections.
+- **Tooltips**: native browser `title` popups are not used. A reusable dark tooltip (matching the charcoal, 1px border and 12px text) appears after a short hover or on keyboard focus, flips to stay inside the window and cube viewer, and never blocks clicks. Transport and camera buttons include their real shortcut as a muted badge (`Space`, `←`, `→`, `Home`, `End`, `R`). Tooltips hide immediately on click, scroll, Escape or when the cube is orbited.
+- **Reduced motion**: when Windows has *Show animations* turned off (`prefers-reduced-motion`) or **Settings → Appearance → Reduce motion** is on, UI transitions/panel animations are skipped, cube turns snap to their final position instead of rotating, and the OLL/PLL hover popout stays still at a fixed 3/4 angle.
+
+## How it works
+
+1. **Cross**: candidates for white, yellow or both centres are searched (cost-aware IDA* with a cross pattern database), keeping several routes per colour and scoring each by execution cost plus how well it sets up the first F2L pair (Cross+1, transition, ending grip).
+2. **F2L**: beam search over pair choices, pair orders and solution routes. Each pair is solved by a cost-aware IDA* that uses the F2L algorithm database when the state matches a known case, and otherwise falls back to an intuitive extraction + insertion; solved pairs and the cross are protected. All four pair slots stay in the search so later pairs influence earlier choices.
+3. **Last layer**: OLL solutions (standard algorithm table or 2-look: orient edges → orient corners) followed by PLL solutions (full PLL table or 2-look: permute corners → permute edges), each with its AUF, chosen from several algorithm options per case by estimated execution time plus recognition.
+4. **Human time estimate**: `estimatedSec = moveCost / TPS + recognitionSec`.
+
+### What the cost model is
+
+- Every move has a base cost (triggers and favourites such as `R U R' U'` get a bonus; `F`, `B`, slices and wide turns cost more), a double-turn multiplier, and a transition cost depending on the hand/finger context left by the previous move.
+- Grip changes, awkward turns, cube rotations and long one-handed runs add penalties; smooth trigger flow reduces cost. Per-stage stats count regrips, awkward moves, rotations, wide/slice moves and bonus events.
+- Recognition time is added per stage (cross, F2L pair, OLL, PLL, and 2-look steps) and adjusted for case familiarity, hidden/back-or-bottom stickers, whether an AUF is needed, whether the next case is recognisable early, and how much of it can be overlapped with the previous moves' execution (lookahead). That overlap is why recognition for later stages is often reported as less than its raw value.
+
+These are heuristics meant to rank solutions sensibly, **not** a guarantee of how a particular cuber would perform.
+
+## Performance notes
+
+Measured on this PC with the default settings:
+
+| Item | Measured |
+| --- | --- |
+| Full search (10 candidate plans, standard OLL/PLL), 8 random 22-move test scrambles | 76–251 ms, average ~150 ms |
+| Same with 2-look OLL + 2-look PLL | ~165–276 ms per scramble |
+| TNoodle scramble (offline, bundled worker) | ~0.6 s for the first request at launch (JVM start-up), ~0.2 s for each later request |
+| Solver response JSON | ~255 KB, parsed in 0.7–1.4 ms (in memory only, never written to disk) |
+| Packaged app launch → first solved result on screen | ~1.6 s warm start (includes TNoodle start-up + scramble) |
+| Packaged app footprint | ~436 MB unpacked folder (Setup EXE ~172 MB, portable EXE ~160 MB; `resources/tnoodle` ~73.5 MB for the official jar + Java runtime) |
+| Memory while in use | 4 processes, ~380 MB working set |
+
+Where the time goes: the solver is Rust compiled to WebAssembly (461 KB), so solving is native-speed code, not JavaScript. JavaScript only runs the UI and Three.js (WebGL) cube, and JSON is used solely to pass the finished solve from Rust to the UI in memory. The heavy part of the package is Electron's Chromium runtime.
+
+**Why Electron, and the leaner alternative:** Electron is the only desktop shell that builds on this machine as-is, and it guarantees the WebGL viewer behaves the same everywhere. A Tauri build (system WebView2 + the Rust core compiled natively) would shrink the folder to roughly 10–20 MB and start faster, and it would still use the same JS/WebGL UI. It could not be built here because Rust's native Windows target needs the MSVC linker/Windows SDK, and Visual Studio Build Tools are not installed. Installing them would be the first step if a smaller footprint matters enough.
+
+## Building from source
+
+Prerequisites: Node 24+ (tested on Node 26), Rust with the `wasm32-unknown-unknown` target, PowerShell (Windows).
+
+```powershell
+# 0. install JS dependencies exactly as locked
+npm ci
+
+# 1. (only after changing Rust code) compile the solver core
+rustup target add wasm32-unknown-unknown
+cargo build --release --target wasm32-unknown-unknown --manifest-path rust/Cargo.toml
+
+# 2. bundle frontend + embed the WASM as base64
+npm run build
+
+# 3. build the Windows installer, portable EXE, blockmap and latest.yml in release\
+npm run dist
+```
+
+`npm run dist` runs `electron-builder --win --publish never`. It produces `release\CubeSolver-Setup-<version>.exe` (NSIS one-click per-user install), `release\CubeSolver-Portable-<version>.exe`, the Setup `.blockmap` and `release\latest.yml` used by `electron-updater`.
+
+### Releasing an update
+
+1. Bump `"version"` in `package.json` and refresh `package-lock.json` (`npm install --package-lock-only`).
+2. Commit the change and push to `main`.
+3. Create and push the matching tag, for example `v0.2.0`:
+
+   ```powershell
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+
+Pushing a `v*` tag runs `.github/workflows/release.yml` on `windows-latest`. The workflow installs Node 24, builds the Rust WASM target, runs `npm ci` / `npm run build` / the Node test suites, and runs `npx electron-builder --win --publish always` with `GH_TOKEN=${{ secrets.GITHUB_TOKEN }}` (`contents: write`). That creates the GitHub Release for the tag and uploads the Setup EXE, portable EXE, `.blockmap` and `latest.yml`, which installed apps pick up on their next launch.
+
+To publish from this PC instead, set a `GH_TOKEN` with repo access and run `npm run release` (`electron-builder --win --publish always`).
+
+Other scripts:
+
+- `npm start` — run the desktop app from the repo without packaging.
+- `npm run icon` — regenerate `electron/assets/icon.ico` and `icon.png` (`scripts/make-icon.mjs`, no image tools needed).
+- `npm run build` — bundle UI + WASM into `dist/` (unminified; `node build.mjs --minify` for minified).
+- `npm run package` — legacy `@electron/packager` folder build (`scripts/package.mjs`), kept for old unpacked-folder workflows; `npm run dist` is the supported installer/portable release build.
+- Tests:
+  - `node --test test/*.test.mjs` — run every Node test suite (`engine`, `display`, `library`, `model`, `preferences`, `persistence`).
+  - `npm test` — engine geometry/move tables only.
+  - `node test/preferences.test.mjs` — preview/reduced-motion preferences, migration and hydration guards.
+  - `node test/persistence.test.mjs` — atomic userData stores, malformed-JSON `.bak` quarantine, legacy migration, packaging config and workflow checks.
+  - Legacy/manual helpers remain in `test/` (`test-basic.mjs`, `validate.mjs`, `test-random.mjs`).
+
+## Project layout
+
+| Path | What it is |
+| --- | --- |
+| `electron/main.cjs` | Desktop shell: frameless window with integrated title-bar controls, icon, single-instance lock, window state, external links to browser, context menu, shortcut blocking in packaged builds, TNoodle IPC. |
+| `electron/preload.cjs` | Sandboxed preload bridge exposing `window.cubesolver.nextScramble()`. |
+| `electron/scramble-service.cjs` | Runs the bundled TNoodle jar in a persistent Java worker and serves scramble requests. |
+| `electron/assets/` | Generated app icon (`icon.ico`, `icon.png`). |
+| `tnoodle/` | Official TNoodle 1.3.0 jar (GPLv3, see `tnoodle/LICENSE`), the tiny `ScrambleWorker` wrapper and a trimmed Java runtime created with `jlink --add-modules java.base,java.logging`; copied to `resources/tnoodle` when packaged. |
+| `scripts/package.mjs` | Builds the Windows x64 app folder with `@electron/packager` (app packed into `resources/app.asar`, TNoodle in `resources/tnoodle`; unused locales removed). |
+| `scripts/make-icon.mjs` | Generates the icon files. |
+| `index.html` | The UI page loaded by the desktop shell. Opened bare in a browser it can still solve typed scrambles, but **Generate** needs the desktop bridge. |
+| `src/app/` | Frontend: `main.js` (controller, rendering, playback), `three-cube.js` (Three.js viewer, animations, highlighting, orbit), `display.js` (display-frame orientation and notation conjugation), `settings.js` (defaults, presets, drawer, request builder), `library.js` (case library dialogs), `tooltip.js` (custom tooltip portal), `model.js`, `wasm.js`, `format.js`, `styles.css`. |
+| `src/cube/engine.js`, `src/algs/data.js` | JS cube move tables, scramble generator, and the OLL/PLL/F2L case + algorithm data used by the UI and tests. |
+| `rust/src/` | Solver core: `cube.rs`, `moves_gen.rs`, `tables.rs` (F2L cases, OLL/PLL tables, pattern databases), `search.rs` (beam search, cost-aware IDA*, PDBs), `cost.rs` (execution cost model), `config.rs` (defaults), `planner.rs` (stage planning, recognition/overlap, notes, alternatives, JSON output), `json.rs`, `lib.rs` (C ABI for WASM), `algs_gen.rs`. |
+| `build.mjs` | Bundles the frontend with esbuild (classic IIFE) and embeds the WASM binary as base64. |
+| `dist/` | Generated bundle: `app.js`, `app.css`. |
+| `release/CubeSolver-win32-x64/` | The packaged desktop program (`CubeSolver.exe` + runtime). |
+| `test/` | Node test harness that loads the compiled WASM, plus engine/model/random tests. |
+| `tools/` | Helper generators for algorithm tables/data. |
+
+## Data credits
+
+Case data and algorithm usage weights come from [reco.nz](https://reco.nz/); F2L reference algorithms come from [Cubology](https://cubology.app/3x3/cfop/f2l/). The cube engine, pattern databases, search, cost model and planner are original to this project. The app makes no network requests at runtime.
+
+## Known limitations
+
+- Pure CFOP only: cross, four F2L pairs, OLL, PLL. No X-cross, freeFOP or Roux.
+- The search is time-budgeted, so the same scramble can occasionally produce a slightly different move list between runs at default limits.
+- Recognition and execution estimates are approximations; all knobs are exposed in Settings if the defaults do not match how you solve.
+- Packaged for Windows x64 only.

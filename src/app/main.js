@@ -1,0 +1,2471 @@
+// CubeSolver frontend — wires the Rust/WASM solver to the 3D cube viewer,
+// step player, stage explanations, case library, plans and settings.
+import './styles.css';
+import { loadCore } from './wasm.js';
+import { CubeView } from './three-cube.js';
+import { stagePieces } from './model.js';
+import {
+  displayAlgText, displayFaceCode, displayMove, displayMoveList, displaySlot, displayText,
+} from './display.js';
+import { FACE_ORDER, invertMove } from '../cube/engine.js';
+import { esc, fmtSec, fmtNum, nextPaint } from './format.js';
+import {
+  buildRequest, loadSettings, saveSettings, loadUi, saveUi,
+  defaultSettings, defaultUiState, renderSettingsForm, readSettingsForm, readPreferencesForm,
+  applyPresetToForm, detectPreset, flushSettings, flushUi,
+} from './settings.js';
+import {
+  loadPreferences, savePreferences, defaultPreferences, sanitizePreferences, flushPreferences,
+} from '../core/preferences.js';
+import { caseDisplay, renderCaseModal } from './library.js';
+import { createTooltips } from './tooltip.js';
+import { AlgorithmsView } from '../features/algorithms/AlgorithmsView.js';
+
+const SOLVED_FACELETS = FACE_ORDER.map((f) => f.repeat(9)).join('');
+const TONE_BY_TYPE = { cross: 'cross', f2l: 'f2l', oll: 'oll', pll: 'pll' };
+const GROUP_META = [
+  { type: 'cross', key: 'cross', label: 'Cross', hex: '#3ECF8E' },
+  { type: 'f2l', key: 'f2l', label: 'F2L', hex: '#3ECF8E' },
+  { type: 'oll', key: 'oll', label: 'OLL', hex: '#3ECF8E' },
+  { type: 'pll', key: 'pll', label: 'PLL', hex: '#3ECF8E' },
+];
+const ICONS = {
+  play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>',
+};
+
+const $ = (id) => document.getElementById(id);
+const els = {
+  form: $('scramble-form'), input: $('scramble-input'), btnGenerate: $('btn-generate'), btnSolve: $('btn-solve'),
+  btnSettings: $('btn-settings'), btnCopyScramble: $('btn-copy-scramble'),
+  cubeMount: $('cube-mount'), crossBadge: $('cross-badge'), highlightPill: $('highlight-pill'),
+  btnResetView: $('btn-reset-view'), btnFlipView: $('btn-flip-view'),
+  currentMove: $('current-move'),
+  moveStrip: $('move-strip'),
+  btnStart: $('btn-start'), btnPrev: $('btn-prev'), btnPlay: $('btn-play'), btnNext: $('btn-next'), btnEnd: $('btn-end'),
+  scrub: $('scrub'), moveCounter: $('move-counter'), speedSelect: $('speed-select'),
+  summaryCard: $('summary-card'),
+  errorBox: $('error-box'), solvingBox: $('solving-box'),
+  tabs: $('cross-tabs'), highlightToggle: $('highlight-toggle'), timeline: $('timeline'), timelineMeta: $('timeline-meta'),
+  stageDetail: $('stage-detail'), crossOptionsCard: $('cross-options-card'), plansCard: $('plans-card'),
+  settingsDrawer: $('settings-drawer'), drawerBackdrop: $('drawer-backdrop'), settingsForm: $('settings-form'),
+  btnSettingsClose: $('btn-settings-close'), btnSettingsCancel: $('btn-settings-cancel'),
+  btnSettingsReset: $('btn-settings-reset'), btnSettingsApply: $('btn-settings-apply'),
+  modal: $('modal'), modalBackdrop: $('modal-backdrop'),
+  modeTabs: $('mode-tabs'), solverView: $('solver-view'), algorithmsView: $('algorithms-view'),
+  modeButtons: [...document.querySelectorAll('#mode-tabs [data-mode]')],
+  updateToast: $('update-toast'),
+  updateTitle: document.querySelector('#update-toast [data-update-title]'),
+  updateText: document.querySelector('#update-toast [data-update-text]'),
+  updateTrack: document.querySelector('#update-toast [data-update-track]'),
+  updateFill: document.querySelector('#update-toast [data-update-fill]'),
+  updateInstall: document.querySelector('#update-toast [data-update-install]'),
+  updateLater: document.querySelector('#update-toast [data-update-later]'),
+  updateClose: document.querySelector('#update-toast [data-update-dismiss]'),
+};
+
+const state = {
+  settings: defaultSettings(),
+  preferences: defaultPreferences(),
+  update: { state: 'idle', version: '', percent: 0, message: '' },
+  updatePackaged: null,
+  updateDismissed: false,
+  restartingUpdate: false,
+  manualUpdateCheck: false,
+  result: null,
+  resultEpoch: 0,
+  selection: null, // { type:'tab', tab:'auto'|'white'|'yellow' } | { type:'plan', index }
+  moveIndex: 0,
+  selectedStage: 0,
+  playing: false,
+  speed: 1,
+  highlight: true,
+  solving: false,
+  generating: false,
+  error: null,
+  renderedStageKey: null,
+};
+
+let cubeView = null;
+let tooltips = null;
+let algorithmsView = null;
+let playbackToken = 0;
+let animTarget = null; // move index an in-flight animation will land on
+let goalIndex = null; // manual target state queued by stepping or a chip jump
+let goalKind = null; // 'step' | 'jump'
+let goalTotal = null; // initial jump distance, used for adaptive pacing
+let goalStage = null; // explicit stage to focus when a chip jump lands
+let driverToken = null; // playbackToken of the active sequential driver
+let copyResetTimer = 0;
+let drawerTimer = 0;
+let modalTimer = 0;
+let moveStripKey = null;
+const panels = { cross: true, plans: true };
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
+const toneOf = (stage) => (stage && TONE_BY_TYPE[stage.type]) || 'cross';
+const prefersReducedMotion = () =>
+  Boolean(state.preferences && state.preferences.reduceMotion)
+  || Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+
+/** Keep the app-wide reduced-motion class, the library preview and the
+ *  settings drawer in sync with the latest preferences object. */
+function applyPreferences(next, { persist = false } = {}) {
+  const clean = sanitizePreferences(next);
+  state.preferences = clean;
+  document.documentElement.classList.toggle('reduce-motion', clean.reduceMotion);
+  algorithmsView?.setPreferences?.(clean);
+  if (persist) {
+    savePreferences(clean).then((res) => {
+      if (res && res.ok === false) console.warn('Preferences were not saved:', res.error);
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Auto-update UI (renderer side; the updater itself only runs when packaged)
+// ---------------------------------------------------------------------------
+function updateStatusLabel(status = state.update) {
+  if (state.updatePackaged === false) return 'Updates are available in installed builds.';
+  switch (status.state) {
+    case 'checking':
+      return 'Checking for updates…';
+    case 'available':
+      return `Update${status.version ? ` v${status.version}` : ''} found. Downloading in the background…`;
+    case 'downloading':
+      return `Downloading update${status.version ? ` v${status.version}` : ''}… ${Math.round(status.percent || 0)}%`;
+    case 'downloaded':
+      return `Update${status.version ? ` v${status.version}` : ''} is ready. Restart to install it.`;
+    case 'not-available':
+      return `You're up to date${status.version ? ` (v${status.version})` : ''}.`;
+    case 'error':
+      return status.errorWasManual ? "Couldn't check for updates. Check your connection." : 'Updates are checked automatically on launch.';
+    case 'unavailable':
+      return 'Updates are only available in the installed desktop app.';
+    default:
+      return 'Updates are checked automatically on launch.';
+  }
+}
+
+function renderUpdateToast() {
+  const toast = els.updateToast;
+  if (!toast) return;
+  const u = state.update;
+  const eligible = u.state === 'available' || u.state === 'downloading' || u.state === 'downloaded';
+  if (!eligible || (state.updateDismissed && u.state !== 'downloaded')) {
+    toast.hidden = true;
+    return;
+  }
+  if (u.state === 'downloaded') state.updateDismissed = false;
+  const pct = Math.max(0, Math.min(100, Number(u.percent) || 0));
+  const versionLabel = u.version ? `v${u.version}` : 'A new version';
+  if (els.updateTitle) {
+    els.updateTitle.textContent = u.state === 'downloaded' ? 'Update ready'
+      : u.state === 'downloading' ? 'Downloading update' : 'Update available';
+  }
+  if (els.updateText) {
+    els.updateText.textContent = u.state === 'downloaded'
+      ? `CubeSolver ${versionLabel} is ready to install. Restart to finish updating.`
+      : u.state === 'downloading'
+        ? `CubeSolver ${versionLabel} is downloading in the background — ${Math.round(pct)}%.`
+        : `CubeSolver ${versionLabel} is available. It will download in the background.`;
+  }
+  if (els.updateTrack) {
+    els.updateTrack.hidden = u.state === 'available';
+    els.updateTrack.setAttribute('aria-hidden', 'true');
+  }
+  if (els.updateFill) els.updateFill.style.width = `${u.state === 'downloaded' ? 100 : pct}%`;
+  if (els.updateInstall) {
+    els.updateInstall.hidden = u.state !== 'downloaded';
+    if (u.state === 'downloaded' && !state.restartingUpdate) {
+      els.updateInstall.disabled = false;
+      els.updateInstall.textContent = 'Restart & Update';
+    }
+  }
+  toast.hidden = false;
+}
+
+function syncUpdateUi() {
+  renderUpdateToast();
+  const btn = els.settingsForm?.querySelector('[data-action="check-updates"]');
+  const statusEl = els.settingsForm?.querySelector('[data-update-status]');
+  if (btn) {
+    btn.disabled = state.update.state === 'checking';
+    btn.textContent = state.update.state === 'checking' ? 'Checking…' : 'Check for updates';
+  }
+  if (statusEl) statusEl.textContent = updateStatusLabel();
+}
+
+function applyUpdateStatus(status) {
+  if (!status || typeof status !== 'object') return;
+  const nextState = typeof status.state === 'string' ? status.state : 'idle';
+  const percent = Number(status.percent);
+  const wasManual = state.manualUpdateCheck;
+  state.update = {
+    state: nextState,
+    version: typeof status.version === 'string' ? status.version : '',
+    percent: Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : 0,
+    message: typeof status.message === 'string' ? status.message : '',
+    errorWasManual: nextState === 'error' && wasManual,
+  };
+  if (nextState === 'downloaded') state.updateDismissed = false;
+  if (['available', 'downloading', 'downloaded', 'not-available', 'error', 'unavailable'].includes(nextState)) {
+    state.manualUpdateCheck = false;
+  }
+  // Offline/network errors stay quiet: no toast, just a short settings hint.
+  syncUpdateUi();
+}
+
+function dismissUpdateToast() {
+  state.updateDismissed = true;
+  if (els.updateToast) els.updateToast.hidden = true;
+}
+
+async function flushAllSaves() {
+  const jobs = [flushPreferences(), flushSettings(), flushUi()];
+  if (algorithmsView && typeof algorithmsView.flush === 'function') jobs.push(algorithmsView.flush());
+  try { await Promise.allSettled(jobs); } catch { /* each queue handles its own errors */ }
+  try { await window.cubesolver?.flushStorage?.(); } catch (err) { console.warn('Storage flush failed:', err); }
+}
+
+async function restartAndInstallUpdate() {
+  if (state.restartingUpdate) return;
+  const bridge = window.cubesolver;
+  if (!bridge || typeof bridge.restartAndInstall !== 'function') return;
+  state.restartingUpdate = true;
+  if (els.updateInstall) {
+    els.updateInstall.disabled = true;
+    els.updateInstall.textContent = 'Restarting…';
+  }
+  await flushAllSaves();
+  try {
+    const res = await bridge.restartAndInstall();
+    if (!res || res.ok === false) throw new Error(res?.error || 'Update restart is unavailable.');
+  } catch (err) {
+    console.warn('Could not restart for update:', err);
+    state.restartingUpdate = false;
+    if (els.updateInstall) {
+      els.updateInstall.disabled = false;
+      els.updateInstall.textContent = 'Restart & Update';
+    }
+  }
+}
+
+async function checkForUpdatesManually() {
+  const bridge = window.cubesolver;
+  if (!bridge || typeof bridge.checkForUpdates !== 'function') {
+    state.update = { state: 'unavailable', version: '', percent: 0, message: '' };
+    state.updatePackaged = false;
+    syncUpdateUi();
+    return;
+  }
+  state.manualUpdateCheck = true;
+  state.update = { ...state.update, state: 'checking', message: '', errorWasManual: false };
+  syncUpdateUi();
+  try {
+    const res = await bridge.checkForUpdates();
+    if (!res || res.ok === false) {
+      state.manualUpdateCheck = false;
+      if (res && res.unavailable) {
+        state.updatePackaged = false;
+        state.update = { state: 'unavailable', version: '', percent: 0, message: '', errorWasManual: false };
+      } else {
+        state.update = { state: 'error', version: '', percent: 0, message: res && res.error ? res.error : 'Update check failed.', errorWasManual: true };
+      }
+      syncUpdateUi();
+    }
+  } catch (err) {
+    state.manualUpdateCheck = false;
+    state.update = { state: 'error', version: '', percent: 0, message: err?.message || String(err), errorWasManual: true };
+    syncUpdateUi();
+  }
+}
+
+function bindUpdateUi() {
+  els.updateInstall?.addEventListener('click', restartAndInstallUpdate);
+  els.updateLater?.addEventListener('click', dismissUpdateToast);
+  els.updateClose?.addEventListener('click', dismissUpdateToast);
+}
+
+async function initUpdateUi() {
+  const bridge = window.cubesolver;
+  if (!bridge || typeof bridge.onUpdateStatus !== 'function') {
+    state.updatePackaged = false;
+    syncUpdateUi();
+    return;
+  }
+  bridge.onUpdateStatus((status) => applyUpdateStatus(status));
+  try {
+    const res = await bridge.getUpdateState?.();
+    if (res && res.ok) {
+      if (res.packaged === false) state.updatePackaged = false;
+      else if (res.packaged === true) state.updatePackaged = true;
+      if (res.state) applyUpdateStatus(res.state);
+    }
+  } catch (err) {
+    console.warn('Could not read update state:', err);
+  }
+  syncUpdateUi();
+}
+
+async function requestTnoodleScramble() {
+  const bridge = window.cubesolver;
+  if (!bridge || typeof bridge.nextScramble !== 'function') {
+    throw new Error('TNoodle scramble generation is only available in the CubeSolver desktop app. Type a scramble and press Solve.');
+  }
+  const res = await bridge.nextScramble();
+  if (!res || !res.ok || !res.scramble) {
+    throw new Error(res && res.error ? res.error : 'TNoodle could not generate a scramble.');
+  }
+  return String(res.scramble).trim();
+}
+
+function eventMap(plan) {
+  const map = new Map();
+  for (const e of plan.events || []) map.set(e.index, e);
+  return map;
+}
+
+function eventPill(ev) {
+  if (!ev) return '';
+  const reason = String(ev.reason || '');
+  const amount = Number(ev.amount);
+  let cls = 'ev-info';
+  let label = reason;
+  if (amount < 0) {
+    cls = 'ev-good';
+    label = `${reason} −${Math.abs(amount).toFixed(2)}`;
+  } else if (reason === 'grip change' || reason === 'long one-hand run') {
+    cls = 'ev-warn';
+    label = `${reason} +${amount.toFixed(2)}`;
+  } else if (reason === 'awkward turn' || reason === 'cube rotation') {
+    cls = 'ev-bad';
+    label = reason;
+  } else if (Number.isFinite(amount) && amount > 0) {
+    cls = 'ev-warn';
+    label = `${reason} +${amount.toFixed(2)}`;
+  }
+  return `<span class="ev-pill ${cls}">${esc(label)}</span>`;
+}
+
+function cleanNote(note, _move, crossColor = null) {
+  const raw = displayText(String(note || '').trim(), crossColor);
+  if (!raw) return '';
+  // Rust notes read "MOVE (cost detail) — explanation."; show the explanation.
+  const sep = raw.indexOf(' — ');
+  let text = (sep >= 0 ? raw.slice(sep + 3).trim() || raw : raw).replace(/->/g, '→');
+  if (text) text = text[0].toUpperCase() + text.slice(1);
+  return text;
+}
+
+// ---------------------------------------------------------------------------
+// Plan / selection helpers
+// ---------------------------------------------------------------------------
+function resolveSelection(sel) {
+  const r = state.result;
+  if (!r || !sel) return null;
+  if (sel.type === 'tab') return r.crossTabs?.[sel.tab] || null;
+  if (sel.type === 'plan') return r.plans?.[sel.index] || null;
+  return null;
+}
+
+function activePlan() {
+  return resolveSelection(state.selection);
+}
+
+function selectionKey() {
+  if (!state.selection) return 'none';
+  return state.selection.type === 'plan' ? `p${state.selection.index}` : `t${state.selection.tab}`;
+}
+
+function samePlan(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.crossColor !== b.crossColor) return false;
+  const ma = a.moves || [];
+  const mb = b.moves || [];
+  if (ma.length !== mb.length) return false;
+  for (let i = 0; i < ma.length; i++) if (ma[i] !== mb[i]) return false;
+  return true;
+}
+
+function stageIndexOfMove(plan, moveIdx) {
+  const stages = plan.stages || [];
+  for (let i = 0; i < stages.length; i++) {
+    const s = stages[i];
+    if (moveIdx >= s.moveStart && moveIdx < s.moveStart + s.moveCount) return i;
+  }
+  return Math.max(0, stages.length - 1);
+}
+
+// Stage to focus when sitting at state `moveIndex` (after that many moves),
+// i.e. the stage of the next move to play.
+function stageForBoundary(plan, moveIndex) {
+  const stages = plan.stages || [];
+  if (!stages.length) return 0;
+  if (moveIndex < (plan.moves || []).length) {
+    const s = plan.states?.[moveIndex + 1]?.stage;
+    if (Number.isInteger(s) && s >= 0 && s < stages.length) return s;
+  }
+  return stages.length - 1;
+}
+
+function currentHighlightKeys() {
+  const p = activePlan();
+  if (!p || !state.highlight) return [];
+  const st = p.stages[clamp(state.selectedStage, 0, p.stages.length - 1)];
+  if (!st) return [];
+  return stagePieces(p.crossColor === 'white' ? 0 : 1, st);
+}
+
+// What move is the UI currently talking about?
+function focusMove() {
+  const p = activePlan();
+  if (!p || !p.stages?.length) return null;
+  const N = p.moves.length;
+  const m = clamp(state.moveIndex, 0, N);
+  const sIdx = clamp(state.selectedStage, 0, p.stages.length - 1);
+  const st = p.stages[sIdx];
+  if (!st || st.moveCount === 0) return null;
+  let g;
+  let mode;
+  if (m === 0 || m === st.moveStart) {
+    g = st.moveStart;
+    mode = 'next';
+  } else {
+    g = m - 1;
+    mode = 'done';
+  }
+  if (g < 0 || g >= N) return null;
+  const stageIdx = stageIndexOfMove(p, g);
+  const stage = p.stages[stageIdx];
+  const i = g - stage.moveStart;
+  return {
+    g, mode, stageIdx, stage, i,
+    move: stage.moves?.[i] ?? p.moves[g] ?? '',
+    note: stage.notes?.[i] ?? '',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Rendering: labels
+// ---------------------------------------------------------------------------
+function stageKicker(stage, crossColor = null) {
+  if (!stage) return '';
+  if (stage.type === 'cross') return 'Cross';
+  if (stage.type === 'f2l') {
+    const m = /^Pair\s+(\d+)/.exec(stage.label || '');
+    return `Pair ${m ? m[1] : '?'}${stage.slot ? ` · ${displaySlot(stage.slot, crossColor)}` : ''}`;
+  }
+  if (stage.type === 'oll') return /^2-look/.test(stage.label || '') ? 'OLL · 2-look' : 'OLL';
+  if (stage.type === 'pll') return /^2-look/.test(stage.label || '') ? 'PLL · 2-look' : 'PLL';
+  return stage.group || '';
+}
+
+function stageTitle(stage, plan) {
+  if (!stage) return '';
+  if (stage.type === 'cross') return `${cap(plan?.crossColor || '')} cross`;
+  if (stage.type === 'f2l') return /^F2L \d+$/.test(stage.caseId || '') ? stage.caseId : 'Intuitive';
+  let s = stage.label || '';
+  if (stage.type === 'oll' && /^2-look OLL: /.test(s)) return cap(s.replace(/^2-look OLL: /, ''));
+  if (stage.type === 'pll' && /^2-look PLL: /.test(s)) return cap(s.replace(/^2-look PLL: /, ''));
+  return s;
+}
+
+// ---------------------------------------------------------------------------
+// Rendering: viewer-side panels
+// ---------------------------------------------------------------------------
+function renderBadge(plan) {
+  if (!els.crossBadge) return;
+  if (!plan) {
+    els.crossBadge.innerHTML = '';
+    return;
+  }
+  els.crossBadge.innerHTML = `<i class="dot ${plan.crossColor}"></i>Solving on ${esc(plan.crossColor)}`;
+}
+
+function renderSummary() {
+  const el = els.summaryCard;
+  const plan = activePlan();
+  if (!plan) {
+    el.innerHTML = `<div class="eyebrow">Selected plan</div><div class="summary-title">No solve yet</div>
+      <p class="fineprint">Enter a scramble and press Solve to generate a pure CFOP plan with estimated human timing.</p>`;
+    return;
+  }
+  let title;
+  if (state.selection?.type === 'tab') {
+    title = state.selection.tab === 'auto'
+      ? `Selected Plan · Best overall · ${plan.crossColor} cross`
+      : `Selected Plan · Best ${plan.crossColor}-cross solve`;
+  } else {
+    title = `Selected Plan · Candidate #${(state.selection?.index ?? 0) + 1} · ${plan.crossColor} cross`;
+  }
+
+  const totals = new Map(GROUP_META.map((g) => [g.key, 0]));
+  for (const st of plan.stages || []) {
+    const key = TONE_BY_TYPE[st.type] || 'cross';
+    totals.set(key, (totals.get(key) || 0) + (st.execSec || 0) + (st.recognitionSec || 0));
+  }
+  const grand = GROUP_META.reduce((sum, g) => sum + (totals.get(g.key) || 0), 0);
+  const segments = GROUP_META.map((g) => {
+    const v = totals.get(g.key) || 0;
+    if (v <= 0 || grand <= 0) return '';
+    return `<span class="time-seg tone-${g.key}" style="width:${((v / grand) * 100).toFixed(2)}%" data-tooltip="${esc(`${g.label}: ${fmtSec(v)}`)}"></span>`;
+  }).join('');
+  const legend = GROUP_META.map((g) =>
+    `<span><i class="tone-${g.key}"></i>${g.label} ${fmtSec(totals.get(g.key) || 0)}</span>`).join('');
+
+  const metrics = [
+    ['Moves', String(plan.moveCount)],
+    ['Execution', fmtSec(plan.execSec)],
+    ['Recognition', fmtSec(plan.recognitionSec)],
+    ['Move cost', fmtNum(plan.moveCost, 1)],
+    ['Regrips', String(plan.regrips ?? 0)],
+    ['Rotations', String(plan.rotations ?? 0)],
+  ].map(([label, value]) => `<div class="metric"><b>${esc(value)}</b><span>${esc(label)}</span></div>`).join('');
+
+  const optRecog = state.result?.options?.recog;
+  const modelOff = optRecog && (optRecog.enabled === false || Number(optRecog.scale) === 0);
+  const raw = plan.recognitionRawSec || 0;
+  const rec = plan.recognitionSec || 0;
+  let recLine;
+  if (modelOff) {
+    recLine = 'Recognition model is off: only execution time is counted.';
+  } else if (raw > 0) {
+    const hidden = Math.round((1 - rec / raw) * 100);
+    recLine = `Recognition: ${fmtSec(rec)} counted after lookahead (raw ${fmtSec(raw)}${hidden > 0 ? `, ${hidden}% hidden behind earlier moves` : ''}).`;
+  } else {
+    recLine = 'Recognition: none counted for this solve.';
+  }
+  const tps = plan.tps || planMoveTps(plan) || state.settings.tps;
+  const bonus = Number(plan.bonuses) || 0;
+  const bonusTxt = bonus !== 0 ? `, ${fmtNum(Math.abs(bonus), 2)} fingertrick-flow bonus` : '';
+  const fine = `${recLine} Execution = move cost ${fmtNum(plan.moveCost, 2)} ÷ ${fmtNum(tps, 1)} TPS. ${plan.awkward ?? 0} awkward-flagged move${plan.awkward === 1 ? '' : 's'}, ${plan.wideSlice ?? 0} wide/slice${bonusTxt}.`;
+
+  el.innerHTML = `<div class="summary-head">
+      <div>
+        <div class="eyebrow">Selected plan</div>
+        <div class="summary-title">${esc(title)}</div>
+      </div>
+      <div>
+        <div class="est-big">${esc((plan.estimatedSec ?? 0).toFixed(2))}<small>s</small></div>
+        <div class="est-caption">est. human time</div>
+      </div>
+    </div>
+    <div class="metric-grid">${metrics}</div>
+    <details class="summary-details">
+      <summary>Time split &amp; cost model</summary>
+      <div class="time-bar" role="img" aria-label="Estimated time split by stage group">${segments}</div>
+      <div class="time-legend">${legend}</div>
+      <p class="fineprint">${esc(fine)}</p>
+    </details>`;
+}
+
+function planMoveTps(plan) {
+  return Number.isFinite(plan.tps) && plan.tps > 0 ? plan.tps : 0;
+}
+
+// ---------------------------------------------------------------------------
+// Rendering: analysis panels
+// ---------------------------------------------------------------------------
+function renderTabs() {
+  const r = state.result;
+  const defs = [
+    { id: 'auto', name: 'Auto-best', dot: 'split' },
+    { id: 'white', name: 'White cross', dot: 'white' },
+    { id: 'yellow', name: 'Yellow cross', dot: 'yellow' },
+  ];
+  let thumb = els.tabs.querySelector('.seg-thumb');
+  if (!thumb) {
+    thumb = document.createElement('span');
+    thumb.className = 'seg-thumb';
+    thumb.setAttribute('aria-hidden', 'true');
+    els.tabs.appendChild(thumb);
+  }
+  els.tabs.querySelectorAll('.cross-tab').forEach((b) => b.remove());
+  const html = defs.map((d) => {
+    const plan = r?.crossTabs?.[d.id] || null;
+    const active = state.selection?.type === 'tab' && state.selection.tab === d.id;
+    return `<button class="cross-tab${active ? ' is-active' : ''}" type="button" role="tab" aria-selected="${active}" data-tab="${d.id}"${plan ? '' : ' disabled'}>
+      <i class="dot ${d.dot}"></i><span class="tab-label">${esc(d.name)}</span>
+    </button>`;
+  }).join('');
+  els.tabs.insertAdjacentHTML('afterbegin', html);
+  positionTabThumb();
+}
+
+function positionTabThumb() {
+  const thumb = els.tabs.querySelector('.seg-thumb');
+  if (!thumb) return;
+  const active = els.tabs.querySelector('.cross-tab.is-active');
+  if (!active) {
+    thumb.style.opacity = '0';
+    return;
+  }
+  thumb.style.opacity = '1';
+  thumb.style.width = `${active.offsetWidth}px`;
+  thumb.style.height = `${active.offsetHeight}px`;
+  thumb.style.transform = `translate3d(${active.offsetLeft}px, ${active.offsetTop}px, 0)`;
+}
+
+function renderTimeline() {
+  const el = els.timeline;
+  const p = activePlan();
+  if (!p) {
+    if (els.timelineMeta) els.timelineMeta.textContent = '';
+    el.style.gridTemplateColumns = '';
+    el.innerHTML = '<div class="empty">The step-by-step timeline appears after a solve.</div>';
+    return;
+  }
+  const stages = p.stages || [];
+  if (els.timelineMeta) {
+    els.timelineMeta.textContent = stages.length
+      ? `${stages.length} steps · ${p.moves.length} moves`
+      : '';
+  }
+  el.style.gridTemplateColumns = `repeat(${Math.max(1, stages.length)}, minmax(0, 1fr))`;
+  let ind = el.querySelector('.timeline-indicator');
+  el.querySelectorAll('.stage-chip, .empty').forEach((n) => n.remove());
+  const visual = animTarget ?? state.moveIndex;
+  const html = stages.map((st, i) => {
+    const tone = toneOf(st);
+    const start = st.moveStart;
+    const end = st.moveStart + st.moveCount;
+    const done = visual >= end;
+    const active = i === state.selectedStage;
+    const total = (st.execSec || 0) + (st.recognitionSec || 0);
+    const cls = ['stage-chip', `tone-${tone}`, active ? 'is-active' : '', done ? 'is-done' : ''].filter(Boolean).join(' ');
+    const skip = st.moveCount === 0;
+    const meta = skip
+      ? `${/skip/i.test(st.label || '') ? st.label : 'Skip'} · ${fmtSec(total)}`
+      : `${st.moveCount} move${st.moveCount === 1 ? '' : 's'} · ${fmtSec(total)}`;
+    const tip = `${stageKicker(st, p.crossColor)} — ${stageTitle(st, p)}`;
+    return `<button class="${cls}" type="button" data-stage="${i}" data-tooltip="Jump to the start of ${esc(tip)}" aria-label="${esc(`${tip} · ${meta}`)}">
+      <span class="chip-kicker">${esc(stageKicker(st, p.crossColor))}</span>
+      <span class="chip-meta">${esc(meta)}</span>
+    </button>`;
+  }).join('');
+  el.insertAdjacentHTML('afterbegin', html);
+  if (!ind) {
+    ind = document.createElement('span');
+    ind.className = 'timeline-indicator';
+    ind.setAttribute('aria-hidden', 'true');
+    el.appendChild(ind);
+  }
+  positionTimelineIndicator(ind);
+}
+
+function positionTimelineIndicator(ind) {
+  const active = els.timeline.querySelector('.stage-chip.is-active');
+  if (!active) {
+    if (ind) ind.style.opacity = '0';
+    return;
+  }
+  if (!ind) return;
+  ind.style.opacity = '1';
+  ind.style.width = `${Math.max(10, active.offsetWidth - 16)}px`;
+  const x = active.offsetLeft - els.timeline.clientLeft + 8;
+  const y = active.offsetTop - els.timeline.clientTop + active.offsetHeight - 7;
+  ind.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+}
+
+// ---------------------------------------------------------------------------
+// Stage detail: stage-aware breakdown (cross rows, F2L route, OLL/PLL notation)
+// ---------------------------------------------------------------------------
+const COLOR_CODE = { white: 'W', yellow: 'Y', red: 'R', orange: 'O', green: 'G', blue: 'B' };
+const COLOR_CLASSES = new Set(Object.keys(COLOR_CODE));
+
+function colorDot(color) {
+  return COLOR_CLASSES.has(color) ? `<i class="dot ${color}" aria-hidden="true"></i>` : '';
+}
+
+/** Parse "cross distance 5 -> 4 (progress). detail" from a cross note. */
+function parseCrossNote(note, crossColor = null) {
+  const raw = String(note || '');
+  const m = /cross distance (\d+) -> (\d+) \(([^)]+)\)\.\s*(.*)$/.exec(raw);
+  if (!m) return null;
+  const d0 = Number(m[1]);
+  const d1 = Number(m[2]);
+  const detail = m[4] || '';
+  const pieces = [];
+  if (detail && !/does not touch/i.test(detail)) {
+    for (const rawPart of detail.split(/;\s*/)) {
+      const pm = /^([a-z]+)-([a-z]+) edge ([A-Z]{2}) -> ([A-Z]{2})(,\s*flipped)?$/i.exec(rawPart.trim());
+      if (!pm) continue;
+      const c1 = pm[1].toLowerCase();
+      const c2 = pm[2].toLowerCase();
+      pieces.push({
+        c1,
+        c2,
+        code: `${COLOR_CODE[c1] || c1.charAt(0).toUpperCase()}${COLOR_CODE[c2] || c2.charAt(0).toUpperCase()}`,
+        from: displayFaceCode(pm[3].toUpperCase(), crossColor),
+        to: displayFaceCode(pm[4].toUpperCase(), crossColor),
+        flipped: Boolean(pm[5]),
+      });
+    }
+  }
+  return { d0, d1, pieces };
+}
+
+function crossPieceChip(pc) {
+  const full = `${cap(pc.c1)}–${cap(pc.c2)} ${pc.from} → ${pc.to}${pc.flipped ? ' · flipped' : ''}`;
+  return `<span class="xc-piece" data-tooltip="${esc(full)}">
+    <span class="xc-dots" aria-hidden="true">${colorDot(pc.c1)}${colorDot(pc.c2)}</span>
+    <span class="xc-code">${esc(pc.code)}</span>
+    <span class="xc-pos">${esc(pc.from)} → ${esc(pc.to)}</span>
+    ${pc.flipped ? '<span class="xc-flip">flipped</span>' : ''}
+  </span>`;
+}
+
+function crossBreakdownRow(st, i, g, p, evMap) {
+  const rawMv = st.moves?.[i] ?? p.moves?.[g] ?? '';
+  const mv = displayMove(rawMv, p.crossColor);
+  const rawNote = st.notes?.[i] ?? '';
+  const info = parseCrossNote(rawNote, p.crossColor);
+  let mainHtml;
+  let distHtml = '';
+  if (info) {
+    const dir = info.d1 < info.d0 ? 'down' : info.d1 > info.d0 ? 'up' : 'same';
+    distHtml = `<span class="xc-dist is-${dir}">${info.d0} → ${info.d1}</span>`;
+    const setup = info.d1 >= info.d0 || !info.pieces.length;
+    const piecesHtml = info.pieces.length
+      ? `<span class="xc-pieces">${info.pieces.map(crossPieceChip).join('')}</span>`
+      : '';
+    mainHtml = `<span class="xc-main">${setup ? '<span class="xc-action">Setup</span>' : ''}${piecesHtml}</span>`;
+  } else {
+    mainHtml = `<span class="xc-main"><span class="xc-fallback">${esc(cleanNote(rawNote, rawMv, p.crossColor) || '-')}</span></span>`;
+  }
+  const tip = `Jump to the cube right after move ${g + 1}`;
+  return `<li><button class="note-row cross-row" type="button" data-jump="${g + 1}" data-g="${g}" data-tooltip="${esc(tip)}">
+    <span class="note-idx">${g + 1}</span>
+    <span class="note-move">${esc(mv)}</span>
+    ${mainHtml}
+    <span class="xc-distcol">${distHtml}</span>
+    <span class="note-tags">${eventPill(evMap.get(g))}</span>
+  </button></li>`;
+}
+
+function f2lStepOf(rawNote) {
+  const raw = String(rawNote || '');
+  const sep = raw.indexOf(' — ');
+  const body = sep >= 0 ? raw.slice(sep + 3) : raw;
+  if (/INSERTS the pair/i.test(body)) return 'insert';
+  if (/\(setup\)/i.test(body)) return 'setup';
+  return 'pair';
+}
+
+// Common multi-move triggers, matched before the structural 4/3-move rules.
+// Each pattern is registered for both U-layer (yellow cross) and D-layer (white cross) last layers.
+const SUNE_SEEDS = [
+  "R U R' U R U2 R'", "R U2 R' U' R U' R'", "R' U' R U' R' U2 R", "R' U2 R U R' U R",
+  "L' U' L U' L' U2 L", "L' U2 L U L' U L", "L U L' U L U2 L'", "L U2 L' U' L U' L'",
+  "r U R' U R U2 r'", "r U2 R' U' R U' r'", "l' U' L U' L' U2 l", "l' U2 L U L' U l",
+];
+const WRAPPED_SEEDS = [
+  "F R U R' U' F'", "F U R U' R' F'", "f R U R' U' f'", "f U R U' R' f'",
+  "F' L' U' L U F", "F' U' L' U L F", "f' L' U' L U f'", "f' U' L' U L f'",
+];
+function swapUD(pattern) {
+  return pattern.map((m) => m.replace(/^U/, '#').replace(/^D/, 'U').replace(/^#/, 'D'));
+}
+function triggerVariants(seeds) {
+  const out = [];
+  for (const seed of seeds) {
+    const pat = seed.split(' ');
+    out.push(pat, swapUD(pat));
+  }
+  return out;
+}
+const SUNE_TRIGGERS = triggerVariants(SUNE_SEEDS);
+const WRAPPED_TRIGGERS = triggerVariants(WRAPPED_SEEDS);
+const OPPOSITE_FACE = { R: 'L', L: 'R', U: 'D', D: 'U', F: 'B', B: 'F' };
+
+function moveInverse(mv) {
+  if (mv.endsWith('2')) return mv;
+  return mv.endsWith("'") ? mv.slice(0, -1) : `${mv}'`;
+}
+
+function sameAxis(a, b) {
+  const A = a.toUpperCase();
+  const B = b.toUpperCase();
+  return A === B || OPPOSITE_FACE[A] === B;
+}
+
+function matchesMovesAt(moves, i, pat) {
+  if (i + pat.length > moves.length) return false;
+  for (let k = 0; k < pat.length; k++) if (moves[i + k] !== pat[k]) return false;
+  return true;
+}
+
+function triggerLengthAt(moves, i) {
+  for (const pat of SUNE_TRIGGERS) if (matchesMovesAt(moves, i, pat)) return pat.length;
+  for (const pat of WRAPPED_TRIGGERS) if (matchesMovesAt(moves, i, pat)) return pat.length;
+  const tok = (idx) => {
+    const m = /^([A-Za-z])(2|')?$/.exec(moves[idx] || '');
+    return m ? { face: m[1] } : null;
+  };
+  // 4-move trigger: X Y X' Y' — sexy moves, sledgehammers and adjacent-face pairs.
+  if (i + 3 < moves.length) {
+    const a = tok(i);
+    const b = tok(i + 1);
+    if (a && b
+      && moves[i + 2] === moveInverse(moves[i])
+      && moves[i + 3] === moveInverse(moves[i + 1])) {
+      const aSide = 'RLFBrlfb'.includes(a.face);
+      const bFace = b.face.toUpperCase();
+      const bLayer = 'UD'.includes(bFace);
+      const bSide = 'RLFB'.includes(bFace);
+      if (aSide && !sameAxis(a.face, b.face) && (bLayer || bSide)) return 4;
+    }
+  }
+  // 3-move trigger: X Y X' with Y a last-layer turn (pair insertion shape).
+  if (i + 2 < moves.length) {
+    const a = tok(i);
+    const b = tok(i + 1);
+    if (a && b
+      && moves[i + 2] === moveInverse(moves[i])
+      && 'RLFBrlfb'.includes(a.face)
+      && 'UDud'.includes(b.face)) return 3;
+  }
+  return 0;
+}
+
+function algFlowHtml(moves, opts = {}) {
+  const list = moves.map((m) => m.mv);
+  const tokenHtml = (m) => {
+    const tip = `Jump to the cube right after move ${m.g + 1}`;
+    const aria = `Move ${m.g + 1}: ${m.mv}${m.cap ? `, ${m.cap}` : ''}. Jump to after this move.`;
+    return `<button class="alg-token" type="button" data-jump="${m.g + 1}" data-g="${m.g}"${m.step ? ` data-step="${esc(m.step)}"` : ''} data-tooltip="${esc(tip)}" aria-label="${esc(aria)}">
+      <span class="alg-mv">${esc(m.mv)}</span>${m.cap ? `<span class="alg-cap">${esc(m.cap)}</span>` : ''}
+    </button>`;
+  };
+  const out = [];
+  let i = 0;
+  while (i < moves.length) {
+    const len = triggerLengthAt(list, i);
+    if (len > 1) {
+      out.push(`<span class="alg-group">${moves.slice(i, i + len).map(tokenHtml).join('')}</span>`);
+      i += len;
+    } else {
+      out.push(tokenHtml(moves[i]));
+      i += 1;
+    }
+  }
+  const cls = ['alg-flow', opts.large ? 'is-large' : '', opts.variant ? `is-${opts.variant}` : ''].filter(Boolean).join(' ');
+  return `<div class="${cls}">${out.join('')}</div>`;
+}
+
+function fxBadge(ev, mv) {
+  const reason = String(ev.reason || '');
+  const amount = Number(ev.amount);
+  let cls = 'ev-info';
+  let label = reason;
+  if (reason === 'grip change' || reason === 'long one-hand run') {
+    cls = 'ev-warn';
+    label = `${reason}${Number.isFinite(amount) ? ` +${amount.toFixed(2)}` : ''}`;
+  } else if (reason === 'awkward turn' || reason === 'cube rotation') {
+    cls = 'ev-bad';
+  } else if (Number.isFinite(amount) && amount > 0) {
+    cls = 'ev-warn';
+    label = `${reason} +${amount.toFixed(2)}`;
+  }
+  return `<span class="ev-pill fx-badge ${cls}"><span class="fx-mv">${esc(mv)}</span>${esc(label)}</span>`;
+}
+
+function f2lDetailHtml(st, p, evMap) {
+  const moves = [];
+  for (let i = 0; i < st.moveCount; i++) {
+    const g = st.moveStart + i;
+    moves.push({ mv: displayMove(st.moves?.[i] ?? p.moves?.[g] ?? '', p.crossColor), g });
+  }
+  const labels = moves.map((_, i) => f2lStepOf(st.notes?.[i] ?? ''));
+  const items = moves.map((m, i) => ({
+    ...m,
+    step: labels[i],
+    cap: i === 0 || labels[i] !== labels[i - 1] ? labels[i] : '',
+  }));
+  const badges = [];
+  for (let i = 0; i < st.moveCount; i++) {
+    const ev = evMap.get(st.moveStart + i);
+    if (ev && ev.reason !== 'smooth fingertrick flow') badges.push(fxBadge(ev, moves[i].mv));
+  }
+  const legend = ['setup', 'pair', 'insert']
+    .filter((step) => labels.includes(step))
+    .map((step) => `<span class="fx-k" data-step="${step}">${step}</span>`)
+    .join(' <span class="fx-arrow" aria-hidden="true">→</span> ');
+  return `<div class="fx-panel">
+    <div class="fx-head">
+      <h3>Grouped algorithm</h3>
+      <span class="fx-hint">${legend}</span>
+    </div>
+    ${algFlowHtml(items, { variant: 'f2l' })}
+    ${badges.length ? `<div class="fx-badges" aria-label="Grip and rotation notes">${badges.join('')}</div>` : ''}
+  </div>`;
+}
+
+function countPhrase(n, noun) {
+  return `${n} ${noun}${n === 1 ? '' : 's'}`;
+}
+
+function llCountsPhrase(corners, edges) {
+  const bits = [];
+  if (corners > 0) bits.push(countPhrase(corners, 'corner'));
+  if (edges > 0) bits.push(countPhrase(edges, 'edge'));
+  return bits.join(' + ');
+}
+
+function llRecognitionInfo(st) {
+  const summary = String(st.summary || '');
+  const label = String(st.label || '');
+  const isOll = st.type === 'oll';
+  const twoLook = /^2-look/i.test(label);
+  const main = [];
+  let hint = '';
+  if (isOll) {
+    const m = /Before: (\d+) corner\(s\) and (\d+) edge\(s\) unoriented on the last layer; after: (\d+) \/ (\d+)\./.exec(summary);
+    if (m) {
+      const cu0 = Number(m[1]);
+      const eu0 = Number(m[2]);
+      const cu1 = Number(m[3]);
+      const eu1 = Number(m[4]);
+      const before = llCountsPhrase(cu0, eu0);
+      main.push(before
+        ? `<b>${esc(before)}</b> unoriented`
+        : '<b>All last-layer pieces already oriented</b>');
+      const after = llCountsPhrase(cu1, eu1);
+      main.push(`<span class="recog-arrow" aria-hidden="true">→</span> ${after ? `leaves ${esc(after)} unoriented` : 'all oriented'}`);
+    }
+    if (twoLook) {
+      if (st.caseId === 'EOLL' || /orient edges/i.test(label)) hint = '2-look step 1 · orient all edges first; corners come next';
+      else hint = '2-look step 2 · orient the corners (edges already oriented)';
+    }
+  } else {
+    const isSkip = /skip/i.test(label) || st.caseId === 'Skip';
+    const m = /Before: (\d+) corner\(s\) and (\d+) edge\(s\) are not in their final home positions\.\s*(.*)$/.exec(summary);
+    if (isSkip) {
+      main.push(st.moveCount === 0
+        ? '<b>Permutation solved</b> — no moves needed'
+        : '<b>No permutation case</b> — just align the last layer');
+    } else if (m) {
+      const before = llCountsPhrase(Number(m[1]), Number(m[2]));
+      main.push(before ? `<b>${esc(before)}</b> out of place` : '<b>Everything in place</b>');
+      const tail = m[3] || '';
+      let after = 'next step finishes the last layer';
+      if (/All six faces become uniform/i.test(tail)) after = 'cube solved';
+      else if (/corners are now in their final spots/i.test(tail)) after = 'corners placed, edges still to permute';
+      else if (/edges are now in their final spots/i.test(tail)) after = 'edges placed';
+      main.push(`<span class="recog-arrow" aria-hidden="true">→</span> ${esc(after)}`);
+      if (twoLook) {
+        if (/permute corners/i.test(label)) hint = '2-look step 1 · place the corners first';
+        else if (/permute edges/i.test(label)) hint = '2-look step 2 · cycle the edges home';
+      }
+    }
+  }
+  return { main: main.join(' '), hint };
+}
+
+function llRecognitionHtml(st) {
+  const info = llRecognitionInfo(st);
+  return `<div class="sd-summary ll-recog">
+    <span class="ll-recog-label">Recognition</span>
+    <div class="ll-recog-copy">
+      ${info.main ? `<p class="ll-recog-main">${info.main}</p>` : ''}
+      ${info.hint ? `<p class="ll-recog-hint">${esc(info.hint)}</p>` : ''}
+    </div>
+  </div>`;
+}
+
+function llDetailHtml(st, p) {
+  const moves = [];
+  for (let i = 0; i < st.moveCount; i++) {
+    const g = st.moveStart + i;
+    const isAuf = / — AUF:/.test(st.notes?.[i] ?? '');
+    moves.push({
+      mv: displayMove(st.moves?.[i] ?? p.moves?.[g] ?? '', p.crossColor),
+      g,
+      cap: isAuf ? 'AUF' : '',
+      step: isAuf ? 'auf' : '',
+    });
+  }
+  return `<div class="ll-alg">
+    <div class="ll-alg-head">
+      <h3>Algorithm</h3>
+      <span class="ll-alg-hint">Parentheses group triggers · click a move to jump</span>
+    </div>
+    ${algFlowHtml(moves, { large: true, variant: 'll' })}
+  </div>`;
+}
+
+/** Condense the long F2L summary into start positions and the target slot. */
+function f2lSummaryHtml(st, crossColor = null) {
+  const summary = displayText(String(st.summary || ''), crossColor);
+  if (!summary) return '';
+  const m = /Corner starts at ([A-Z]{3}) \(orientation \d+\), edge at ([A-Z]{2,3}) \(orientation \d+\)/.exec(summary);
+  const slotM = /into the ([A-Z]{2}) \([^)]*\) slot/.exec(summary);
+  if (!m || !slotM) return `<p class="sd-summary">${esc(summary)}</p>`;
+  return `<p class="sd-summary fx-summary">
+    <span class="fx-pos"><span class="fx-pos-k">Corner</span> <b>${esc(m[1])}</b></span>
+    <span class="fx-pos-sep" aria-hidden="true">·</span>
+    <span class="fx-pos"><span class="fx-pos-k">Edge</span> <b>${esc(m[2])}</b></span>
+    <span class="fx-pos-arrow" aria-hidden="true">→</span>
+    <span class="fx-pos"><span class="fx-pos-k">Slot</span> <b>${esc(slotM[1])}</b></span>
+  </p>`;
+}
+
+function renderStageDetail() {
+  const el = els.stageDetail;
+  const p = activePlan();
+  if (!p || !p.stages?.length) {
+    state.renderedStageKey = null;
+    el.innerHTML = '<div class="empty">Stage details and move-by-move explanations will appear here.</div>';
+    return;
+  }
+  const sIdx = clamp(state.selectedStage, 0, p.stages.length - 1);
+  const key = `${state.resultEpoch}|${selectionKey()}|${sIdx}`;
+  if (state.renderedStageKey === key) return;
+  state.renderedStageKey = key;
+
+  const st = p.stages[sIdx];
+  const tone = toneOf(st);
+  const total = (st.execSec || 0) + (st.recognitionSec || 0);
+  const disp = caseDisplay(st);
+  const isLL = st.type === 'oll' || st.type === 'pll';
+
+  let caseHtml = '';
+  if (disp) {
+    if (disp.info) {
+      caseHtml = `<button class="case-chip" type="button" data-case-open="${sIdx}" data-tooltip="Open the case and algorithm library" aria-label="Open the ${esc(disp.text)} case and algorithm library"><span class="case-label">${esc(disp.text)}</span><span class="case-cta">Library →</span></button>`;
+    } else {
+      caseHtml = `<span class="pill">${esc(disp.text)}</span>`;
+    }
+  }
+  const slotPill = st.slot ? `<span class="pill">Slot ${esc(displaySlot(st.slot, p.crossColor))}</span>` : '';
+
+  const statRows = isLL
+    ? [
+      ['Moves', String(st.moveCount)],
+      ['Exec', fmtSec(st.execSec)],
+      ['Recog', fmtSec(st.recognitionSec)],
+      ['Total', fmtSec(total)],
+    ]
+    : [
+      ['Moves', String(st.moveCount)],
+      ['Cost', fmtNum(st.moveCost, 1)],
+      ['Exec', fmtSec(st.execSec)],
+      ['Recog', fmtSec(st.recognitionSec)],
+      ['Total', fmtSec(total)],
+    ];
+  const stats = statRows.map(([label, value]) => `<div><b>${esc(value)}</b><span>${esc(label)}</span></div>`).join('');
+
+  const evMap = eventMap(p);
+  let summaryHtml = '';
+  let bodyHtml = '';
+  if (isLL) {
+    summaryHtml = llRecognitionHtml(st);
+    bodyHtml = st.moveCount === 0
+      ? '<div class="no-moves ll-nomoves">No moves in this step — the case is already solved.</div>'
+      : llDetailHtml(st, p);
+  } else if (st.type === 'cross') {
+    summaryHtml = st.summary ? `<p class="sd-summary">${esc(displayText(st.summary, p.crossColor))}</p>` : '';
+    if (st.moveCount === 0) {
+      bodyHtml = '<div class="no-moves">No moves in this step — the cross is already solved.</div>';
+    } else {
+      const rows = [];
+      for (let i = 0; i < st.moveCount; i++) rows.push(crossBreakdownRow(st, i, st.moveStart + i, p, evMap));
+      bodyHtml = `<div class="notes-head"><h3>Why each move is played</h3><span class="hint">Click a row to jump</span></div>
+        <ol class="notes-list cross-list">${rows.join('')}</ol>`;
+    }
+  } else {
+    summaryHtml = f2lSummaryHtml(st, p.crossColor);
+    bodyHtml = st.moveCount === 0
+      ? '<div class="no-moves">No moves in this step — the pair is already solved.</div>'
+      : f2lDetailHtml(st, p, evMap);
+  }
+
+  let altsHtml = '';
+  const alts = st.alternatives || [];
+  if (alts.length) {
+    const rows = alts.map((a) => `<li>
+        <div class="alt-head"><b>${esc(displayText(a.label || 'Alternative', p.crossColor))}</b><span class="alt-meta">${a.moveCount} move${a.moveCount === 1 ? '' : 's'} · cost ${esc(fmtNum(a.cost, 2))}</span></div>
+        <code class="alg">${esc(displayAlgText(a.moves, p.crossColor) || '—')}</code>
+        ${a.note ? `<p class="alt-note">${esc(displayText(a.note, p.crossColor))}</p>` : ''}
+      </li>`).join('');
+    altsHtml = `<details class="alts">
+      <summary>Alternative routes considered <span class="pill">${alts.length}</span></summary>
+      <ul class="alts-list">${rows}</ul>
+    </details>`;
+  }
+
+  const groupLabel = (st.group || '').includes('Last layer') ? '' : (st.group || '');
+  const eyebrowParts = [`Step ${sIdx + 1} of ${p.stages.length}`, stageKicker(st, p.crossColor)];
+  if (groupLabel && groupLabel.toLowerCase() !== stageKicker(st, p.crossColor).toLowerCase()) eyebrowParts.push(groupLabel);
+  const eyebrow = eyebrowParts.join(' · ');
+
+  el.innerHTML = `<div class="sd-anim"><div class="tone-${tone}">
+    <div class="sd-head">
+      <div class="sd-title-wrap">
+        <div class="eyebrow"><i class="tone-dot"></i>${esc(eyebrow)}</div>
+        <h2 class="sd-title">${esc(st.label || stageTitle(st, p))}</h2>
+        <div class="sd-chips">${caseHtml}${slotPill}</div>
+      </div>
+      <div class="sd-stats${isLL ? ' is-four' : ''}">${stats}</div>
+    </div>
+    ${summaryHtml}
+    ${bodyHtml}
+    ${altsHtml}
+  </div></div>`;
+}
+
+function updateNoteStates(focusOverride = null) {
+  const p = activePlan();
+  if (!p) return;
+  const rows = els.stageDetail.querySelectorAll('.note-row, .alg-token');
+  if (!rows.length) return;
+  let g = null;
+  let mode = null;
+  if (focusOverride) {
+    g = focusOverride.g;
+    mode = focusOverride.mode === 'playing' ? 'current' : focusOverride.mode;
+  } else {
+    const f = focusMove();
+    if (f && f.stageIdx === state.selectedStage) {
+      g = f.g;
+      mode = f.mode;
+    }
+  }
+  rows.forEach((row) => {
+    const rowG = Number(row.dataset.g);
+    const isCurrent = g !== null && rowG === g && mode !== 'next';
+    const isNext = g !== null && rowG === g && mode === 'next';
+    row.classList.toggle('is-done', g !== null && rowG < g);
+    row.classList.toggle('is-current', isCurrent);
+    row.classList.toggle('is-next', isNext);
+  });
+}
+
+function renderCurrentMove(override = null) {
+  const el = els.currentMove;
+  const p = activePlan();
+  if (!p) {
+    el.className = 'current-move';
+    el.innerHTML = '<div class="cm-placeholder">Enter a scramble and press Solve to see a complete CFOP plan and why every move is played.</div>';
+    return;
+  }
+  const N = p.moves.length;
+  const sIdx = clamp(state.selectedStage, 0, p.stages.length - 1);
+  const st = p.stages[sIdx];
+
+  if (st && st.moveCount === 0) {
+    const tone = toneOf(st);
+    const summary = st.summary
+      ? displayText(st.summary, p.crossColor)
+      : 'No moves in this step — the case is already solved.';
+    el.className = `current-move tone-${tone}`;
+    el.innerHTML = `<div class="cm-move-col"><span class="cm-status">${esc(stageKicker(st, p.crossColor))}</span><span class="cm-move">0</span></div>
+      <div class="cm-body">
+        <div class="cm-meta"><i class="tone-dot"></i>Step ${sIdx + 1} of ${p.stages.length} · ${esc(stageTitle(st, p))}</div>
+        <p class="cm-note">${esc(summary)}</p>
+      </div>`;
+    return;
+  }
+
+  let g;
+  let mode;
+  let stageIdx;
+  if (override) {
+    g = override.g;
+    mode = override.mode || 'done';
+    stageIdx = override.stageIdx;
+  } else {
+    const f = focusMove();
+    if (!f) {
+      el.className = 'current-move';
+      el.innerHTML = '<div class="cm-placeholder">Scrub or press play to step through the solve.</div>';
+      return;
+    }
+    g = f.g;
+    mode = f.mode;
+    stageIdx = f.stageIdx;
+  }
+  const stage = p.stages[stageIdx];
+  if (!stage || g < 0 || g >= N) {
+    el.className = 'current-move';
+    el.innerHTML = '<div class="cm-placeholder">Scrub or press play to step through the solve.</div>';
+    return;
+  }
+  const i = g - stage.moveStart;
+  const rawMv = stage.moves?.[i] ?? p.moves[g] ?? '';
+  const mv = displayMove(rawMv, p.crossColor);
+  const note = cleanNote(stage.notes?.[i] ?? '', rawMv, p.crossColor);
+  const ev = eventMap(p).get(g);
+  const tone = toneOf(stage);
+  const isPlaying = mode === 'playing' || mode === 'current';
+  const cls = ['current-move', `tone-${tone}`, mode === 'next' ? 'is-next' : '', isPlaying ? 'is-playing' : ''].filter(Boolean).join(' ');
+  el.className = cls;
+  const status = mode === 'next' ? 'Up next' : isPlaying ? 'Playing' : `Move ${g + 1} / ${N}`;
+  const disp = caseDisplay(stage);
+  const meta = [`Step ${stageIdx + 1} of ${p.stages.length}`, stageKicker(stage, p.crossColor)];
+  if (disp) meta.push(stageTitle(stage, p));
+
+  el.innerHTML = `<div class="cm-move-col"><span class="cm-status">${esc(status)}</span><span class="cm-move">${esc(mv)}</span></div>
+    <div class="cm-body">
+      <div class="cm-meta"><i class="tone-dot"></i>${esc(meta.join(' · '))}</div>
+      <p class="cm-note">${esc(note || '—')}</p>
+      <div class="cm-tags">${eventPill(ev)}</div>
+    </div>`;
+}
+
+function renderTransport() {
+  const p = activePlan();
+  const N = p ? p.moves.length : 0;
+  const m = p ? clamp(state.moveIndex, 0, N) : 0;
+  const has = Boolean(p) && N > 0;
+
+  els.btnStart.disabled = !has || m <= 0;
+  // Manual stepping is an infinite cycle: prev/next stay live at the ends so
+  // ArrowLeft / ArrowRight can wrap between Move 0 / N and Move N / N.
+  els.btnPrev.disabled = !has;
+  els.btnNext.disabled = !has;
+  els.btnEnd.disabled = !has || m >= N;
+  els.btnPlay.disabled = !has;
+  const playable = Boolean(p);
+  els.btnPlay.innerHTML = state.playing ? ICONS.pause : ICONS.play;
+  els.btnPlay.setAttribute('aria-label', state.playing ? 'Pause' : playable ? 'Play' : 'Play (no solve yet)');
+
+  els.scrub.disabled = !has;
+  els.scrub.max = String(N);
+  els.scrub.value = String(m);
+  els.scrub.style.setProperty('--fill', `${N > 0 ? (m / N) * 100 : 0}%`);
+  els.moveCounter.textContent = p ? `Move ${m} / ${N}` : 'No solve';
+}
+
+function collapsibleHead(kind, eyebrow, title) {
+  const open = panels[kind] !== false;
+  return `<button class="mini-toggle" type="button" data-toggle-panel="${kind}" aria-expanded="${open}" aria-controls="${kind}-body">
+      <span class="mini-toggle-text">
+        <span class="eyebrow">${esc(eyebrow)}</span>
+        <span class="mini-title">${esc(title)}</span>
+      </span>
+      <span class="chev" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg></span>
+    </button>`;
+}
+
+function setPanelOpen(kind, open) {
+  const next = Boolean(open);
+  panels[kind] = next;
+  const card = kind === 'cross' ? els.crossOptionsCard : els.plansCard;
+  const btn = card.querySelector(`[data-toggle-panel="${kind}"]`);
+  const body = card.querySelector('.collapse');
+  if (!btn || !body) return;
+  btn.setAttribute('aria-expanded', String(next));
+  card.classList.toggle('is-collapsed', !next);
+  clearTimeout(body._hideTimer || 0);
+  clearTimeout(body._openTimer || 0);
+  const inner = body.querySelector('.collapse-inner');
+  body.classList.remove('is-entering', 'is-leaving', 'is-open');
+  if (next) {
+    body.hidden = false;
+    if (inner && !prefersReducedMotion()) {
+      void inner.offsetWidth;
+      body.classList.add('is-entering');
+      body._openTimer = setTimeout(() => {
+        body.classList.remove('is-entering');
+      }, 230);
+    }
+  } else if (!prefersReducedMotion() && inner) {
+    void inner.offsetWidth;
+    body.classList.add('is-leaving');
+    body._hideTimer = setTimeout(() => {
+      body.hidden = true;
+      body.classList.remove('is-leaving');
+    }, 170);
+  } else {
+    body.hidden = true;
+  }
+}
+
+function renderPlans() {
+  const el = els.plansCard;
+  const r = state.result;
+  const plans = r?.plans || [];
+  if (!plans.length) {
+    el.classList.remove('is-collapsed');
+    el.innerHTML = `<div class="mini-head"><div class="mini-heading"><div class="eyebrow">Candidates</div><h2 class="mini-title">Other solves found</h2></div></div><div class="empty">No candidate plans to compare yet.</div>`;
+    return;
+  }
+  const current = activePlan();
+  const rows = plans.map((plan, i) => {
+    const isSel = state.selection?.type === 'plan' && state.selection.index === i;
+    const isCur = !isSel && samePlan(plan, current);
+    const cls = ['plan-row', isSel ? 'is-active' : '', isCur ? 'is-current' : ''].filter(Boolean).join(' ');
+    return `<li><button class="${cls}" type="button" data-plan="${i}" data-tooltip="Walk through this solve">
+      <span class="plan-rank">${i + 1}</span>
+      <i class="dot ${esc(plan.crossColor)}"></i>
+      <span class="plan-main">
+        <span class="plan-time">${esc(fmtSec(plan.estimatedSec))}</span>
+        <span class="plan-sub">${plan.moveCount} moves · ${esc(fmtNum(plan.moveCost, 1))} cost</span>
+        ${i === 0 ? '<span class="plan-tag">best</span>' : ''}
+      </span>
+      <span class="plan-color">${esc(plan.crossColor)}</span>
+    </button></li>`;
+  }).join('');
+  const open = panels.plans !== false;
+  el.classList.toggle('is-collapsed', !open);
+  el.innerHTML = `<div class="mini-head">
+      ${collapsibleHead('plans', 'Candidates', 'Other solves found')}
+      <span class="count">${plans.length} plan${plans.length === 1 ? '' : 's'}</span>
+    </div>
+    <div id="plans-body" class="collapse"${open ? '' : ' hidden'}>
+      <div class="collapse-inner">
+        <p class="mini-sub">Ranked by estimated human time (execution + recognition), not by move count. Pick one to walk through it.</p>
+        <ol class="mini-list">${rows}</ol>
+      </div>
+    </div>`;
+}
+
+function crossRow(moves, cost, isChosen, idxLabel, crossColor = null) {
+  const rawArr = Array.isArray(moves) ? moves : String(moves || '').trim().split(/\s+/).filter(Boolean);
+  const arr = displayMoveList(rawArr, crossColor);
+  const text = arr.length ? arr.join(' ') : '(cross already solved)';
+  return `<li class="cross-item${isChosen ? ' is-chosen' : ''}">
+    <span class="cross-idx">${esc(String(idxLabel))}</span>
+    <code class="cross-alg" data-tooltip="${esc(text)}">${esc(text)}</code>
+    <span class="cross-meta">${isChosen ? '<span class="chosen-tag">chosen</span>' : ''}${arr.length} mv · ${esc(fmtNum(cost, 2))}</span>
+  </li>`;
+}
+
+function renderCrossOptions() {
+  const el = els.crossOptionsCard;
+  const p = activePlan();
+  if (!p) {
+    el.classList.remove('is-collapsed');
+    el.innerHTML = `<div class="mini-head"><div class="mini-heading"><div class="eyebrow">Cross alternatives</div><h2 class="mini-title">Cross routes</h2></div></div><div class="empty">Cross builds considered by the planner will be listed here.</div>`;
+    return;
+  }
+  const color = p.crossColor;
+  const info = state.result?.layerInfo?.[color];
+  const opts = info?.crossOptions || [];
+  const crossStage = p.stages?.[0];
+  const chosenMoves = crossStage?.moves || [];
+  const chosenKey = chosenMoves.join(' ');
+  let chosenFound = false;
+  const rows = [];
+  opts.forEach((opt, i) => {
+    const moves = Array.isArray(opt.moves) ? opt.moves : String(opt.moves || '').split(/\s+/).filter(Boolean);
+    const isChosen = moves.join(' ') === chosenKey;
+    if (isChosen) chosenFound = true;
+    rows.push(crossRow(moves, opt.cost, isChosen, i + 1, color));
+  });
+  if (!chosenFound) {
+    rows.unshift(crossRow(chosenMoves, crossStage?.moveCost ?? 0, true, '★', color));
+  }
+  const open = panels.cross !== false;
+  el.classList.toggle('is-collapsed', !open);
+  el.innerHTML = `<div class="mini-head">
+      ${collapsibleHead('cross', 'Cross alternatives', `${cap(color)} cross routes`)}
+      <span class="count">${opts.length} explored</span>
+    </div>
+    <div id="cross-body" class="collapse"${open ? '' : ' hidden'}>
+      <div class="collapse-inner">
+        <p class="mini-sub">Cross builds found for the ${esc(color)} centre, cheapest first. The planner also weighs what each cross leaves for F2L, so the route chosen for this solve is not always the cheapest cross on its own.</p>
+        <ol class="mini-list">${rows.join('')}</ol>
+      </div>
+    </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Horizontal move strip
+// ---------------------------------------------------------------------------
+function activeMoveIndex() {
+  const p = activePlan();
+  if (!p || !p.moves?.length) return -1;
+  const N = p.moves.length;
+  if (animTarget !== null) {
+    return animTarget > state.moveIndex
+      ? clamp(animTarget - 1, 0, N - 1)
+      : clamp(animTarget, 0, N - 1);
+  }
+  if (state.moveIndex >= N) return N - 1;
+  const f = focusMove();
+  if (f) return f.g;
+  return clamp(state.moveIndex, 0, N - 1);
+}
+
+function renderMoveStrip() {
+  const el = els.moveStrip;
+  if (!el) return;
+  const p = activePlan();
+  if (!p || !p.moves?.length) {
+    moveStripKey = null;
+    el.innerHTML = '<div class="ms-empty">Moves will appear after a solve.</div>';
+    return;
+  }
+  const key = `${state.resultEpoch}|${selectionKey()}`;
+  if (moveStripKey !== key) {
+    moveStripKey = key;
+    const groups = (p.stages || []).map((st, si) => {
+      const tokens = [];
+      for (let i = 0; i < st.moveCount; i++) {
+        const g = st.moveStart + i;
+        const rawMv = st.moves?.[i] ?? p.moves[g] ?? '';
+        const mv = displayMove(rawMv, p.crossColor);
+        const tip = `Move ${g + 1} · ${stageKicker(st, p.crossColor)} · ${mv}`;
+        tokens.push(`<button class="move-token tone-${toneOf(st)}" type="button" data-move="${g}" data-stage="${si}" data-tooltip="${esc(tip)}" aria-label="${esc(tip)}">${esc(mv)}</button>`);
+      }
+      return tokens.length ? `<span class="ms-group">${tokens.join('')}</span>` : '';
+    }).join('');
+    el.innerHTML = `<div class="move-strip-track">${groups}<span class="ms-indicator" aria-hidden="true"></span></div>`;
+    el.scrollLeft = 0;
+  }
+  updateMoveStrip();
+}
+
+function updateMoveStrip() {
+  const el = els.moveStrip;
+  const p = activePlan();
+  if (!el || !p || !p.moves?.length) return;
+  const active = activeMoveIndex();
+  const doneTo = animTarget !== null ? Math.min(state.moveIndex, animTarget) : state.moveIndex;
+  const tokens = el.querySelectorAll('.move-token');
+  let activeEl = null;
+  tokens.forEach((t) => {
+    const g = Number(t.dataset.move);
+    const isActive = g === active;
+    t.classList.toggle('is-active', isActive);
+    t.classList.toggle('is-done', g < doneTo);
+    if (isActive) {
+      activeEl = t;
+      t.setAttribute('aria-current', 'step');
+    } else {
+      t.removeAttribute('aria-current');
+    }
+  });
+  const ind = el.querySelector('.ms-indicator');
+  const track = el.querySelector('.move-strip-track');
+  if (ind && activeEl && track) {
+    const trackRect = track.getBoundingClientRect();
+    const activeRect = activeEl.getBoundingClientRect();
+    ind.style.opacity = '1';
+    ind.style.width = `${Math.max(8, activeRect.width - 14)}px`;
+    // Positions are measured against the scroll track, so they stay right
+    // whichever stage group the move belongs to and wherever the strip is scrolled.
+    const x = activeRect.left - trackRect.left + 7;
+    const y = activeRect.top - trackRect.top + activeRect.height + 2;
+    ind.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    const stripRect = el.getBoundingClientRect();
+    const contentLeft = activeRect.left - stripRect.left + el.scrollLeft;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    const target = clamp(contentLeft - (el.clientWidth - activeRect.width) / 2, 0, maxScroll);
+    if (Math.abs(el.scrollLeft - target) > 2) {
+      const smooth = !state.playing && !prefersReducedMotion();
+      el.scrollTo({ left: target, behavior: smooth ? 'smooth' : 'auto' });
+    }
+  } else if (ind) {
+    ind.style.opacity = '0';
+  }
+}
+
+function renderError() {
+  els.errorBox.hidden = !state.error;
+  els.errorBox.textContent = state.error || '';
+}
+
+function renderAll() {
+  const p = activePlan();
+  renderBadge(p);
+  renderTabs();
+  renderSummary();
+  renderTimeline();
+  renderStageDetail();
+  renderCurrentMove();
+  renderTransport();
+  renderMoveStrip();
+  renderPlans();
+  renderCrossOptions();
+  updateNoteStates();
+  renderError();
+}
+
+function renderPlaybackUI() {
+  renderTimeline();
+  renderStageDetail();
+  renderCurrentMove();
+  renderMoveStrip();
+  renderTransport();
+  updateNoteStates();
+}
+
+// ---------------------------------------------------------------------------
+// Playback & navigation
+// ---------------------------------------------------------------------------
+function syncHighlightControls() {
+  if (els.highlightToggle) els.highlightToggle.checked = state.highlight;
+  if (els.highlightPill) els.highlightPill.setAttribute('aria-checked', String(state.highlight));
+}
+
+function setHighlight(on) {
+  const next = Boolean(on);
+  if (state.highlight === next) {
+    syncHighlightControls();
+    return;
+  }
+  state.highlight = next;
+  syncHighlightControls();
+  saveUi({ highlight: state.highlight });
+  if (activePlan()) cubeView.setHighlight(currentHighlightKeys());
+}
+
+async function copyScramble() {
+  const text = String(els.input.value || '').trim();
+  if (!text) return;
+  let copied = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    }
+  } catch {
+    copied = false;
+  }
+  if (!copied) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+    document.body.appendChild(ta);
+    ta.select();
+    try { copied = document.execCommand('copy'); } catch { copied = false; }
+    ta.remove();
+  }
+  if (!copied || !els.btnCopyScramble) return;
+  const btn = els.btnCopyScramble;
+  btn.classList.add('is-copied');
+  btn.dataset.tooltip = 'Copied!';
+  btn.setAttribute('aria-label', 'Copied');
+  tooltips?.refresh(btn);
+  clearTimeout(copyResetTimer);
+  copyResetTimer = setTimeout(() => {
+    btn.classList.remove('is-copied');
+    btn.dataset.tooltip = 'Copy scramble';
+    btn.setAttribute('aria-label', 'Copy scramble');
+    tooltips?.refresh(btn);
+  }, 1200);
+}
+
+function moveDuration(moveName = '') {
+  const speed = state.speed || 1;
+  // ~260 ms for a quarter turn at 1x. A 180-degree turn is one continuous
+  // turn but takes ~1.4x as long (364 ms) so it reads through 45/90/135
+  // instead of flashing past; every move scales with the playback speed.
+  const double = /2$/.test(String(moveName).trim());
+  const base = double ? 364 : 260;
+  return Math.max(42, Math.round(base / speed));
+}
+
+// Chip jumps play every intermediate turn. A single-move jump keeps the normal
+// speed-scaled duration; two moves speed up a little; longer jumps run as a
+// sequence of quick turns (~90-140 ms at 1x) so they still read smoothly.
+function jumpMoveDuration(moveName, steps) {
+  const n = Math.max(1, Number(steps) || 1);
+  if (n <= 1) return moveDuration(moveName);
+  const speed = Number(state.speed) > 0 ? Number(state.speed) : 1;
+  const double = /2$/.test(String(moveName || '').trim());
+  const base = n === 2 ? (double ? 215 : 170) : (double ? 135 : 115);
+  return Math.max(n >= 3 ? 32 : 40, Math.round(base / speed));
+}
+
+function setScrubProgress(value) {
+  const p = activePlan();
+  const N = p ? p.moves.length : 0;
+  const v = clamp(value, 0, N);
+  els.scrub.value = String(v);
+  els.scrub.style.setProperty('--fill', `${N > 0 ? (v / N) * 100 : 0}%`);
+}
+
+// Run one animated turn while keeping the scrub bar moving with it. The
+// highlight callback is resolved when the turn lands, so flipping the
+// highlight preference mid-turn still lands on the right pieces.
+function animateTurn(from, to, moveName, facelets, token, duration, highlightKeys) {
+  const onProgress = (eased) => {
+    if (token !== playbackToken) return;
+    setScrubProgress(from + (to - from) * eased);
+  };
+  const resolveKeys = typeof highlightKeys === 'function' ? highlightKeys : () => highlightKeys;
+  return cubeView.animateMove(moveName, facelets, duration, resolveKeys, onProgress);
+}
+
+// Snap any in-flight animation to the state it was heading to.
+function flushAnim() {
+  if (animTarget === null) return;
+  const to = animTarget;
+  animTarget = null;
+  cubeView.finishAnimation();
+  state.moveIndex = to;
+}
+
+function clearGoal() {
+  goalIndex = null;
+  goalKind = null;
+  goalTotal = null;
+  goalStage = null;
+}
+
+function cancelMotion() {
+  playbackToken++;
+  state.playing = false;
+  clearGoal();
+  flushAnim();
+}
+
+function jumpToState(moveIndex, stageIdx = null) {
+  const p = activePlan();
+  if (!p) return;
+  cancelMotion();
+  const N = p.moves.length;
+  const m = clamp(Math.round(Number(moveIndex) || 0), 0, N);
+  state.moveIndex = m;
+  state.selectedStage = stageIdx === null || stageIdx === undefined
+    ? stageForBoundary(p, m)
+    : clamp(stageIdx, 0, p.stages.length - 1);
+  cubeView.setFacelets(p.states[m].facelets, currentHighlightKeys());
+  renderPlaybackUI();
+}
+
+function selectStage(i) {
+  const p = activePlan();
+  const st = p?.stages?.[i];
+  if (!st) return;
+  jumpToState(st.moveStart, i);
+}
+
+// ---------------------------------------------------------------------------
+// Playback driver
+// ---------------------------------------------------------------------------
+// Play and manual stepping/jumps share one sequential loop. A new target only
+// updates goalIndex; the turn already on screen finishes, then the loop pivots
+// from the landed state. That keeps rapid key repeats and chip clicks in sync
+// without snapping or stacking animations.
+function startDriver() {
+  if (!activePlan()) return;
+  const token = playbackToken;
+  if (driverToken === token) return;
+  driverToken = token;
+  drive(token)
+    .catch((err) => {
+      console.warn('Playback failed:', err);
+      if (token !== playbackToken) return;
+      state.playing = false;
+      clearGoal();
+      try { flushAnim(); } catch (flushErr) { /* ignore */ }
+      renderPlaybackUI();
+    })
+    .finally(() => {
+      if (driverToken !== token) return;
+      driverToken = null;
+      if (token !== playbackToken) return;
+      if (state.playing || goalIndex != null) startDriver();
+    });
+}
+
+function renderTurnStart(forward, to, stageIdx) {
+  animTarget = to;
+  state.selectedStage = stageIdx;
+  cubeView.setHighlight(currentHighlightKeys());
+  renderTimeline();
+  renderStageDetail();
+  renderMoveStrip();
+  const focusIndex = forward ? to - 1 : to;
+  updateNoteStates({ g: focusIndex, mode: 'playing' });
+  renderCurrentMove({ g: focusIndex, stageIdx, mode: 'playing' });
+  renderTransport();
+}
+
+function renderTurnLanding() {
+  renderTimeline();
+  renderStageDetail();
+  renderMoveStrip();
+  updateNoteStates();
+  renderCurrentMove();
+  renderTransport();
+}
+
+async function drive(token) {
+  while (token === playbackToken) {
+    const p = activePlan();
+    const N = p ? p.moves.length : 0;
+    if (!p || !N) {
+      state.playing = false;
+      clearGoal();
+      break;
+    }
+
+    if (state.playing) {
+      const from = state.moveIndex;
+      if (from >= N) {
+        state.playing = false;
+        renderTransport();
+        break;
+      }
+      const to = from + 1;
+      const st = p.states[to];
+      const targetStage = Number.isInteger(st.stage) ? st.stage : stageForBoundary(p, to);
+      renderTurnStart(true, to, targetStage);
+      await animateTurn(
+        from, to, st.move, st.facelets, token,
+        moveDuration(st.move), () => currentHighlightKeys(),
+      );
+      if (token !== playbackToken) return;
+      animTarget = null;
+      state.moveIndex = to;
+      renderTurnLanding();
+      continue;
+    }
+
+    if (goalIndex == null) break;
+    const target = clamp(Math.round(Number(goalIndex) || 0), 0, N);
+    if (target === state.moveIndex) {
+      const jumpStage = goalKind === 'jump' ? goalStage : null;
+      clearGoal();
+      animTarget = null;
+      if (jumpStage !== null) state.selectedStage = clamp(jumpStage, 0, p.stages.length - 1);
+      cubeView.setHighlight(currentHighlightKeys());
+      renderPlaybackUI();
+      break;
+    }
+
+    const from = state.moveIndex;
+    const forward = target > from;
+    const to = forward ? from + 1 : from - 1;
+    const st = p.states[to];
+    const moveName = forward ? st.move : invertMove(p.moves[to]);
+    const duration = goalKind === 'jump'
+      ? jumpMoveDuration(moveName, goalTotal == null ? Math.abs(target - from) : goalTotal)
+      : moveDuration(moveName);
+    const duringStage = forward
+      ? (Number.isInteger(st.stage) ? st.stage : stageForBoundary(p, to))
+      : stageIndexOfMove(p, to); // stage of the move being undone
+    let landingStage = forward
+      ? duringStage
+      : stageIndexOfMove(p, Math.max(0, to - 1));
+    if (to === target && goalKind === 'jump' && goalStage !== null) {
+      landingStage = clamp(goalStage, 0, p.stages.length - 1);
+    }
+    if (to === target) clearGoal();
+    renderTurnStart(forward, to, duringStage);
+    await animateTurn(
+      from, to, moveName, st.facelets, token,
+      duration, () => currentHighlightKeys(),
+    );
+    if (token !== playbackToken) return;
+    animTarget = null;
+    state.moveIndex = to;
+    state.selectedStage = landingStage;
+    cubeView.setHighlight(currentHighlightKeys());
+    renderTurnLanding();
+  }
+  if (token === playbackToken) {
+    animTarget = null;
+    renderTransport();
+  }
+}
+
+function stepBase() {
+  if (!state.playing && goalIndex != null && goalKind === 'step') return goalIndex;
+  if (animTarget !== null) return animTarget;
+  return state.moveIndex;
+}
+
+// Forward at the final step wraps to the initial state; anywhere else queues
+// one more turn. Wrapping flushes the queue and resets the whole view at once.
+function stepForward() {
+  const p = activePlan();
+  if (!p || !p.moves.length) return;
+  const base = stepBase();
+  state.playing = false;
+  if (base >= p.moves.length) {
+    jumpToState(0);
+    return;
+  }
+  goalIndex = clamp(base + 1, 0, p.moves.length);
+  goalKind = 'step';
+  goalTotal = null;
+  goalStage = null;
+  renderTransport();
+  startDriver();
+}
+
+// Backward at the initial state wraps to the final state; anywhere else queues
+// one reverse turn.
+function stepBack() {
+  const p = activePlan();
+  if (!p || !p.moves.length) return;
+  const base = stepBase();
+  state.playing = false;
+  if (base <= 0) {
+    jumpToState(p.moves.length);
+    return;
+  }
+  goalIndex = clamp(base - 1, 0, p.moves.length);
+  goalKind = 'step';
+  goalTotal = null;
+  goalStage = null;
+  renderTransport();
+  startDriver();
+}
+
+// Animate a move-chip jump through every intermediate state. Clicking another
+// chip while a turn is in flight retargets the driver after that turn lands.
+function goToState(stateIndex, stageIdx = null) {
+  const p = activePlan();
+  if (!p || !p.moves.length) return;
+  const N = p.moves.length;
+  const target = clamp(Math.round(Number(stateIndex) || 0), 0, N);
+  const explicitStage = stageIdx === null || stageIdx === undefined
+    ? null
+    : clamp(Math.round(Number(stageIdx) || 0), 0, p.stages.length - 1);
+  const inFlight = animTarget !== null;
+  const base = inFlight ? animTarget : state.moveIndex;
+  state.playing = false;
+  if (!inFlight && target === state.moveIndex) {
+    clearGoal();
+    state.selectedStage = explicitStage === null ? stageForBoundary(p, target) : explicitStage;
+    cubeView.setHighlight(currentHighlightKeys());
+    renderPlaybackUI();
+    return;
+  }
+  goalIndex = target;
+  goalKind = 'jump';
+  goalTotal = Math.abs(target - base);
+  goalStage = explicitStage;
+  renderTransport();
+  startDriver();
+}
+
+// Pause stops after the turn currently on screen and drops any queued manual
+// or jump moves without snapping the cube.
+function pause() {
+  if (!activePlan()) return;
+  state.playing = false;
+  clearGoal();
+  if (animTarget !== null) {
+    renderTransport();
+    renderMoveStrip();
+  } else {
+    renderPlaybackUI();
+  }
+}
+
+function play() {
+  const p0 = activePlan();
+  if (!p0 || !p0.moves.length) return;
+  clearGoal();
+  const inFlight = animTarget !== null;
+  if (!inFlight && state.moveIndex >= p0.moves.length) {
+    state.moveIndex = 0;
+    state.selectedStage = 0;
+    cubeView.setFacelets(p0.states[0].facelets, currentHighlightKeys());
+  }
+  state.playing = true;
+  if (inFlight) {
+    renderTransport();
+    renderMoveStrip();
+  } else {
+    renderPlaybackUI();
+  }
+  startDriver();
+}
+
+function togglePlay() {
+  if (!activePlan()) return;
+  if (state.playing) pause();
+  else play();
+}
+
+function loadSelection(selection) {
+  const p = resolveSelection(selection);
+  if (!p || !Array.isArray(p.states) || !p.states.length) return;
+  cancelMotion();
+  state.selection = selection;
+  state.resultEpoch++;
+  state.moveIndex = 0;
+  state.selectedStage = 0;
+  state.renderedStageKey = null;
+  // White-cross plans are displayed in the standard speedcuber z2 frame
+  // (yellow top, green front, orange right) so the z2-conjugated move labels
+  // read as standard notation and match what turns on screen. Switching cross
+  // colour resets the camera and roll; yellow-cross plans stay white-up with
+  // green facing the viewer.
+  cubeView.setCrossColor(p.crossColor);
+  cubeView.setFacelets(p.states[0].facelets, currentHighlightKeys());
+  renderAll();
+}
+
+function applyResult(res) {
+  cancelMotion();
+  state.result = res;
+  state.resultEpoch++;
+  const hasTab = (tab) => Array.isArray(res.crossTabs?.[tab]?.states) && res.crossTabs[tab].states.length > 0;
+  if (hasTab('auto')) state.selection = { type: 'tab', tab: 'auto' };
+  else if (hasTab('white')) state.selection = { type: 'tab', tab: 'white' };
+  else if (hasTab('yellow')) state.selection = { type: 'tab', tab: 'yellow' };
+  else state.selection = { type: 'plan', index: 0 };
+  state.moveIndex = 0;
+  state.selectedStage = 0;
+  state.renderedStageKey = null;
+  const shownScramble = res.scramble || '';
+  els.input.value = shownScramble;
+  saveUi({ lastScramble: shownScramble });
+  const p = activePlan();
+  if (p) {
+    cubeView.setCrossColor(p.crossColor);
+    cubeView.resetView();
+    cubeView.setFacelets(p.states[0].facelets, currentHighlightKeys());
+  }
+  renderAll();
+}
+
+// ---------------------------------------------------------------------------
+// Solving
+// ---------------------------------------------------------------------------
+function syncScrambleButtons() {
+  const solving = state.solving;
+  const generating = state.generating;
+  els.btnSolve.disabled = solving || generating;
+  els.btnSolve.textContent = solving ? 'Solving…' : 'Solve';
+  els.btnGenerate.disabled = solving || generating;
+  els.btnGenerate.textContent = generating ? 'Generating…' : 'Generate';
+}
+
+function setSolvingUI(on) {
+  els.solvingBox.hidden = !on;
+  syncScrambleButtons();
+}
+
+// Generate a fresh WCA scramble with TNoodle, then solve it.
+async function generateAndSolve() {
+  if (state.generating || state.solving) return;
+  state.generating = true;
+  state.error = null;
+  renderError();
+  syncScrambleButtons();
+  try {
+    const sc = await requestTnoodleScramble();
+    els.input.value = sc;
+    state.generating = false;
+    syncScrambleButtons();
+    await solveScramble(sc);
+  } catch (err) {
+    console.error('Scramble generation failed:', err);
+    state.error = err?.message ? String(err.message) : String(err);
+    state.generating = false;
+    syncScrambleButtons();
+    renderError();
+  }
+}
+
+async function solveScramble(rawText) {
+  if (state.solving) return;
+  const scramble = String(rawText ?? '').replace(/\s+/g, ' ').trim();
+  if (!scramble) {
+    state.error = 'Enter a scramble or press Generate.';
+    renderError();
+    els.input.focus();
+    return;
+  }
+  state.solving = true;
+  state.error = null;
+  renderError();
+  setSolvingUI(true);
+  await nextPaint();
+  try {
+    const core = await loadCore();
+    const res = core.solve(buildRequest(state.settings, scramble));
+    if (!res || !res.ok) throw new Error(res?.error || 'The solver could not process that scramble.');
+    if (!res.best || !Array.isArray(res.best.stages) || !Array.isArray(res.best.states)) {
+      throw new Error(res.error || 'No complete CFOP solve was found within the search limits. Try a different cross colour or a wider search in Settings.');
+    }
+    state.solving = false;
+    setSolvingUI(false);
+    applyResult(res);
+  } catch (err) {
+    console.error('Solve failed:', err);
+    state.error = err?.message ? String(err.message) : String(err);
+    state.solving = false;
+    setSolvingUI(false);
+    renderError();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Settings drawer
+// ---------------------------------------------------------------------------
+function openSettings() {
+  clearTimeout(drawerTimer);
+  els.settingsForm.innerHTML = renderSettingsForm(state.settings, state.preferences);
+  syncUpdateUi();
+  els.drawerBackdrop.hidden = false;
+  els.settingsDrawer.hidden = false;
+  els.settingsDrawer.classList.remove('is-closing');
+  els.drawerBackdrop.classList.remove('is-closing');
+  // Restart the slide-in transition from the off-screen position.
+  void els.settingsDrawer.offsetWidth;
+  els.settingsDrawer.classList.add('is-open');
+  els.drawerBackdrop.classList.add('is-open');
+  els.settingsDrawer.setAttribute('aria-hidden', 'false');
+  els.settingsForm.scrollTop = 0;
+  els.btnSettingsClose.focus({ preventScroll: true });
+}
+
+function closeSettings() {
+  if (els.settingsDrawer.hidden || els.settingsDrawer.classList.contains('is-closing')) return;
+  els.settingsDrawer.setAttribute('aria-hidden', 'true');
+  els.settingsDrawer.classList.remove('is-open');
+  els.drawerBackdrop.classList.remove('is-open');
+  const finish = () => {
+    drawerTimer = 0;
+    els.settingsDrawer.hidden = true;
+    els.drawerBackdrop.hidden = true;
+    els.settingsDrawer.classList.remove('is-closing');
+  };
+  clearTimeout(drawerTimer);
+  if (prefersReducedMotion()) {
+    finish();
+  } else {
+    els.settingsDrawer.classList.add('is-closing');
+    drawerTimer = setTimeout(finish, 230);
+  }
+  els.btnSettings.focus({ preventScroll: true });
+}
+
+function isDrawerOpen() {
+  return !els.settingsDrawer.hidden && !els.settingsDrawer.classList.contains('is-closing');
+}
+
+function bindSettingsEvents() {
+  els.settingsForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const draft = readSettingsForm(els.settingsForm, state.settings);
+    const previewDraft = readPreferencesForm(els.settingsForm, state.preferences);
+    state.settings = draft;
+    saveSettings(draft);
+    if (JSON.stringify(previewDraft) !== JSON.stringify(state.preferences)) {
+      applyPreferences(previewDraft, { persist: true });
+    }
+    closeSettings();
+    if (String(els.input.value || '').trim()) solveScramble(els.input.value);
+    else generateAndSolve();
+  });
+  els.settingsForm.addEventListener('change', (e) => {
+    const t = e.target;
+    if (t.id === 'settings-preset') {
+      if (t.value !== 'custom') applyPresetToForm(els.settingsForm, t.value);
+      return;
+    }
+    if (t.matches && t.matches('[data-path]')) {
+      const draft = readSettingsForm(els.settingsForm, state.settings);
+      const sel = els.settingsForm.querySelector('#settings-preset');
+      if (sel) sel.value = detectPreset(draft);
+    }
+  });
+  els.btnSettingsReset.addEventListener('click', () => {
+    els.settingsForm.innerHTML = renderSettingsForm(defaultSettings(), defaultPreferences());
+    els.settingsForm.scrollTop = 0;
+    syncUpdateUi();
+  });
+  els.settingsForm.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-action="check-updates"]');
+    if (!btn) return;
+    blurOnPointer(e, btn);
+    checkForUpdatesManually();
+  });
+  els.btnSettingsCancel.addEventListener('click', closeSettings);
+  els.btnSettingsClose.addEventListener('click', closeSettings);
+  els.drawerBackdrop.addEventListener('click', closeSettings);
+}
+
+// ---------------------------------------------------------------------------
+// Case modal
+// ---------------------------------------------------------------------------
+function isModalOpen() {
+  return !els.modal.hidden && !els.modal.classList.contains('is-closing');
+}
+
+function openCaseModal(stageIdx) {
+  const p = activePlan();
+  const st = p?.stages?.[stageIdx];
+  if (!st) return;
+  const html = renderCaseModal(st, p.crossColor);
+  if (!html) return;
+  clearTimeout(modalTimer);
+  els.modal.innerHTML = html;
+  els.modal.hidden = false;
+  els.modalBackdrop.hidden = false;
+  els.modal.classList.remove('is-closing');
+  els.modalBackdrop.classList.remove('is-closing');
+  void els.modal.offsetWidth;
+  els.modal.classList.add('is-open');
+  els.modalBackdrop.classList.add('is-open');
+  els.modal.querySelector('[data-close-modal]')?.focus({ preventScroll: true });
+}
+
+function closeModal() {
+  if (els.modal.hidden || els.modal.classList.contains('is-closing')) return;
+  els.modal.classList.remove('is-open');
+  els.modalBackdrop.classList.remove('is-open');
+  const finish = () => {
+    modalTimer = 0;
+    els.modal.hidden = true;
+    els.modalBackdrop.hidden = true;
+    els.modal.classList.remove('is-closing');
+    els.modal.innerHTML = '';
+  };
+  clearTimeout(modalTimer);
+  if (prefersReducedMotion()) {
+    finish();
+  } else {
+    els.modal.classList.add('is-closing');
+    modalTimer = setTimeout(finish, 210);
+  }
+}
+
+function bindModalEvents() {
+  els.modal.addEventListener('click', (e) => {
+    if (e.target.closest('[data-close-modal]')) closeModal();
+  });
+  els.modalBackdrop.addEventListener('click', closeModal);
+}
+
+// ---------------------------------------------------------------------------
+// Cube viewer
+// ---------------------------------------------------------------------------
+function nullView() {
+  return {
+    setFacelets() {}, setHighlight() {},
+    animateMove(_move, _facelets, _duration, _highlightKeys, onProgress) {
+      onProgress?.(1);
+      return Promise.resolve();
+    },
+    finishAnimation() {}, flipView() {}, resetView() {}, setCrossColor() {}, resize() {}, dispose() {},
+  };
+}
+
+function initCube() {
+  try {
+    cubeView = new CubeView(els.cubeMount, { onOrbit: () => tooltips?.hideNow() });
+    cubeView.setFacelets(SOLVED_FACELETS, []);
+  } catch (err) {
+    console.warn('3D cube viewer unavailable:', err);
+    cubeView = nullView();
+    els.cubeMount.innerHTML = '<div class="cube-fallback">3D viewer unavailable (WebGL could not start). The timeline, explanations and case library still work.</div>';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+function blurOnPointer(e, el) {
+  if (e && e.detail > 0 && el && el.blur) el.blur();
+}
+
+function positionModeThumb() {
+  if (!els.modeTabs) return;
+  const thumb = els.modeTabs.querySelector('.mode-tab-thumb');
+  if (!thumb) return;
+  const active = els.modeTabs.querySelector('.mode-tab.is-active');
+  if (!active) {
+    thumb.style.opacity = '0';
+    return;
+  }
+  thumb.style.opacity = '1';
+  thumb.style.width = `${active.offsetWidth}px`;
+  thumb.style.transform = `translate3d(${active.offsetLeft}px, 0, 0)`;
+  thumb.style.height = `${active.offsetHeight}px`;
+  thumb.style.top = `${active.offsetTop}px`;
+}
+
+function setAppView(view, options = {}) {
+  const next = view === 'algorithms' && algorithmsView ? 'algorithms' : 'solver';
+  if (next === state.view && !options.force) {
+    positionModeThumb();
+    return;
+  }
+  const prev = state.view;
+  state.view = next;
+  document.body.dataset.view = next;
+
+  for (const btn of els.modeButtons || []) {
+    const active = btn.dataset.mode === next;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    btn.tabIndex = active ? 0 : -1;
+  }
+
+  if (els.solverView) els.solverView.hidden = next !== 'solver';
+  if (els.algorithmsView) els.algorithmsView.hidden = next !== 'algorithms';
+
+  if (next === 'algorithms') {
+    if (prev === 'solver') {
+      if (isModalOpen()) closeModal();
+      if (isDrawerOpen()) closeSettings();
+      if (state.playing || goalIndex !== null) pause();
+      tooltips?.hideNow?.();
+    }
+    algorithmsView?.show?.();
+  } else {
+    algorithmsView?.hide?.();
+    if (prev === 'algorithms' && cubeView && typeof cubeView.resize === 'function') {
+      requestAnimationFrame(() => { try { cubeView.resize(); } catch (err) { /* ignore */ } });
+    }
+  }
+
+  if (!options.silent) {
+    requestAnimationFrame(() => positionModeThumb());
+  }
+  if (typeof window !== 'undefined' && window.scrollTo && !options.silent) {
+    try { window.scrollTo(0, 0); } catch (err) { /* ignore */ }
+  }
+}
+
+function bindViewEvents() {
+  if (!els.modeTabs) return;
+  els.modeTabs.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-mode]');
+    if (!btn) return;
+    setAppView(btn.dataset.mode || 'solver');
+    blurOnPointer(e, btn);
+  });
+  positionModeThumb();
+}
+
+function bindEvents() {
+  els.form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    blurOnPointer(e, els.btnSolve);
+    solveScramble(els.input.value);
+  });
+  els.btnGenerate.addEventListener('click', (e) => {
+    blurOnPointer(e, els.btnGenerate);
+    generateAndSolve();
+  });
+  els.btnCopyScramble?.addEventListener('click', (e) => {
+    copyScramble();
+    blurOnPointer(e, els.btnCopyScramble);
+  });
+  els.highlightPill?.addEventListener('click', (e) => {
+    setHighlight(!state.highlight);
+    blurOnPointer(e, els.highlightPill);
+  });
+  els.btnSettings.addEventListener('click', openSettings);
+  els.btnResetView.addEventListener('click', (e) => {
+    cubeView.resetView();
+    blurOnPointer(e, els.btnResetView);
+  });
+  els.btnFlipView.addEventListener('click', (e) => {
+    cubeView.flipView();
+    blurOnPointer(e, els.btnFlipView);
+  });
+
+  // Transport
+  els.btnStart.addEventListener('click', (e) => { jumpToState(0); blurOnPointer(e, els.btnStart); });
+  els.btnPrev.addEventListener('click', (e) => { stepBack(); blurOnPointer(e, els.btnPrev); });
+  els.btnPlay.addEventListener('click', (e) => { togglePlay(); blurOnPointer(e, els.btnPlay); });
+  els.btnNext.addEventListener('click', (e) => { stepForward(); blurOnPointer(e, els.btnNext); });
+  els.btnEnd.addEventListener('click', (e) => {
+    const p = activePlan();
+    if (p) jumpToState(p.moves.length);
+    blurOnPointer(e, els.btnEnd);
+  });
+  els.scrub.addEventListener('input', () => {
+    const p = activePlan();
+    if (!p) return;
+    jumpToState(Number(els.scrub.value));
+  });
+  els.speedSelect.addEventListener('change', () => {
+    const v = Number(els.speedSelect.value);
+    state.speed = Number.isFinite(v) && v > 0 ? v : 1;
+    saveUi({ speed: state.speed });
+  });
+  els.highlightToggle.addEventListener('change', () => {
+    setHighlight(Boolean(els.highlightToggle.checked));
+  });
+
+  els.moveStrip?.addEventListener('click', (e) => {
+    const token = e.target.closest('[data-move]');
+    if (!token) return;
+    goToState(Number(token.dataset.move) + 1, Number(token.dataset.stage));
+    blurOnPointer(e, token);
+  });
+
+  // Cross tabs
+  els.tabs.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-tab]');
+    if (!btn || btn.disabled) return;
+    loadSelection({ type: 'tab', tab: btn.dataset.tab });
+    blurOnPointer(e, btn);
+  });
+
+  // Timeline chips
+  els.timeline.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-stage]');
+    if (!chip) return;
+    selectStage(Number(chip.dataset.stage));
+    blurOnPointer(e, chip);
+  });
+
+  // Stage detail: case chip + note rows
+  els.stageDetail.addEventListener('click', (e) => {
+    const caseBtn = e.target.closest('[data-case-open]');
+    if (caseBtn) {
+      openCaseModal(Number(caseBtn.dataset.caseOpen));
+      blurOnPointer(e, caseBtn);
+      return;
+    }
+    const note = e.target.closest('[data-jump]');
+    if (note) {
+      const target = Number(note.dataset.jump);
+      jumpToState(target, state.selectedStage);
+      blurOnPointer(e, note);
+    }
+  });
+
+  // Collapsible bottom cards
+  const toggleCollapsible = (kind, btn) => {
+    setPanelOpen(kind, panels[kind] === false);
+    blurOnPointer({ detail: 1 }, btn);
+  };
+
+  // Candidate plans
+  els.plansCard.addEventListener('click', (e) => {
+    const toggle = e.target.closest('[data-toggle-panel]');
+    if (toggle) {
+      toggleCollapsible(toggle.dataset.togglePanel, toggle);
+      return;
+    }
+    const row = e.target.closest('[data-plan]');
+    if (!row) return;
+    loadSelection({ type: 'plan', index: Number(row.dataset.plan) });
+    blurOnPointer(e, row);
+  });
+  els.crossOptionsCard.addEventListener('click', (e) => {
+    const toggle = e.target.closest('[data-toggle-panel]');
+    if (!toggle) return;
+    toggleCollapsible(toggle.dataset.togglePanel, toggle);
+  });
+
+  bindSettingsEvents();
+  bindModalEvents();
+  bindViewEvents();
+
+  window.addEventListener('resize', () => {
+    positionTabThumb();
+    positionModeThumb();
+    positionTimelineIndicator(els.timeline.querySelector('.timeline-indicator'));
+    updateMoveStrip();
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (document.body.dataset.view === 'algorithms') return;
+    if (e.key === 'Escape') {
+      if (isModalOpen()) { closeModal(); return; }
+      if (isDrawerOpen()) { closeSettings(); return; }
+      if (state.playing || goalIndex !== null) pause();
+      return;
+    }
+    if (isModalOpen() || isDrawerOpen()) return;
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const t = e.target;
+    const tag = (t && t.tagName ? t.tagName : '').toLowerCase();
+    const isRange = tag === 'input' && t.type === 'range';
+    if (tag === 'textarea' || tag === 'select' || (tag === 'input' && !isRange) || (t && t.isContentEditable)) return;
+    // Let Space activate a keyboard-focused button or link natively, but Space
+    // on the scrub slider toggles playback just like it does on the page.
+    if (e.key === ' ' && !isRange && t && t.closest && t.closest('button, a, [role="button"]')) return;
+    if (e.key === ' ' && e.repeat) return;
+    if ((e.key === 'r' || e.key === 'R') && !e.repeat) {
+      e.preventDefault();
+      cubeView.resetView();
+      return;
+    }
+    if (!activePlan()) return;
+    switch (e.key) {
+      case ' ':
+        e.preventDefault();
+        togglePlay();
+        break;
+      case 'ArrowRight':
+        e.preventDefault();
+        stepForward();
+        break;
+      case 'ArrowLeft':
+        e.preventDefault();
+        stepBack();
+        break;
+      case 'Home':
+        e.preventDefault();
+        jumpToState(0);
+        break;
+      case 'End':
+        e.preventDefault();
+        jumpToState(activePlan().moves.length);
+        break;
+      default:
+        break;
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+async function init() {
+  tooltips = createTooltips();
+  initCube();
+
+  // Hydrate settings, UI state and appearance preferences from userData
+  // before binding controls or solving, so defaults can never flash over (or
+  // overwrite) what the user saved.
+  let hydrated = null;
+  try {
+    hydrated = await Promise.all([loadSettings(), loadPreferences(), loadUi()]);
+  } catch (err) {
+    console.warn('Could not hydrate saved state; using defaults:', err);
+    hydrated = [defaultSettings(), defaultPreferences(), defaultUiState()];
+  }
+  const [settings, prefs, ui] = hydrated;
+  state.settings = settings;
+  state.speed = Number(ui.speed) > 0 ? Number(ui.speed) : 1;
+  state.highlight = ui.highlight !== false;
+  if (![...els.speedSelect.options].some((o) => Number(o.value) === state.speed)) {
+    state.speed = 1;
+  }
+  els.speedSelect.value = String(state.speed);
+  syncHighlightControls();
+  applyPreferences(prefs);
+
+  bindEvents();
+  bindUpdateUi();
+  algorithmsView = new AlgorithmsView(els.algorithmsView, {
+    tooltips,
+    preferences: state.preferences,
+    getHighlight: () => state.highlight,
+    setHighlight: (on) => setHighlight(Boolean(on)),
+  });
+  setAppView('solver', { silent: true });
+  syncUpdateUi();
+  renderAll();
+  initUpdateUi();
+
+  const last = String(ui.lastScramble || '').trim();
+  if (last) {
+    els.input.value = last;
+    solveScramble(last);
+  } else {
+    generateAndSolve();
+  }
+}
+
+init();

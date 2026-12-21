@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CubeSolver — CFOP execution planner</title>
+  <meta name="description" content="Offline CFOP solve analysis: a 3D walkthrough with an execution-time cost model and an explanation for every move." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2048%2048'%3E%3Crect%20x='1'%20y='1'%20width='46'%20height='46'%20rx='11'%20fill='%23101519'/%3E%3Crect%20x='1.5'%20y='1.5'%20width='45'%20height='45'%20rx='10.5'%20fill='none'%20stroke='%232a343c'%20stroke-width='1'/%3E%3Crect%20x='7.50'%20y='7.50'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2358da8c'/%3E%3Crect%20x='19.20'%20y='7.50'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2354d889'/%3E%3Crect%20x='30.90'%20y='7.50'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%235bda8d'/%3E%3Crect%20x='7.50'%20y='19.20'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2355d488'/%3E%3Crect%20x='19.20'%20y='19.20'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%232f9465'/%3E%3Crect%20x='30.90'%20y='19.20'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2343a86e'/%3E%3Crect%20x='7.50'%20y='30.90'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2351cf83'/%3E%3Crect%20x='19.20'%20y='30.90'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2355d187'/%3E%3Crect%20x='30.90'%20y='30.90'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2353cd84'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="dist/app.css" />
+</head>
+<body data-view="solver">
+  <div id="app">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true">
+            <rect x="7.5" y="7.5" width="9.6" height="9.6" rx="2.6" fill="#58da8c" />
+            <rect x="19.2" y="7.5" width="9.6" height="9.6" rx="2.6" fill="#54d889" />
+            <rect x="30.9" y="7.5" width="9.6" height="9.6" rx="2.6" fill="#5bda8d" />
+            <rect x="7.5" y="19.2" width="9.6" height="9.6" rx="2.6" fill="#55d488" />
+            <rect x="19.2" y="19.2" width="9.6" height="9.6" rx="2.6" fill="#2f9465" />
+            <rect x="30.9" y="19.2" width="9.6" height="9.6" rx="2.6" fill="#43a86e" />
+            <rect x="7.5" y="30.9" width="9.6" height="9.6" rx="2.6" fill="#51cf83" />
+            <rect x="19.2" y="30.9" width="9.6" height="9.6" rx="2.6" fill="#55d187" />
+            <rect x="30.9" y="30.9" width="9.6" height="9.6" rx="2.6" fill="#53cd84" />
+          </svg>
+          <div class="brand-text">
+            <h1>CubeSolver</h1>
+            <span>CFOP execution planner</span>
+          </div>
+        </div>
+
+        <nav id="mode-tabs" class="mode-tabs" role="tablist" aria-label="Workspace">
+          <span class="mode-tab-thumb" aria-hidden="true"></span>
+          <button id="mode-tab-solver" class="mode-tab is-active" type="button" role="tab" data-mode="solver" aria-selected="true">Solver</button>
+          <button id="mode-tab-algorithms" class="mode-tab" type="button" role="tab" data-mode="algorithms" aria-selected="false">Algorithms</button>
+        </nav>
+
+        <form id="scramble-form" class="scramble-form" autocomplete="off">
+          <div class="scramble-field">
+            <label class="sr-only" for="scramble-input">Scramble</label>
+            <input id="scramble-input" class="scramble-input" type="text" spellcheck="false" placeholder="Enter a scramble, e.g. R U R' F2 D L' …" />
+            <button id="btn-copy-scramble" class="copy-btn" type="button" data-tooltip="Copy scramble" aria-label="Copy scramble">
+              <svg class="ic-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.7" /><path d="M15.5 8.5V6.7A2.2 2.2 0 0 0 13.3 4.5H6.7A2.2 2.2 0 0 0 4.5 6.7v6.6a2.2 2.2 0 0 0 2.2 2.2h1.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg>
+              <svg class="ic-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 9.8 17.3 19 7.5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            </button>
+          </div>
+          <button id="btn-generate" class="btn btn-ghost" type="button" data-tooltip="Generate a WCA scramble with TNoodle" aria-label="Generate a WCA scramble with TNoodle">Generate</button>
+          <button id="btn-solve" class="btn btn-primary" type="submit" data-tooltip="Solve the current scramble" aria-label="Solve the current scramble">Solve</button>
+        </form>
+
+        <button id="btn-settings" class="btn btn-ghost settings-btn" type="button" data-tooltip="Solver settings" aria-label="Solver settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Zm9 3.8-.1-1.2 2-1.5-2-3.4-2.3 1a8.7 8.7 0 0 0-2-1.2L16.2 3h-4l-.4 2.5a8.7 8.7 0 0 0-2 1.2l-2.3-1-2 3.4 2 1.5-.1 1.2.1 1.2-2 1.5 2 3.4 2.3-1a8.7 8.7 0 0 0 2 1.2l.4 2.5h4l.4-2.5a8.7 8.7 0 0 0 2-1.2l2.3 1 2-3.4-2-1.5.1-1.2Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" /></svg>
+          Settings
+        </button>
+      </div>
+    </header>
+
+    <div id="solver-view" class="solver-view">
+    <main class="layout">
+      <section class="viewer-col" aria-label="Cube viewer">
+        <div class="card viewer-card">
+          <div class="cube-stage">
+            <div id="cube-mount" class="cube-mount"></div>
+            <div class="cube-overlay top-right">
+              <button id="btn-flip-view" class="icon-btn glass" type="button" data-tooltip="Flip view (top ↔ bottom)" aria-label="Flip view to the opposite face">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 9.5a8 8 0 0 1 13.6-3.2M19.5 14.5a8 8 0 0 1-13.6 3.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /><path d="M18 2.8v3.8h-3.8M6 21.2v-3.8h3.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+              </button>
+              <button id="btn-reset-view" class="icon-btn glass" type="button" data-tooltip="Reset camera" data-tooltip-key="R" aria-label="Reset camera view" aria-keyshortcuts="R">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 1 1 2.3 6.3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /><path d="M4 4v6h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+              </button>
+            </div>
+            <button id="highlight-pill" class="hl-pill" type="button" role="switch" aria-checked="true" data-tooltip="Highlight the pieces the current stage is solving" aria-label="Highlight active pieces">
+              <span>Highlight active pieces</span><i class="hl-switch" aria-hidden="true"></i>
+            </button>
+          </div>
+
+          <div class="move-strip-wrap">
+            <div id="move-strip" class="move-strip" role="group" aria-label="Moves in this solve"></div>
+          </div>
+
+          <div id="current-move" class="current-move" aria-live="polite" hidden></div>
+          <div id="cross-badge" hidden></div>
+
+          <div class="transport">
+            <button id="btn-play" class="t-btn t-play" type="button" data-tooltip="Play / Pause" data-tooltip-key="Space" aria-label="Play" aria-keyshortcuts="Space">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>
+            </button>
+            <button id="btn-start" class="t-btn" type="button" data-tooltip="Jump to start" data-tooltip-key="Home" aria-label="Jump to start" aria-keyshortcuts="Home">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2.2v14H6zM19 5v14l-9.5-7z" /></svg>
+            </button>
+            <button id="btn-prev" class="t-btn t-step" type="button" data-tooltip="Step back" data-tooltip-key="←" aria-label="Step back" aria-keyshortcuts="ArrowLeft">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5v14L7 12z" /></svg>
+            </button>
+            <button id="btn-next" class="t-btn t-step" type="button" data-tooltip="Step forward" data-tooltip-key="→" aria-label="Step forward" aria-keyshortcuts="ArrowRight">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l8 7-8 7z" /></svg>
+            </button>
+            <button id="btn-end" class="t-btn" type="button" data-tooltip="Jump to end" data-tooltip-key="End" aria-label="Jump to end" aria-keyshortcuts="End">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.8 5H18v14h-2.2zM5 5v14l9.5-7z" /></svg>
+            </button>
+            <input id="scrub" class="scrub" type="range" min="0" max="0" value="0" step="any" aria-label="Move position" />
+            <span id="move-counter" class="move-counter">Move 0 / 0</span>
+            <label class="speed-label">
+              <span class="sr-only">Playback speed</span>
+              <select id="speed-select" class="speed-select" data-tooltip="Playback speed" aria-label="Playback speed">
+                <option value="0.25">0.25×</option>
+                <option value="0.5">0.5×</option>
+                <option value="0.75">0.75×</option>
+                <option value="1" selected>1×</option>
+                <option value="1.5">1.5×</option>
+                <option value="2">2×</option>
+                <option value="3">3×</option>
+                <option value="4">4×</option>
+              </select>
+            </label>
+          </div>
+          <div class="orbit-hint">Drag to orbit · Scroll to zoom · Space play/pause · ← → step · R reset view</div>
+        </div>
+
+        <div id="summary-card" class="card summary-card"></div>
+      </section>
+
+      <section class="analysis-col" aria-label="Solve analysis">
+        <div id="error-box" class="error-box" role="alert" hidden></div>
+        <div id="solving-box" class="solving-box" hidden>
+          <span class="spinner" aria-hidden="true"></span>
+          <span>Searching cross, F2L and last layer in WebAssembly…</span>
+        </div>
+
+        <div id="cross-tabs" class="cross-tabs" role="tablist" aria-label="Cross colour"></div>
+
+        <div class="card timeline-card">
+          <div class="card-head">
+            <div>
+              <div class="eyebrow">Stages</div>
+              <h2 class="card-title">Solve timeline</h2>
+            </div>
+            <span id="timeline-meta" class="card-meta"></span>
+            <input id="highlight-toggle" type="checkbox" checked hidden aria-hidden="true" tabindex="-1" />
+          </div>
+          <div id="timeline" class="timeline-grid"></div>
+        </div>
+
+        <div id="stage-detail" class="card stage-detail"></div>
+
+        <div class="bottom-grid">
+          <div id="cross-options-card" class="card mini-card"></div>
+          <div id="plans-card" class="card mini-card"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>Pure CFOP. Costs model fingertricks, grip changes and recognition; they are estimates, not a human guarantee.</span>
+      <span class="footer-credit">Case data and algorithm usage: <a href="https://reco.nz/" target="_blank" rel="noopener">reco.nz</a> · <a href="https://cubology.app/3x3/cfop/f2l/" target="_blank" rel="noopener">Cubology</a></span>
+    </footer>
+    </div>
+
+    <section id="algorithms-view" class="algorithms-view" aria-label="CFOP Algorithm Library" hidden></section>
+  </div>
+
+  <div id="drawer-backdrop" class="backdrop" hidden></div>
+  <aside id="settings-drawer" class="drawer" aria-label="Solver settings" aria-hidden="true" hidden>
+    <div class="drawer-head">
+      <div>
+        <div class="eyebrow">Tune the planner</div>
+        <h2>Settings</h2>
+      </div>
+      <button id="btn-settings-close" class="icon-btn" type="button" aria-label="Close settings">×</button>
+    </div>
+    <form id="settings-form" class="drawer-body" autocomplete="off"></form>
+    <div class="drawer-foot">
+      <button id="btn-settings-reset" class="btn btn-ghost" type="button">Reset defaults</button>
+      <span class="spacer"></span>
+      <button id="btn-settings-cancel" class="btn btn-ghost" type="button">Cancel</button>
+      <button id="btn-settings-apply" class="btn btn-primary" type="submit" form="settings-form">Apply &amp; re-solve</button>
+    </div>
+  </aside>
+
+  <div id="modal-backdrop" class="backdrop" hidden></div>
+  <div id="modal" class="modal" role="dialog" aria-modal="true" aria-label="Case library" hidden></div>
+
+  <div id="update-toast" class="update-toast" role="status" aria-live="polite" hidden>
+    <div class="update-toast-head">
+      <span class="update-toast-dot" aria-hidden="true"></span>
+      <strong class="update-toast-title" data-update-title>Update</strong>
+      <button class="update-toast-close" type="button" data-update-dismiss aria-label="Dismiss update notification">×</button>
+    </div>
+    <p class="update-toast-text" data-update-text></p>
+    <div class="update-toast-track" data-update-track hidden><span data-update-fill></span></div>
+    <div class="update-toast-actions">
+      <button class="btn btn-primary btn-sm" type="button" data-update-install hidden>Restart &amp; Update</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-update-later>Later</button>
+    </div>
+  </div>
+
+  <noscript><div class="noscript">CubeSolver needs JavaScript and WebAssembly enabled.</div></noscript>
+  <script src="dist/app.js"></script>
+</body>
+</html>
