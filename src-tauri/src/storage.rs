@@ -78,6 +78,7 @@ impl SaveResult {
     }
 }
 
+#[derive(Clone)]
 pub struct Storage {
     dir: PathBuf,
 }
@@ -91,6 +92,7 @@ impl Storage {
         &self.dir
     }
 
+    #[allow(dead_code)]
     pub fn file_for(&self, key: &str) -> Result<PathBuf, String> {
         match store_spec(key) {
             Some(spec) => Ok(self.dir.join(spec.file)),

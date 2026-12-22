@@ -245,23 +245,20 @@ fn percent_decode(input: &str) -> Option<String> {
 }
 
 /// Extract the single encoded basename from a supported request URL.
-/// Windows WebView2 requests arrive as http://cubesolver-bg.localhost/local/<name>;
-/// direct scheme URLs (cubesolver-bg://local/<name>) are accepted too.
+///
+/// The renderer requests `http://cubesolver-bg.localhost/local/<name>` on
+/// Windows. WebView2 cannot serve arbitrary schemes, so wry intercepts that
+/// URL and hands the handler its reverted form
+/// `cubesolver-bg://localhost/local/<name>`. Direct `cubesolver-bg://local/<name>`
+/// URLs are accepted for parity with the former Electron handler.
 pub fn background_name_from_url(raw_url: &str) -> Option<String> {
-    let url = url::Url::parse(raw_url).ok()?;
-    let (encoded_segment, allow_empty_prefix) = match (url.scheme(), url.host_str()) {
-        ("http", Some("cubesolver-bg.localhost")) => {
-            let path = url.path();
-            (path.strip_prefix("/local/")?, false)
-        }
-        (BACKGROUND_SCHEME, Some(BACKGROUND_HOST)) => {
-            (url.path().strip_prefix('/')?, true)
-        }
+    let url = tauri::Url::parse(raw_url).ok()?;
+    let encoded_segment = match (url.scheme(), url.host_str()) {
+        ("http", Some("cubesolver-bg.localhost")) => url.path().strip_prefix("/local/")?,
+        (BACKGROUND_SCHEME, Some("localhost")) => url.path().strip_prefix("/local/")?,
+        (BACKGROUND_SCHEME, Some(BACKGROUND_HOST)) => url.path().strip_prefix('/')?,
         _ => return None,
     };
-    if encoded_segment.is_empty() && !allow_empty_prefix {
-        return None;
-    }
     if encoded_segment.is_empty() {
         return None;
     }
@@ -480,9 +477,14 @@ mod tests {
         // Query strings do not change the resolved basename.
         let query_res = serve_background_request(&backgrounds, &format!("http://cubesolver-bg.localhost/local/{name}?v=1"));
         assert_eq!(query_res.status, 200);
-        // Direct scheme form.
+        // Direct scheme form and the reverted URI wry passes to the Rust handler
+        // on Windows (http://cubesolver-bg.localhost/... -> cubesolver-bg://localhost/...).
         let direct = serve_background_request(&backgrounds, &format!("cubesolver-bg://local/{name}"));
         assert_eq!(direct.status, 200);
+        let reverted = serve_background_request(&backgrounds, &format!("cubesolver-bg://localhost/local/{name}"));
+        assert_eq!(reverted.status, 200);
+        assert_eq!(reverted.content_type, "image/png");
+        assert_eq!(reverted.body, png_bytes);
 
         let rejected = [
             "",
@@ -499,6 +501,11 @@ mod tests {
             "cubesolver-bg://local/secret.svg",
             "cubesolver-bg://local/%E0%A4%A",
             "cubesolver-bg://local/bg-not-there.png",
+            "cubesolver-bg://localhost/bg-abc.png",
+            "cubesolver-bg://localhost/local/",
+            "cubesolver-bg://localhost/local/sub/bg-abc.png",
+            "cubesolver-bg://localhost/local/..%2Fsecret.png",
+            "cubesolver-bg://localhost:8080/local/bg-abc.png",
             "http://other.localhost/local/bg-abc.png",
             "http://cubesolver-bg.localhost/bg-abc.png",
             "http://cubesolver-bg.localhost/local/sub/bg-abc.png",
