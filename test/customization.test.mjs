@@ -9,7 +9,7 @@ import {
   isHexColor, normalizeHex, hexToRgb, rgba, isSafeBackgroundName, backgroundUrl,
   defaultBackground, defaultCubeCustomization, defaultTimerCustomization, defaultAudioCustomization,
   defaultCustomization, sanitizeCustomization, accentColor, themeBaseColor, highlightColorFor,
-  libraryPaletteFrom, cubeAppearanceFor, themeCssVars, applyCustomization,
+  libraryPaletteFrom, cubeAppearanceFor, themeCssVars, themeAmbientBackground, applyCustomization,
   buildThemePresetExport, parseThemePresetImport,
 } from '../src/core/customization.js';
 import {
@@ -449,7 +449,28 @@ function makeClassList() {
     apply({ theme: 'charcoal', background: { mode: 'theme' } });
     eq(layer.hidden, true, 'theme background hides layer');
     eq(body.classList.contains('has-app-background'), false, 'theme background not active');
+    eq(body.classList.contains('panel-translucent'), false, 'theme background leaves frosted panels off');
     eq(body.dataset.bgMode, 'theme', 'bg mode dataset');
+
+    // Theme mode + frosted panels: visible ambient backdrop powers the blur/translucency.
+    apply({ theme: 'charcoal', accent: 'mint', background: { mode: 'theme', panelTranslucent: true } });
+    eq(layer.hidden, false, 'theme frosted panels show ambient layer');
+    eq(body.classList.contains('has-app-background'), true, 'theme frosted background active');
+    eq(body.classList.contains('panel-translucent'), true, 'theme frosted panels toggled on');
+    eq(layer.classList.contains('is-fallback'), false, 'theme ambient clears fallback class');
+    eq(media.style.background, themeAmbientBackground({ theme: 'charcoal', accent: 'mint' }), 'theme ambient gradient applied');
+    ok(media.style.background.includes('radial-gradient'), 'theme ambient uses radial gradients');
+    ok(media.style.background.endsWith(THEME_PRESETS.charcoal.vars['--bg']), 'theme ambient keeps theme base color');
+    ok(themeAmbientBackground({ theme: 'oled', accent: 'cyan' }).includes(rgba(ACCENT_PRESETS.cyan.color, 0.34)), 'theme ambient follows accent');
+    eq(dim.style.background, 'rgba(0, 0, 0, 0)', 'theme ambient clears dim overlay');
+    eq(media.style.filter, undefined, 'theme ambient has no brightness filter');
+
+    // Turning frosted panels back off hides the ambient layer again.
+    apply({ theme: 'charcoal', background: { mode: 'theme', panelTranslucent: false } });
+    eq(layer.hidden, true, 'theme without frosted panels hides ambient layer');
+    eq(body.classList.contains('has-app-background'), false, 'theme without frosted panels clears active class');
+    eq(body.classList.contains('panel-translucent'), false, 'theme without frosted panels clears translucent class');
+    eq(media.style.cssText, '', 'theme without frosted panels clears inline media styles');
 
     // Solid mode with every adjustment.
     apply({
@@ -531,12 +552,21 @@ function makeClassList() {
     eq(media.style.backgroundImage, 'url("http://cubesolver-bg.localhost/local/bg-wall.webp")', 'second image loads');
     eq(layer.classList.contains('is-fallback'), false, 'second image clears fallback');
 
-    // Back to theme clears classes and hides the layer.
-    apply({ background: { mode: 'theme', panelTranslucent: true } });
+    // Back to theme with frosted panels off clears classes and hides the layer.
+    apply({ background: { mode: 'theme', panelTranslucent: false } });
     eq(layer.hidden, true, 'back to theme hides layer');
     eq(body.classList.contains('has-app-background'), false, 'theme clears active class');
     eq(body.classList.contains('panel-translucent'), false, 'theme clears translucent class');
     eq(media.style.cssText, '', 'theme clears inline media styles');
+    eq(dim.style.background, '', 'theme clears inline dim styles');
+
+    // Back to theme with frosted panels on swaps to the ambient layer.
+    apply({ theme: 'slate', accent: 'cyan', background: { mode: 'theme', panelTranslucent: true } });
+    eq(layer.hidden, false, 'theme frosted shows ambient layer');
+    eq(body.classList.contains('has-app-background'), true, 'theme frosted sets active class');
+    eq(body.classList.contains('panel-translucent'), true, 'theme frosted keeps translucent class');
+    ok(media.style.background.includes('radial-gradient'), 'theme frosted applies ambient gradient');
+    ok(media.style.background.endsWith(THEME_PRESETS.slate.vars['--bg']), 'theme frosted ambient ends with theme bg');
   } finally {
     if (savedDocument) Object.defineProperty(globalThis, 'document', savedDocument);
     else delete globalThis.document;

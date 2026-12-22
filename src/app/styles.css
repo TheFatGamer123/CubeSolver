@@ -1014,7 +1014,6 @@ body:not([data-view="solver"]) .settings-btn { margin-left: auto; }
   border-left: 1px solid var(--border);
   box-shadow: -24px 0 60px rgba(0, 0, 0, 0.52);
   transform: translate3d(102%, 0, 0);
-  will-change: transform;
   transition: transform var(--t-slow) var(--ease-out);
 }
 .drawer.is-open { transform: translate3d(0, 0, 0); }

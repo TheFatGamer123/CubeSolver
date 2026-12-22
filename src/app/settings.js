@@ -771,7 +771,7 @@ function renderBackgroundPanel(c) {
 
   <section class="form-section">
     <h4 class="subhead">Panels</h4>
-    ${switchCust('background.panelTranslucent', 'Frosted translucent panels', 'Let the background show through cards and panels with a soft blur.', bg.panelTranslucent)}
+    ${switchCust('background.panelTranslucent', 'Frosted translucent panels', 'Let the backdrop show through cards and panels with a soft blur. In the Default theme, this adds a subtle accent-tinted ambient backdrop.', bg.panelTranslucent)}
     <div class="fields${bg.panelTranslucent ? '' : ' is-disabled'}" style="margin-top:10px" data-panel-opts${bg.panelTranslucent ? '' : ' hidden'}>
       ${rangeField('background.panelOpacity', 'Panel opacity', bg.panelOpacity, { min: 35, max: 100, step: 1, unit: '%' })}
       ${rangeField('background.panelBlur', 'Panel blur', bg.panelBlur, { min: 0, max: 30, step: 1, unit: 'px' })}

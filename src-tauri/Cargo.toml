@@ -1,6 +1,6 @@
 [package]
 name = "cubesolver"
-version = "0.7.1"
+version = "0.7.2"
 description = "Speedcubing workspace with CFOP solve analysis, a 3D walkthrough, a timer, and an algorithm library."
 authors = ["TheFatGamer123"]
 edition = "2021"

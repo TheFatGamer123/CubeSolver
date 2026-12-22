@@ -476,6 +476,25 @@ function ensureBackgroundLayer() {
   return layer;
 }
 
+/**
+ * Ambient backdrop used for the Default theme when frosted translucent
+ * panels are enabled. Without a non-flat backdrop the translucent cards and
+ * backdrop blur have nothing to show, so the setting appeared to do nothing.
+ */
+export function themeAmbientBackground(customization) {
+  const c = sanitizeCustomization(customization);
+  const theme = (THEME_PRESETS[c.theme] || THEME_PRESETS.charcoal).vars;
+  const accent = accentColor(c);
+  const base = theme['--bg'];
+  const lift = mixHex(base, '#FFFFFF', 0.08);
+  return [
+    `radial-gradient(60% 55% at 12% 8%, ${rgba(accent, 0.34)} 0%, transparent 64%)`,
+    `radial-gradient(52% 55% at 88% 88%, ${rgba(accent, 0.22)} 0%, transparent 66%)`,
+    `radial-gradient(50% 48% at 82% 12%, ${rgba(lift, 0.85)} 0%, transparent 62%)`,
+    base,
+  ].join(', ');
+}
+
 let _bgPreloadToken = 0;
 let _bgLoadedUrl = '';
 const _bgFailedUrls = new Set();
@@ -489,14 +508,31 @@ function applyBackgroundDom(c, root) {
   if (!layer) return;
   const media = layer.querySelector('[data-bg-media]');
   const dimEl = layer.querySelector('[data-bg-dim]');
-  const active = bg.mode !== 'theme';
+  // Any apply invalidates a still-pending image probe from a previous call so a
+  // late load cannot overwrite the active mode/backdrop (e.g. theme ambient).
+  const token = ++_bgPreloadToken;
+  // In the Default theme, frosted panels bring up a subtle accent-tinted
+  // ambient backdrop so the translucent panels and blur have a visible effect.
+  const active = bg.mode !== 'theme' || bg.panelTranslucent;
   body.classList.toggle('has-app-background', active);
   body.classList.toggle('panel-translucent', Boolean(active && bg.panelTranslucent));
   body.dataset.bgMode = bg.mode;
   body.dataset.bgScope = bg.scope;
   layer.hidden = !active;
   if (!active) {
+    layer.classList.remove('is-fallback');
     media.style.cssText = '';
+    if (dimEl) dimEl.style.background = '';
+    return;
+  }
+  if (bg.mode === 'theme') {
+    layer.classList.remove('is-fallback');
+    media.style.cssText = '';
+    media.style.background = themeAmbientBackground(c);
+    media.style.backgroundSize = 'cover';
+    media.style.backgroundRepeat = 'no-repeat';
+    media.style.backgroundPosition = 'center center';
+    if (dimEl) dimEl.style.background = 'rgba(0, 0, 0, 0)';
     return;
   }
 
@@ -543,7 +579,6 @@ function applyBackgroundDom(c, root) {
       setFallback();
       return;
     }
-    const token = ++_bgPreloadToken;
     const positionCss = bg.position === 'top' ? 'center top' : bg.position === 'bottom' ? 'center bottom' : 'center center';
     const applyImage = () => {
       layer.classList.remove('is-fallback');

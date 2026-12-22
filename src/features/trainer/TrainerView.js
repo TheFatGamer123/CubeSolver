@@ -530,6 +530,7 @@ export class TrainerView {
     this._pointerHolding = false;
     this.active = false;
     if (this._raf) { cancelAnimationFrame(this._raf); this._raf = 0; }
+    this._cubeActive = false;
     try { this.cube?.setActive?.(false); } catch { /* ignore */ }
     const activeEl = document.activeElement;
     if (activeEl && this.container.contains(activeEl) && typeof activeEl.blur === 'function') activeEl.blur();
@@ -1429,6 +1430,7 @@ export class TrainerView {
     try { this.cubeMountEl.innerHTML = ''; } catch { /* ignore */ }
     this._cubeState = { facelets: '', highlight: '', dim: '' };
     try {
+      const active = Boolean(this.active);
       const ap = spec.appearance;
       const opts = {
         cubeStyle: this.preferences.cubeStyle,
@@ -1437,7 +1439,7 @@ export class TrainerView {
         highlight: ap.highlight,
         accentColor: ap.accentColor,
         interactive: false,
-        active: Boolean(this.active),
+        active,
         idleMotion: 'none',
         zoom: 1.45,
         fov: 34,
@@ -1445,7 +1447,7 @@ export class TrainerView {
       if (spec.colorMap) opts.colorMap = spec.colorMap;
       this.cube = new CubeView(this.cubeMountEl, opts);
       this.cubeKey = spec.key;
-      this._cubeActive = true;
+      this._cubeActive = active;
       const cube = this.cube;
       const canvas = cube.renderer?.domElement;
       canvas?.addEventListener('webglcontextlost', (e) => {
@@ -1520,7 +1522,7 @@ export class TrainerView {
       if (this.cubeToggleBtn.textContent !== label) this.cubeToggleBtn.textContent = label;
     }
     if (!show) {
-      if (this.cube && this._cubeActive) {
+      if (this.cube) {
         this._cubeActive = false;
         try { this.cube.setActive?.(false); } catch { /* ignore */ }
       }
@@ -1528,10 +1530,9 @@ export class TrainerView {
     }
     const cube = this._ensureCube();
     if (!cube) return;
-    if (this.active && !this._cubeActive) {
-      this._cubeActive = true;
-      try { cube.setActive?.(true); } catch { /* ignore */ }
-    }
+    const active = Boolean(this.active);
+    this._cubeActive = active;
+    try { cube.setActive?.(active); } catch { /* ignore */ }
     const target = this._cubeTargetState();
     const keys = Array.isArray(target.keys) ? target.keys : [];
     const keySig = keys.join(',');
