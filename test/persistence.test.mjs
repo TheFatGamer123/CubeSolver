@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const { createStorage, STORES } = require('../electron/storage.cjs');
+const { createStorage, STORES } = require('./storage-helper.cjs');
 
 let checks = 0;
 function ok(cond, label) {
@@ -475,6 +475,20 @@ try {
   ok(!/from ['"](electron|node:)/.test(bridge) && !bridge.includes('require('), 'renderer bridge has no Node/Electron imports');
 
   ok(pkg.productName === 'CubeSolver', 'package productName');
+  ok(pkg.main === undefined, 'package.json has no Electron main entry');
+  ok(pkg.build === undefined, 'package.json has no electron-builder config');
+  const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+  for (const dep of ['electron', '@electron/packager', 'electron-builder', 'velopack']) {
+    ok(!(dep in allDeps), `package.json no longer depends on ${dep}`);
+  }
+  ok(allDeps['@tauri-apps/api'] !== undefined, 'package.json keeps @tauri-apps/api');
+  ok(allDeps.esbuild !== undefined && allDeps.three !== undefined, 'package.json keeps the frontend build tools');
+  ok(pkg.scripts['build:dir'].includes('node build.mjs --minify'), 'build:dir builds the minified frontend');
+  ok(pkg.scripts['build:dir'].includes('cargo build --release --manifest-path src-tauri/Cargo.toml'), 'build:dir builds the Tauri release exe');
+  ok(pkg.scripts['build:dir'].includes('node scripts/stage-tauri.mjs'), 'build:dir stages the unpacked app');
+  ok(pkg.scripts['pack:win'].includes('npm run build:dir') && pkg.scripts['pack:win'].includes('node scripts/pack-velopack.mjs'), 'pack:win builds then packs with vpk');
+  ok(!pkg.scripts.start.includes('electron'), 'start no longer launches Electron');
+  ok(!('package' in pkg.scripts), 'legacy Electron package script removed');
   const gitignore = fs.readFileSync(path.join(root, '.gitignore'), 'utf8');
   ok(/^releases\/$/m.test(gitignore), 'releases/ ignored by git');
   ok(/^src-tauri\/target\/$/m.test(gitignore), 'Rust target/ ignored by git');
@@ -486,6 +500,11 @@ try {
   ok(workflow.includes('actions/setup-node@v7'), 'workflow setup-node v7');
   ok(workflow.includes('node-version: 24'), 'workflow Node 24');
   ok(workflow.includes('npm ci'), 'workflow npm ci');
+  ok(workflow.includes('cargo build --release --target wasm32-unknown-unknown --manifest-path rust/Cargo.toml'), 'workflow builds the Rust WASM core');
+  ok(workflow.includes('cargo test --manifest-path src-tauri/Cargo.toml'), 'workflow runs the Rust test suite');
+  ok(workflow.includes('npm run build:dir'), 'workflow builds the unpacked Tauri app');
+  ok(!workflow.includes('electron-builder'), 'workflow no longer uses electron-builder');
+  ok(workflow.includes('Tauri'), 'workflow release notes describe the Tauri build');
   ok(workflow.includes('dotnet tool install -g vpk'), 'workflow installs Velopack CLI');
   ok(workflow.includes('vpk download github'), 'workflow downloads previous Velopack release');
   ok(workflow.includes('scripts/pack-velopack.mjs'), 'workflow packs with vpk');
@@ -499,15 +518,24 @@ try {
   const uploadAt = workflow.indexOf('vpk upload github');
   ok(downloadAt > 0 && packAt > downloadAt && uploadAt > packAt, 'workflow downloads previous feed, packs, then uploads');
 
-  // Phase 4 replaces the remaining Electron build/pack script assertions
-  // when the Tauri release build and vpk staging become the default path.
   const packScript = fs.readFileSync(path.join(root, 'scripts', 'pack-velopack.mjs'), 'utf8');
   ok(packScript.includes("'--packId', 'CubeSolver'"), 'pack script sets Pack ID');
-  ok(packScript.includes("pkg.version"), 'pack script uses package.json version');
-  ok(packScript.includes("'win-unpacked'"), 'pack script packs the staged unpacked app');
+  ok(packScript.includes("'--packVersion', pkg.version"), 'pack script uses package.json version');
+  ok(packScript.includes("path.join(root, 'dist', 'tauri-unpacked')"), 'pack script packs dist/tauri-unpacked');
   ok(packScript.includes("'--mainExe', 'CubeSolver.exe'"), 'pack script sets Main Exe');
+  ok(packScript.includes("'--channel', 'win'"), 'pack script keeps the win channel');
+  ok(packScript.includes("'--framework', 'webview2,vcredist143-x64'"), 'pack script bootstraps WebView2 and the VC++ runtime');
   ok(packScript.includes("'icon.ico'"), 'pack script sets icon');
   ok(packScript.includes("'releases'"), 'pack script outputs to releases/');
+
+  const stageScriptPath = path.join(root, 'scripts', 'stage-tauri.mjs');
+  ok(fs.existsSync(stageScriptPath), 'Tauri staging script exists');
+  const stageScript = fs.readFileSync(stageScriptPath, 'utf8');
+  ok(stageScript.includes("'src-tauri', 'target', 'release', 'CubeSolver.exe'"), 'stage script reads the Tauri release exe');
+  ok(stageScript.includes("'dist', 'tauri-unpacked'"), 'stage script writes dist/tauri-unpacked');
+  ok(stageScript.includes("path.join(outDir, 'CubeSolver.exe')") && stageScript.includes("path.join(outDir, 'tnoodle')"), 'stage script puts tnoodle beside CubeSolver.exe');
+  ok(!fs.existsSync(path.join(root, 'electron')), 'legacy Electron shell removed');
+  ok(!fs.existsSync(path.join(root, 'scripts', 'package.mjs')), 'legacy Electron packager script removed');
 }
 
 console.log(`persistence tests passed (${checks} checks)`);

@@ -1,4 +1,4 @@
-// Generates the CubeSolver app icon (electron/assets/icon.png + icon.ico)
+// Generates the CubeSolver app icon (src-tauri/icons/icon.png + icon.ico)
 // from a tiny vector description, with no image libraries needed.
 //
 //   node scripts/make-icon.mjs
@@ -12,7 +12,7 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const outDir = path.join(root, 'electron', 'assets');
+const outDir = path.join(root, 'src-tauri', 'icons');
 fs.mkdirSync(outDir, { recursive: true });
 
 const SS = 4; // supersampling per axis
@@ -201,4 +201,4 @@ const images = sizes.map((size) => ({ size, png: encodePng(size, render(size)) }
 const png256 = images[images.length - 1].png;
 fs.writeFileSync(path.join(outDir, 'icon.png'), png256);
 fs.writeFileSync(path.join(outDir, 'icon.ico'), encodeIco(images));
-console.log(`Wrote icon.png (${png256.length} bytes) and icon.ico (${sizes.join(', ')} px) to ${outDir}`);
+console.log(`Wrote icon.png (${png256.length} bytes) and icon.ico (${sizes.join(', ')} px) to ${path.relative(root, outDir)}`);

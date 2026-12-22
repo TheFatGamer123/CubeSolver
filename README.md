@@ -6,11 +6,11 @@ A Windows desktop app that turns a 3×3 scramble into an efficient **pure CFOP**
 
 Download the latest **CubeSolver-win-Setup.exe** from the [GitHub Releases page](https://github.com/TheFatGamer123/CubeSolver/releases) and run it. It installs per-user without an admin prompt, and installed builds check GitHub Releases for updates automatically using [Velopack](https://velopack.io/) (fast delta downloads, no setup wizard on updates). If you are upgrading from an old NSIS build (`v0.2.x` or `v0.3.0`), run the new `CubeSolver-win-Setup.exe` once; your data in `%APPDATA%\CubeSolver` is kept.
 
-For a no-install copy, download **CubeSolver-win-Portable.zip** from the same release, extract it, and run `CubeSolver.exe`. Locally built artifacts land in `releases\` (`CubeSolver-win-Setup.exe`, `CubeSolver-win-Portable.zip`, `CubeSolver-<version>-full.nupkg`, `releases.win.json`); the unpacked app folder is `dist\win-unpacked\`.
+For a no-install copy, download **CubeSolver-win-Portable.zip** from the same release, extract it, and run `CubeSolver.exe`. Locally built artifacts land in `releases\` (`CubeSolver-win-Setup.exe`, `CubeSolver-win-Portable.zip`, `CubeSolver-<version>-full.nupkg`, `releases.win.json`); the unpacked app folder is `dist\tauri-unpacked\` (the executable plus `tnoodle\`).
 
 - Durable data lives in `%APPDATA%\CubeSolver`: `library-progress.json` (learned F2L/OLL/PLL cases and custom algorithms), `timer.json` (timer sessions, solves, notes and timer settings), `trainerData.json` (Cross, Cross + 1 and F2L trainer settings, reps, blind accuracy and per-case stats; kept separate from `timer.json`), `settings.json`, `preferences.json` (cube style, library preview and reduced motion), `ui-state.json` and `window-state.json`. Velopack installs the program under `%LocalAppData%\CubeSolver` (or the per-user location you pick at install time) and never stores app data there; updates and uninstalls leave `%APPDATA%\CubeSolver` intact. Loading is additive/schema-versioned so updating or uninstalling never resets progress. Older builds' localStorage data is migrated once on first launch.
 - Update diagnostics are written to `%APPDATA%\CubeSolver\updater.log` (rotated at 512 KB).
-- Develop from source with `npm start` (runs Electron against the repo; needs `npm install`).
+- Develop from source with `npm start` (builds the frontend and runs the Tauri shell against the repo; needs `npm install` and the Rust toolchain).
 
 ## Using the app
 
@@ -59,19 +59,18 @@ Measured on this PC with the default settings:
 | --- | --- |
 | Full search (10 candidate plans, standard OLL/PLL), 8 random 22-move test scrambles | 76–251 ms, average ~150 ms |
 | Same with 2-look OLL + 2-look PLL | ~165–276 ms per scramble |
-| TNoodle scramble (offline, bundled worker) | ~0.6 s for the first request at launch (JVM start-up), ~0.2 s for each later request |
+| TNoodle scramble (offline, bundled worker) | ~1.2 s for the first request at launch (JVM start-up), ~0.2 s for each later request |
 | Solver response JSON | ~255 KB, parsed in 0.7–1.4 ms (in memory only, never written to disk) |
-| Packaged app launch → first solved result on screen | ~1.6 s warm start (includes TNoodle start-up + scramble) |
-| Packaged app footprint | ~436 MB unpacked folder (Velopack Setup EXE ~230 MB, Portable ZIP ~222 MB, full `.nupkg` ~222 MB; `resources/tnoodle` ~73.5 MB for the official jar + Java runtime) |
-| Memory while in use | 4 processes, ~380 MB working set |
+| Packaged app footprint | ~80 MB unpacked folder, 101 files (`CubeSolver.exe` ~6 MB + `tnoodle\` ~73.5 MB for the official jar + Java runtime; Velopack Setup EXE ~75 MB, Portable ZIP ~66 MB, full `.nupkg` ~66 MB) |
+| Memory while in use | `CubeSolver.exe` ~30 MB working set; WebView2 adds its shared system renderer processes |
 
-Where the time goes: the solver is Rust compiled to WebAssembly (461 KB), so solving is native-speed code, not JavaScript. JavaScript only runs the UI and Three.js (WebGL) cube, and JSON is used solely to pass the finished solve from Rust to the UI in memory. The heavy part of the package is Electron's Chromium runtime.
+Where the time goes: the solver is Rust compiled to WebAssembly (450 KB), so solving is native-speed code, not JavaScript. JavaScript only runs the UI and Three.js (WebGL) cube, and JSON is used solely to pass the finished solve from Rust to the UI in memory. The heavy part of the package is TNoodle's official jar and its trimmed Java runtime; the desktop shell itself uses the WebView2 runtime already present on Windows instead of bundling a browser engine.
 
-**Why Electron, and the leaner alternative:** Electron is the only desktop shell that builds on this machine as-is, and it guarantees the WebGL viewer behaves the same everywhere. A Tauri build (system WebView2 + the Rust core compiled natively) would shrink the folder to roughly 10–20 MB and start faster, and it would still use the same JS/WebGL UI. It could not be built here because Rust's native Windows target needs the MSVC linker/Windows SDK, and Visual Studio Build Tools are not installed. Installing them would be the first step if a smaller footprint matters enough.
+**Why Tauri:** the desktop shell is Rust (`src-tauri/`) with the system WebView2 rendering the same plain-JavaScript interface. It starts faster and ships ~3× smaller than the old Electron build while keeping the exact same `%APPDATA%\CubeSolver` data, the same `cubesolver-bg` background protocol and the same Velopack update feed.
 
 ## Building from source
 
-Prerequisites: Node 24+ (tested on Node 26), Rust with the `wasm32-unknown-unknown` target, .NET SDK 8+ with the Velopack CLI installed (`dotnet tool install -g vpk --version 1.3.39-g8d2844f`), PowerShell (Windows).
+Prerequisites: Node 24+ (tested on Node 26), Rust (stable, MSVC toolchain) with the `wasm32-unknown-unknown` target plus MSVC Build Tools and the Windows SDK for the native Tauri build, WebView2 runtime (built into Windows 11 and current Windows 10), and .NET SDK 8+ with the Velopack CLI installed (`dotnet tool install -g vpk --version 1.3.39-g8d2844f`). PowerShell (Windows).
 
 ```powershell
 # 0. install JS dependencies exactly as locked
@@ -84,15 +83,15 @@ cargo build --release --target wasm32-unknown-unknown --manifest-path rust/Cargo
 # 2. bundle frontend + embed the WASM as base64
 npm run build
 
-# 3. build the unpacked app in dist\win-unpacked and Velopack packages in releases\
+# 3. build dist\tauri-unpacked and Velopack packages in releases\
 npm run pack:win
 ```
 
-`npm run build:dir` bundles the frontend and runs `electron-builder --win --dir --publish never` to produce `dist\win-unpacked\CubeSolver.exe` (no signing, no NSIS/portable targets). `npm run pack:win` then invokes `vpk pack` through `scripts/pack-velopack.mjs` and writes `releases\CubeSolver-win-Setup.exe`, `releases\CubeSolver-win-Portable.zip`, `releases\CubeSolver-<version>-full.nupkg`, `releases\CubeSolver-<version>-delta.nupkg` (when an earlier full package is present in `releases\`), `releases\releases.win.json`, `releases\assets.win.json` and the legacy `releases\RELEASES`. If `vpk` is not on `PATH`, set `VPK_BIN` to its full path. The Velopack native binaries are unpacked outside `app.asar` (`resources\app.asar.unpacked\node_modules\velopack\`).
+`npm run build:dir` bundles the frontend minified, runs `cargo build --release --manifest-path src-tauri/Cargo.toml`, and stages `dist\tauri-unpacked\CubeSolver.exe` with `tnoodle\` beside it (`scripts/stage-tauri.mjs`). `npm run pack:win` then invokes `vpk pack` through `scripts/pack-velopack.mjs` with `--framework webview2,vcredist143-x64` (the installer bootstraps WebView2 and the VC++ runtime when missing) and writes `releases\CubeSolver-win-Setup.exe`, `releases\CubeSolver-win-Portable.zip`, `releases\CubeSolver-<version>-full.nupkg`, `releases\CubeSolver-<version>-delta.nupkg` (when an earlier full package is present in `releases\`), `releases\releases.win.json`, `releases\assets.win.json` and the legacy `releases\RELEASES`. If `vpk` is not on `PATH`, set `VPK_BIN` to its full path.
 
 ### Releasing an update
 
-1. Bump `"version"` in `package.json` and refresh `package-lock.json` (`npm install --package-lock-only`).
+1. Bump the version in `package.json`, `package-lock.json` (`npm install --package-lock-only`), `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
 2. Commit the change and push to `main`.
 3. Create and push an annotated matching tag, for example `v0.4.1`:
 
@@ -101,21 +100,20 @@ npm run pack:win
    git push origin v0.4.1
    ```
 
-Pushing a `v*` tag runs `.github/workflows/release.yml` on `windows-latest`. The workflow installs Node 24 and the Velopack CLI, builds the Rust WASM target, runs `npm ci` / `npm run build` / the Node test suites, looks for the newest published GitHub release with Velopack feed assets and runs `vpk download github` into `releases\` so the new release gets a delta package (on the first Velopack release there is no previous feed, so this step is skipped gracefully), builds with `npm run build:dir`, packs with `vpk pack --releaseNotes release-notes.md` via `scripts/pack-velopack.mjs`, and uploads with `vpk upload github --publish` using `GH_TOKEN=${{ secrets.GITHUB_TOKEN }}` (`contents: write`). Release notes tell users upgrading from old NSIS builds to run `CubeSolver-win-Setup.exe` once. The old electron-builder `latest.yml`, `.blockmap` and NSIS Setup/Portable EXE naming are no longer produced; installed Velopack builds pick up the published release on their next launch.
+Pushing a `v*` tag runs `.github/workflows/release.yml` on `windows-latest`. The workflow installs Node 24 and the Velopack CLI, builds the Rust WASM target, runs `npm ci` / `npm run build` / the Node test suites, runs `cargo test --manifest-path src-tauri/Cargo.toml`, looks for the newest published GitHub release with Velopack feed assets and runs `vpk download github` into `releases\` so the new release gets a delta package (on the first Velopack release there is no previous feed, so this step is skipped gracefully), builds with `npm run build:dir`, packs with `vpk pack --releaseNotes release-notes.md` via `scripts/pack-velopack.mjs`, and uploads with `vpk upload github --publish` using `GH_TOKEN=${{ secrets.GITHUB_TOKEN }}` (`contents: write`). Release notes tell users upgrading from old NSIS builds to run `CubeSolver-win-Setup.exe` once. Installed Velopack builds pick up the published release on their next launch.
 
 To publish from this PC instead, build with `npm run pack:win`, then run `vpk upload github --outputDir releases --channel win --repoUrl https://github.com/TheFatGamer123/CubeSolver --token <token> --publish --tag v<version> --releaseName <version>`. Prefer the tag workflow so deltas and release notes are built consistently.
 
 Other scripts:
 
-- `npm start` — run the desktop app from the repo without packaging.
-- `npm run icon` — regenerate `electron/assets/icon.ico` and `icon.png` (`scripts/make-icon.mjs`, no image tools needed).
+- `npm start` — build the frontend and run the Tauri desktop app from the repo without packaging.
+- `npm run icon` — regenerate `src-tauri/icons/icon.ico` and `icon.png` (`scripts/make-icon.mjs`, no image tools needed).
 - `npm run build` — bundle UI + WASM into `dist/` (unminified; `node build.mjs --minify` for minified).
-- `npm run build:dir` — minified frontend bundle + unpacked Windows app folder in `dist\win-unpacked\`.
+- `npm run build:dir` — minified frontend bundle + Tauri release build + staged `dist\tauri-unpacked\` (executable + `tnoodle\`).
 - `npm run pack:win` — `build:dir` plus Velopack setup/portable/nupkg/feed output in `releases\`.
-- `npm run package` — legacy `@electron/packager` folder build (`scripts/package.mjs`) kept for old unpacked-folder workflows; it also packages Velopack and its native module. `npm run pack:win` is the supported release build.
 - Tests:
-  - `node --test test/*.test.mjs` - run every Node test suite (`engine`, `display`, `library`, `model`, `playback`, `preferences`, `persistence`, `timer`, `trainer`, `trainerData`, `background`, `customization`, `format`).
-  - `npm test` - engine geometry/move tables only.
+  - `npm test` - run every Node test suite (`engine`, `display`, `library`, `model`, `playback`, `preferences`, `persistence`, `timer`, `trainer`, `trainerData`, `background`, `customization`, `format`).
+  - `cargo test --manifest-path src-tauri/Cargo.toml` - Rust storage, background protocol, TNoodle, window-state and updater tests.
   - `node test/playback.test.mjs` - manual hold/step pacing, boundary beat, click-to-jump plans and double-turn animation direction.
   - `node test/preferences.test.mjs` - preview/reduced-motion/cube-style preferences, migration and hydration guards.
   - `node test/persistence.test.mjs` - atomic userData stores, malformed-JSON `.bak` quarantine, legacy migration, packaging config and workflow checks.
@@ -126,17 +124,14 @@ Other scripts:
 
 | Path | What it is |
 | --- | --- |
-| `electron/main.cjs` | Desktop shell: Velopack startup hook and update manager, frameless window with integrated title-bar controls, icon, single-instance lock, window state, external links to browser, context menu, shortcut blocking in packaged builds, TNoodle and durable-storage IPC. |
-| `electron/preload.cjs` | Sandboxed preload bridge exposing TNoodle scramble requests, timer/settings/library/trainer store load/save calls and updater status/check/restart methods. |
-| `electron/storage.cjs` | Atomic, size-capped JSON stores under `app.getPath('userData')`, including `timer.json`, `trainerData.json` and legacy migration. |
-| `electron/scramble-service.cjs` | Runs the bundled TNoodle jar in a persistent Java worker and serves scramble requests. |
-| `electron/assets/` | Generated app icon (`icon.ico`, `icon.png`). |
-| `tnoodle/` | Official TNoodle 1.3.0 jar (GPLv3, see `tnoodle/LICENSE`), the tiny `ScrambleWorker` wrapper and a trimmed Java runtime created with `jlink --add-modules java.base,java.logging`; copied to `resources/tnoodle` when packaged. |
-| `scripts/package.mjs` | Legacy Windows x64 app folder build with `@electron/packager` (app packed into `resources/app.asar`, Velopack native module unpacked, TNoodle in `resources/tnoodle`; unused locales removed). |
-| `scripts/pack-velopack.mjs` | Runs `vpk pack` on `dist/win-unpacked` to build the Velopack Setup EXE, portable ZIP, nupkg packages and feed files in `releases/`. |
-| `scripts/make-icon.mjs` | Generates the icon files. |
+| `src-tauri/` | Rust desktop shell (Tauri v2): `lib.rs` (window setup, commands, navigation guards), `paths.rs` (`%APPDATA%\CubeSolver`), `storage.rs` (7 atomic JSON stores), `background.rs` (`cubesolver-bg` protocol and background import/remove), `tnoodle.rs` (bundled Java worker), `window_state.rs`, `updater.rs` (Velopack startup hook, update check/download/apply and `updater.log`), `drag.js` (title-bar drag), `tauri.conf.json`, `capabilities/`, `icons/`. |
+| `src/app/tauri-bridge.js` | Plain-JS renderer bridge: sets up `window.cubesolver` on Tauri, custom caption buttons, drag-and-drop, external links and key/context-menu guards; falls back to browser localStorage without Tauri. |
+| `tnoodle/` | Official TNoodle 1.3.0 jar (GPLv3, see `tnoodle/LICENSE`), the tiny `ScrambleWorker` wrapper and a trimmed Java runtime created with `jlink --add-modules java.base,java.logging`; staged beside `CubeSolver.exe` in `dist\tauri-unpacked\tnoodle\` when packaged. |
+| `scripts/stage-tauri.mjs` | Copies the Tauri release executable and `tnoodle/` into `dist/tauri-unpacked/`. |
+| `scripts/pack-velopack.mjs` | Runs `vpk pack` on `dist/tauri-unpacked` to build the Velopack Setup EXE, portable ZIP, nupkg packages and feed files in `releases/`. |
+| `scripts/make-icon.mjs` | Generates the icon files in `src-tauri/icons/`. |
 | `index.html` | The UI page loaded by the desktop shell. Opened bare in a browser it can still solve typed scrambles, but **Generate** needs the desktop bridge. |
-| `src/app/` | Frontend: `main.js` (controller, rendering, playback), `three-cube.js` (Three.js viewer, animations, highlighting, orbit), `display.js` (display-frame orientation and notation conjugation), `settings.js` (defaults, presets, drawer, request builder), `library.js` (case library dialogs), `tooltip.js` (custom tooltip portal), `model.js`, `wasm.js`, `format.js`, `styles.css`. |
+| `src/app/` | Frontend: `main.js` (controller, rendering, playback), `tauri-bridge.js` (desktop bridge + title bar/drag-drop/guards), `three-cube.js` (Three.js viewer, animations, highlighting, orbit), `display.js` (display-frame orientation and notation conjugation), `settings.js` (defaults, presets, drawer, request builder), `library.js` (case library dialogs), `tooltip.js` (custom tooltip portal), `model.js`, `wasm.js`, `format.js`, `styles.css`. |
 | `src/features/timer/` | Speedcubing timer: `TimerView.js`, pure `timerEngine.js` (state machine, inspection, formatting, WCA averages), session controls, stats, history, solve-detail modal, audio alerts and `timer.css`. |
 | `src/features/trainer/` | Cross & F2L Trainer: `TrainerView.js` (config bar, focal timer/scramble/3D preview, blind rating, replay, reveal, case selector, history/stats panels, shortcuts), pure `trainerEngine.js` (cross scramble generation and analysis, Cross + 1 pair planning, F2L drill builder, selector, stats, replay states, F2L case table), and `trainer.css`. |
 | `src/core/storage.js` | Renderer-side durable storage helpers, timer-store sanitising, legacy migration and browser localStorage fallbacks. |
@@ -146,7 +141,7 @@ Other scripts:
 | `src/cube/engine.js`, `src/algs/data.js` | JS cube move tables, scramble generator, and the OLL/PLL/F2L case + algorithm data used by the UI and tests. |
 | `rust/src/` | Solver core: `cube.rs`, `moves_gen.rs`, `tables.rs` (F2L cases, OLL/PLL tables, pattern databases), `search.rs` (beam search, cost-aware IDA*, PDBs), `cost.rs` (execution cost model), `config.rs` (defaults), `planner.rs` (stage planning, recognition/overlap, notes, alternatives, JSON output), `json.rs`, `lib.rs` (C ABI for WASM), `algs_gen.rs`. |
 | `build.mjs` | Bundles the frontend with esbuild (classic IIFE) and embeds the WASM binary as base64. |
-| `dist/` | Generated frontend bundle (`app.js`, `app.css`) and unpacked Windows app folder (`dist/win-unpacked/`). |
+| `dist/` | Generated frontend bundle (`app.js`, `app.css`), Tauri `web/` assets and staged app folder (`dist/tauri-unpacked/`). |
 | `releases/` | Generated Velopack release artifacts (Setup EXE, portable ZIP, `.nupkg`, feed JSON); ignored by git. |
 | `test/` | Node test harness that loads the compiled WASM, plus engine/model/random tests. |
 | `tools/` | Helper generators for algorithm tables/data. |

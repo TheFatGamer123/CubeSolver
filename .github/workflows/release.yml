@@ -36,6 +36,9 @@ jobs:
       - name: Run tests
         run: node --test test/engine.test.mjs test/display.test.mjs test/library.test.mjs test/model.test.mjs test/playback.test.mjs test/preferences.test.mjs test/persistence.test.mjs test/timer.test.mjs test/customization.test.mjs test/background.test.mjs test/format.test.mjs test/trainer.test.mjs test/trainerData.test.mjs
 
+      - name: Run Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
       - name: Install Velopack CLI
         shell: pwsh
         run: |
@@ -77,19 +80,13 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           cat > release-notes.md <<EOF
-          CubeSolver ${version} adds a Cross & F2L Trainer tab with three modes:
+          CubeSolver ${version} moves the Windows desktop shell from Electron to Tauri v2 (system WebView2) while keeping the same plain-JavaScript interface, solver and offline TNoodle scramble generator:
 
-          - Cross: WCA scrambles with an exact optimal cross depth from 1 to 8 (or Easy 2-4, Medium 5-6, Hard 7-8 and Any presets), White, Yellow or Dual White/Yellow cross colors, and a non-blocking scramble generator with lookahead so the next scramble is ready as soon as you are.
-          - Cross + 1: plan the cross and your first pair together. Pick Auto (easiest), Random or a specific slot (FR/FL/BR/BL), optionally highlight only the target pair and the four cross edges, then see where the pair lands after the cross and the insert that finishes it.
-          - F2L: drill the 41 Algorithm Library F2L cases with All / Learned / To Learn / Weakest 5 filters and subgroup pills, Random / Weighted / Recap ordering, FR / FL / BR / BL / Random slots, random pre-AUF and y rotations, White or Yellow cross, optional piece masking and hidden case names for recognition practice.
-          - Blind Cross: hide the 3D preview while the timer runs, then rate each rep Clean, Paused or Missed and track blind accuracy over time.
-          - Reveal and replay: after stopping (or pressing R) see the human-scored cross routes or the F2L algorithm with pre-AUF/slot notes, replay any route in 3D, and open the exact scramble in the Solver or the case in Follow-Along.
-          - Progress: Best, ao5, ao12, Session avg, OK/+2/DNF counts, per-mode history with click-to-inspect, delete and Ctrl+Z undo, optimal-depth breakdown, a sortable 41-case stats table and Drill slowest 5.
-          - Mark as learned in the Trainer stays in sync with the Algorithm Library, and the Trainer reuses the Timer's hold delay, precision, inspection, audio alerts and PB chime.
-
-          Trainer data is saved separately in trainerData.json, so timer sessions and personal bests are never touched. Your active mode, filters, selected cases and toggles are restored on the next launch.
-
-          Windows installs and automatic updates continue to use Velopack for faster delta downloads, in-place folder swaps and seamless restarts. Your data in %APPDATA%\CubeSolver is kept. If you are upgrading from an old NSIS build (v0.2.x), run CubeSolver-win-Setup.exe once.
+          - Faster start-up and a much smaller install: the app now uses the Windows WebView2 runtime instead of bundling Chromium.
+          - Same features and layout: Solver, Timer, Trainer, Algorithm Library and Settings all work as before, including the custom title bar and window buttons, background image drag-and-drop, wheel zoom protection and external links.
+          - Your data in %APPDATA%\\CubeSolver is read in place: learned algorithms, custom algorithms, timer sessions, trainer stats, settings, preferences, UI state, window state and backgrounds are kept without any migration step.
+          - Automatic updates continue through Velopack with the same package ID, channel and feed, so installed 0.6.0 builds update in place to this release and download a small delta package when one is available.
+          - Upgrading from an old NSIS build (v0.2.x): run CubeSolver-win-Setup.exe once; later updates install themselves.
           EOF
 
       - name: Build unpacked app

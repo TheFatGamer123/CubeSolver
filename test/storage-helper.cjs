@@ -1,10 +1,8 @@
-// Small, atomic JSON stores for the desktop app.
+// Small, atomic JSON stores mirroring the Rust storage model.
 //
-// Every persisted file lives under app.getPath('userData') (the caller passes
-// that directory in), is written to a sibling temp file and renamed into place,
-// and is quarantined as `<name>.bak` if it is ever found malformed. Keeping the
-// filesystem details here means the renderer only ever talks to the preload
-// bridge and the main process decides where data lives.
+// Node test helper for persistence.test.mjs: exercises the same store keys,
+// size limits, atomic temp-file rename and `<name>.bak` quarantine contract
+// that src-tauri/src/storage.rs implements for the desktop app.
 
 'use strict';
 
