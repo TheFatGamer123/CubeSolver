@@ -118,3 +118,9 @@ pub extern "C" fn solve(ptr: *const u8, len: usize) -> u64 {
 pub extern "C" fn ping(x: u32) -> u32 {
     x.wrapping_add(1)
 }
+
+/// Build the lazily-initialized solver tables ahead of the first solve.
+#[no_mangle]
+pub extern "C" fn warmup() {
+    tables::with_tables(|_| {});
+}

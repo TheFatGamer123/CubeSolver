@@ -253,6 +253,9 @@ function crossEdgesDSolved(cube) {
 // ------------------------------------------------------------ Cross+1 Auto via core / fallback
 {
   const core = await loadCore();
+  ok(typeof core.ex.warmup === 'function', 'WASM core exports warmup');
+  core.ex.warmup();
+  core.ex.warmup();
   const coreSolve = async (req) => core.callSolve(req).json;
   const scramble = generateCrossScramble({ color: 'dual', depthMode: 'medium', rng: makeRng(4242) }).scramble;
 

@@ -3,6 +3,7 @@
 import { initTauriShell } from './tauri-bridge.js';
 import './styles.css';
 import { loadCore } from './wasm.js';
+import { createScramblePrefetcher } from './scramblePrefetch.js';
 import { CubeView } from './three-cube.js';
 import { stagePieces, willMoveCubieIds } from './model.js';
 import {
@@ -498,16 +499,25 @@ async function initUpdateUi() {
   syncUpdateUi();
 }
 
+const scramblePrefetcher = createScramblePrefetcher();
+
 async function requestTnoodleScramble() {
-  const bridge = window.cubesolver;
-  if (!bridge || typeof bridge.nextScramble !== 'function') {
-    throw new Error('TNoodle scramble generation is only available in the CubeSolver desktop app. Type a scramble and press Solve.');
+  return scramblePrefetcher.next();
+}
+
+function scheduleSolverWarmup() {
+  const run = () => {
+    loadCore()
+      .then((core) => {
+        try { core.warm?.(); } catch (err) { console.warn('Solver warm-up failed:', err); }
+      })
+      .catch(() => { /* loadCore errors surface on the first real solve */ });
+  };
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(run, { timeout: 2000 });
+  } else {
+    setTimeout(run, 350);
   }
-  const res = await bridge.nextScramble();
-  if (!res || !res.ok || !res.scramble) {
-    throw new Error(res && res.error ? res.error : 'TNoodle could not generate a scramble.');
-  }
-  return String(res.scramble).trim();
 }
 
 function eventMap(plan) {
@@ -3037,6 +3047,12 @@ function openSettings() {
   state.customization = sanitizeCustomization(state.settings.customization || state.customization);
   els.settingsForm.innerHTML = renderSettingsForm(state.settings, state.preferences, state.customization);
   setSettingsTab(state.settingsTab || 'solver');
+  if (els.settingsDrawer.hidden) {
+    // Locking the root scrollbar widens the page by the scrollbar width;
+    // pad the same amount so centered content stays put behind the drawer.
+    const scrollbarWidth = Math.max(0, window.innerWidth - document.documentElement.clientWidth);
+    document.documentElement.style.setProperty('--drawer-scrollbar-width', `${scrollbarWidth}px`);
+  }
   els.drawerBackdrop.hidden = false;
   els.settingsDrawer.hidden = false;
   els.settingsDrawer.classList.remove('is-closing');
@@ -3066,6 +3082,7 @@ function closeSettings() {
     els.drawerBackdrop.hidden = true;
     els.settingsDrawer.classList.remove('is-closing');
     els.drawerBackdrop.classList.remove('is-closing');
+    document.documentElement.style.removeProperty('--drawer-scrollbar-width');
   };
   clearTimeout(drawerTimer);
   if (prefersReducedMotion()) {
@@ -3869,6 +3886,8 @@ async function init() {
   renderAll();
   initUpdateUi();
 
+  scheduleSolverWarmup();
+  scramblePrefetcher.schedule();
   const last = String(ui.lastScramble || '').trim();
   if (last) {
     els.input.value = last;

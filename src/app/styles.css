@@ -997,8 +997,13 @@ body:not([data-view="solver"]) .settings-btn { margin-left: auto; }
 
 /* ------------------------------------------------------------------ drawer */
 /* Lock the page scrollbar while the drawer is open so the full-height panel
-   sits flush against the window's right edge instead of stopping at the gutter. */
-html:has(#settings-drawer:not([hidden])) { overflow: hidden; }
+   sits flush against the window's right edge instead of stopping at the gutter.
+   Reserve the removed scrollbar width so the page behind the drawer never
+   shifts sideways when the lock turns on. */
+html:has(#settings-drawer:not([hidden])) {
+  overflow: hidden;
+  padding-right: var(--drawer-scrollbar-width, 0px);
+}
 .backdrop {
   position: fixed; inset: 0; z-index: 70;
   background: rgba(5, 7, 9, 0.68);

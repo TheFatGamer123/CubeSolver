@@ -55,5 +55,8 @@ function makeCore(ex) {
       ex.free_result(outPtr, outLen);
       return JSON.parse(dec.decode(outBytes));
     },
+    warm() {
+      ex.warmup();
+    },
   };
 }

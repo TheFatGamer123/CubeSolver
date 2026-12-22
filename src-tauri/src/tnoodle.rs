@@ -176,7 +176,8 @@ impl Inner {
         // Windows classpath separator is ';' (std::env::join_paths uses ';').
         let classpath = format!("{};{}", jar.display(), self.dir.display());
         let mut cmd = Command::new(&java);
-        cmd.arg("-cp")
+        cmd.arg("-XX:TieredStopAtLevel=1")
+            .arg("-cp")
             .arg(&classpath)
             .arg("ScrambleWorker")
             .current_dir(&self.dir)

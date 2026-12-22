@@ -11,6 +11,7 @@ import {
 } from '../src/features/timer/timerEngine.js';
 import { createAudioAlerts, AUDIO_SOUNDS } from '../src/features/timer/audioAlerts.js';
 import { Cube } from '../src/core/cubeState.js';
+import { createScramblePrefetcher } from '../src/app/scramblePrefetch.js';
 
 let checks = 0;
 function ok(cond, label) {
@@ -810,6 +811,56 @@ try {
   }
 } finally {
   restoreGlobals();
+}
+
+// -------------------------------------------------------- scramble prefetch
+{
+  const idleQueue = [];
+  const calls = [];
+  let n = 0;
+  const bridge = {
+    nextScramble: async () => {
+      n += 1;
+      const value = `R U ${n}`;
+      calls.push(value);
+      return { ok: true, scramble: value };
+    },
+  };
+  const prefetcher = createScramblePrefetcher({
+    bridge: () => bridge,
+    scheduleIdle: (fn) => { idleQueue.push(fn); },
+  });
+  prefetcher.schedule();
+  eq(idleQueue.length, 1, 'schedule queues one idle prefetch');
+  idleQueue.shift()();
+  eq(prefetcher.pending, true, 'idle prefetch starts in the background');
+  await new Promise((r) => setTimeout(r, 0));
+  eq(calls, ['R U 1'], 'prefetch calls TNoodle once');
+  eq(await prefetcher.next(), 'R U 1', 'next consumes the prefetched scramble');
+  eq(calls, ['R U 1'], 'consuming cached scramble does not call TNoodle again');
+  eq(idleQueue.length, 1, 'consumption schedules the next prefetch at idle');
+  idleQueue.shift()();
+  eq(await prefetcher.next(), 'R U 2', 'in-flight prefetch is reused by next()');
+  eq(calls, ['R U 1', 'R U 2'], 'in-flight prefetch is not duplicated');
+  eq(prefetcher.pending, false, 'consumed prefetch clears the slot');
+
+  const noBridge = createScramblePrefetcher({ bridge: () => undefined, scheduleIdle: () => {} });
+  let errMsg = '';
+  try { await noBridge.next(); } catch (err) { errMsg = err.message; }
+  ok(errMsg.includes('only available in the CubeSolver desktop app'), 'missing bridge explains desktop-only generation');
+
+  let fail = true;
+  const flaky = createScramblePrefetcher({
+    bridge: () => ({
+      nextScramble: async () => (fail ? { ok: false, error: 'java missing' } : { ok: true, scramble: 'F2 D' }),
+    }),
+    scheduleIdle: (fn) => { idleQueue.push(fn); },
+  });
+  flaky.schedule();
+  idleQueue.shift()();
+  await new Promise((r) => setTimeout(r, 0));
+  fail = false;
+  eq(await flaky.next(), 'F2 D', 'failed prefetch falls through when the next request retries');
 }
 
 console.log(`timer tests passed (${checks} checks)`);
