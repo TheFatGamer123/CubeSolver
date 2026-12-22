@@ -448,10 +448,13 @@ export class AlgorithmsView {
     if (!this.tabIndicator || !this.tabsEl || this.libEl.hidden) return;
     const activeTab = this.tabButtons.find((btn) => btn.classList.contains('is-active'));
     if (!activeTab || !this.tabsEl.offsetWidth) return;
-    const left = activeTab.offsetLeft;
-    const width = activeTab.offsetWidth;
+    const hostRect = this.tabsEl.getBoundingClientRect();
+    const tabRect = activeTab.getBoundingClientRect();
+    if (!tabRect.width) return;
+    const left = tabRect.left - hostRect.left - this.tabsEl.clientLeft + this.tabsEl.scrollLeft;
+    const width = tabRect.width;
     this.tabIndicator.style.width = `${width}px`;
-    this.tabIndicator.style.transform = `translateX(${left}px)`;
+    this.tabIndicator.style.transform = `translate3d(${left}px, 0, 0)`;
   }
 
   _renderGroups() {
@@ -529,6 +532,11 @@ export class AlgorithmsView {
     this.stage = stage;
     this._syncTabs();
     this._renderGroups();
+    if (this.groupsEl) {
+      this.groupsEl.classList.remove('is-stage-enter');
+      void this.groupsEl.offsetWidth;
+      this.groupsEl.classList.add('is-stage-enter');
+    }
     requestAnimationFrame(() => this._positionTabIndicator());
   }
 

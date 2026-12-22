@@ -80,13 +80,13 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           cat > release-notes.md <<EOF
-          CubeSolver ${version} moves the Windows desktop shell from Electron to Tauri v2 (system WebView2) while keeping the same plain-JavaScript interface, solver and offline TNoodle scramble generator:
+          CubeSolver ${version} is a UI polish and playback release for the Tauri desktop app:
 
-          - Faster start-up and a much smaller install: the app now uses the Windows WebView2 runtime instead of bundling Chromium.
-          - Same features and layout: Solver, Timer, Trainer, Algorithm Library and Settings all work as before, including the custom title bar and window buttons, background image drag-and-drop, wheel zoom protection and external links.
-          - Your data in %APPDATA%\\CubeSolver is read in place: learned algorithms, custom algorithms, timer sessions, trainer stats, settings, preferences, UI state, window state and backgrounds are kept without any migration step.
-          - Automatic updates continue through Velopack with the same package ID, channel and feed, so installed 0.6.0 builds update in place to this release and download a small delta package when one is available.
-          - Upgrading from an old NSIS build (v0.2.x): run CubeSolver-win-Setup.exe once; later updates install themselves.
+          - Smoother workspace: sliding active-tab indicators in the top bar, Trainer mode bar and Settings drawer, plus subtle panel fade/lift transitions; respects the Reduce motion preference.
+          - Cube playback: deliberate single-step turns (400 ms quarter turn, 550 ms half turn), calmer continuous replay pacing, and rapid stepping that retargets cleanly.
+          - Trainer replay: Play in 3D opens a larger centered 3D viewport with previous, play/pause, next and Exit controls, a step counter, highlighted active move and dimmed completed moves.
+          - Cleaner layout: consistent header branding on every tab, centered wide-screen Timer and Trainer columns, tidier Cross filter spacing and color pills, and duplicate depth/pair/case chips removed.
+          - Debug builds no longer open a console window.
           EOF
 
       - name: Build unpacked app

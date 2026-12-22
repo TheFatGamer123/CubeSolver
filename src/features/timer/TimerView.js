@@ -1133,8 +1133,13 @@ export class TimerView {
       this._warned8 = false;
       this._warned12 = false;
     }
-    if (this.store.settings.audioAlerts) this.audio.unlock();
+    // Paint the state change first; creating/resuming AudioContext can take a
+    // frame on the first press and must never sit in front of the clock UI.
     this._afterStateChange(prev, next, now);
+    if (this.store.settings.audioAlerts) {
+      const audio = this.audio;
+      setTimeout(() => { try { audio.unlock(); } catch { /* ignore */ } }, 0);
+    }
     return true;
   }
 
@@ -1147,8 +1152,11 @@ export class TimerView {
     this._keyHolding = false;
     this._pointerHolding = false;
     if (res && res.started) {
-      if (this.store.settings.audioAlerts && this.customization.audio.click) this.audio.click();
       this._afterStateChange(prev, next, now);
+      if (this.store.settings.audioAlerts && this.customization.audio.click) {
+        const audio = this.audio;
+        setTimeout(() => { try { audio.click(); } catch { /* ignore */ } }, 0);
+      }
     } else if (next !== prev) this._afterStateChange(prev, next, now);
   }
 

@@ -18,6 +18,19 @@
   gap: 14px;
 }
 
+/* Center and constrain the scramble + clock column on wide screens so the
+   scramble, preview and timer stay visually grouped instead of stretching
+   across the full shell width. */
+.timer-shell > .timer-header,
+.timer-shell > .timer-stage,
+.timer-shell > .timer-controls,
+.timer-shell > .timer-manual-row {
+  width: 100%;
+  max-width: 1040px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
 /* -------------------------------------------------------------- top header */
 .timer-header {
   display: flex;
@@ -968,6 +981,6 @@ body.timer-zen-running .timer-shell {
   gap: 0;
   justify-content: center;
 }
-body.timer-zen-running .timer-stage { flex: 1 1 auto; min-height: 0; width: 100%; }
+body.timer-zen-running .timer-stage { flex: 1 1 auto; min-height: 0; width: 100%; max-width: none; }
 .timer-shell.is-zen .timer-stage { min-height: clamp(220px, 42vh, 460px); }
 .timer-shell.is-zen .timer-clock { max-width: 100%; }

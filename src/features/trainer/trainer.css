@@ -25,6 +25,7 @@
 }
 
 .trainer-mode-tabs {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -35,6 +36,8 @@
 }
 
 .trainer-mode-tab {
+  position: relative;
+  z-index: 1;
   height: 30px;
   padding: 0 14px;
   border: 0;
@@ -46,15 +49,28 @@
   font-weight: 650;
   letter-spacing: 0.01em;
   cursor: pointer;
-  transition: color var(--t-fast) var(--ease-out), background-color var(--t-fast) var(--ease-out);
+  transition: color 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .trainer-mode-tab:hover:not(:disabled):not(.is-active) { color: var(--text); }
-.trainer-mode-tab.is-active {
-  color: var(--text);
+.trainer-mode-tab.is-active { color: var(--text); }
+.trainer-mode-tab:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.trainer-mode-thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  width: 0;
+  border-radius: 8px;
   background: color-mix(in srgb, var(--accent) 16%, var(--elev));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
+  transform: translate3d(0, 0, 0);
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+  will-change: transform, width;
 }
-.trainer-mode-tab:disabled { opacity: 0.45; cursor: not-allowed; }
+.trainer-mode-thumb.is-no-anim { transition: none; }
 
 .trainer-mode-info {
   display: inline-flex;
@@ -69,7 +85,8 @@
 .trainer-pair-badge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  gap: 7px;
   height: 26px;
   padding: 0 10px 0 8px;
   border-radius: 999px;
@@ -79,19 +96,39 @@
   font-size: 11.5px;
   font-weight: 650;
   letter-spacing: 0.01em;
+  line-height: 1;
+  white-space: nowrap;
 }
+.trainer-pair-part {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  line-height: 1;
+}
+.trainer-pair-name { line-height: 1; }
 .trainer-pair-dot {
+  display: inline-block;
   width: 9px;
   height: 9px;
   border-radius: 50%;
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.28);
   flex: 0 0 auto;
+  vertical-align: middle;
 }
-.trainer-pair-sep { color: var(--muted-2); font-weight: 500; }
+.trainer-pair-sep {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted-2);
+  font-weight: 500;
+  line-height: 1;
+}
 
 .trainer-info-pill {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   height: 26px;
   padding: 0 10px;
@@ -101,6 +138,7 @@
   color: var(--text-soft);
   font-size: 11.5px;
   font-weight: 600;
+  line-height: 1;
   white-space: nowrap;
 }
 .trainer-info-pill.is-warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
@@ -121,7 +159,7 @@
 .trainer-field {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
   font-size: 11.5px;
   color: var(--muted);
@@ -130,7 +168,10 @@
 .trainer-field-label {
   font-size: 10.5px;
   font-weight: 700;
-  letter-spacing: 0.08em;
+  line-height: 1;
+  letter-spacing: 0.07em;
+  /* Cancel the trailing tracking so the gap to the select is even. */
+  margin-right: -0.07em;
   text-transform: uppercase;
   color: var(--muted-2);
 }
@@ -185,12 +226,22 @@
 .trainer-config-btn .trainer-active-count.is-warn { color: var(--warn); font-weight: 700; }
 
 .trainer-select.is-hidden-field { display: none; }
+.trainer-field.is-hidden-field { display: none; }
 
 /* ------------------------------------------------------------ focal area */
 .trainer-focal {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  width: 100%;
+  max-width: 1040px;
+  margin-left: auto;
+  margin-right: auto;
+}
+.trainer-focal.is-mode-enter { animation: trainer-mode-in 180ms cubic-bezier(0.22, 1, 0.36, 1); }
+@keyframes trainer-mode-in {
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
 .trainer-scramble-row {
@@ -320,66 +371,134 @@
 }
 .trainer-cube-panel.is-blind-running .trainer-blind-cover { display: flex; }
 
-/* Replay controls inside the cube panel */
-.trainer-replay-bar {
+/* Full-size 3D replay: centered viewport sitting where the idle timer is,
+   with the transport controls in a clean bar underneath the cube. */
+.trainer-replay-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 4px 0 2px;
+}
+.trainer-replay-stage[hidden] { display: none; }
+.trainer-stage[hidden] { display: none; }
+
+.trainer-replay-viewport {
+  position: relative;
+  width: min(100%, 520px);
+  height: clamp(280px, 44vh, 420px);
+  margin: 0 auto;
+  border-radius: 18px;
+  border: 1px solid var(--border-soft);
+  background:
+    radial-gradient(circle at 50% 44%, rgba(255, 255, 255, 0.06), transparent 66%),
+    var(--card-2);
+  overflow: hidden;
+}
+.trainer-replay-viewport .trainer-cube-mount {
   position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: 8px;
-  z-index: 4;
+  inset: 0;
+}
+.trainer-replay-viewport .trainer-cube-mount canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+}
+
+.trainer-replay-bar {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 4px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: color-mix(in srgb, var(--bg) 74%, transparent);
+  justify-content: space-between;
+  gap: 10px 18px;
+  flex-wrap: wrap;
+  width: min(100%, 520px);
+  margin: 0 auto;
+  padding: 6px 8px 6px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--border-soft);
+  background: color-mix(in srgb, var(--card-2) 88%, transparent);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
 }
 .trainer-replay-bar[hidden] { display: none; }
+.trainer-replay-caption {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.trainer-replay-label {
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  color: var(--text);
+  white-space: nowrap;
+}
+.trainer-replay-move {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.trainer-replay-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+}
 .trainer-replay-btn {
-  width: 26px;
-  height: 24px;
-  padding: 0;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 6px;
   display: inline-grid;
   place-items: center;
   border: 0;
-  border-radius: 999px;
+  border-radius: 9px;
   background: transparent;
   color: var(--text-soft);
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 16px;
   line-height: 1;
   cursor: pointer;
   transition: color var(--t-fast) var(--ease-out), background-color var(--t-fast) var(--ease-out);
 }
-.trainer-replay-btn:hover:not(:disabled) { color: var(--text); background: rgba(255, 255, 255, 0.09); }
+.trainer-replay-btn:hover:not(:disabled) { color: var(--text); background: rgba(255, 255, 255, 0.07); }
 .trainer-replay-btn:disabled { opacity: 0.35; cursor: not-allowed; }
-.trainer-replay-btn.is-text { width: auto; padding: 0 7px; font-family: inherit; font-size: 10.5px; font-weight: 650; }
-.trainer-replay-step {
-  flex: 1 1 auto;
+.trainer-replay-btn.is-play { color: var(--text); }
+.trainer-replay-btn.is-play.is-playing {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent);
+}
+.trainer-replay-icon { width: 16px; height: 16px; display: block; }
+.trainer-replay-btn.is-text {
   min-width: 0;
+  padding: 0 10px;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 650;
+}
+.trainer-replay-count {
+  min-width: 46px;
+  padding: 0 6px;
   text-align: center;
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
-  font-size: 10.5px;
-  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-soft);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
-.trainer-replay-move {
-  flex: 1 1 auto;
-  min-width: 0;
-  text-align: center;
-  font-family: var(--mono);
-  font-size: 10.5px;
-  color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.trainer-replay-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--border);
 }
 
 /* --------------------------------------------------------------- the stage */
@@ -705,6 +824,34 @@
   gap: 6px;
   flex-wrap: wrap;
   padding-top: 2px;
+}
+.trainer-reveal-actions .timer-text-btn.is-replay-active {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent);
+}
+.trainer-reveal-actions .timer-text-btn.is-replay-playing {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 52%, transparent);
+}
+
+.trainer-token {
+  display: inline-block;
+  padding: 1px 4px;
+  margin: 0 -1px;
+  border-radius: 5px;
+  line-height: inherit;
+  transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.trainer-token.is-done { opacity: 0.4; }
+.trainer-token.is-active {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent);
+  opacity: 1;
 }
 
 .trainer-learn-toggle.is-learned {
@@ -1127,8 +1274,15 @@
   .trainer-rep-card { padding: 18px 16px 16px; }
 }
 
-html.reduce-motion .trainer-cube-mount { transition: none; }
-html.reduce-motion .trainer-panel-chevron { transition: none; }
+html.reduce-motion .trainer-cube-mount,
+html.reduce-motion .trainer-panel-chevron,
+html.reduce-motion .trainer-mode-thumb,
+html.reduce-motion .trainer-mode-tab,
+html.reduce-motion .trainer-token { transition: none; }
 @media (prefers-reduced-motion: reduce) {
-  .trainer-cube-mount, .trainer-panel-chevron { transition: none; }
+  .trainer-cube-mount,
+  .trainer-panel-chevron,
+  .trainer-mode-thumb,
+  .trainer-mode-tab,
+  .trainer-token { transition: none; }
 }

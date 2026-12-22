@@ -1,7 +1,7 @@
 {
   "name": "cubesolver",
   "productName": "CubeSolver",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "private": true,
   "type": "module",
   "description": "Speedcubing workspace with CFOP solve analysis, a 3D walkthrough, a timer, and an algorithm library.",

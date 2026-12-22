@@ -1,29 +1,33 @@
-// Shared timing + planning for manual stepping, arrow-key hold-scrubbing and
-// move-chip click-to-jump. Kept free of DOM/Three.js so both the Solver and the
-// algorithm follow-along use identical pacing and Node tests can cover it.
+// Shared timing + planning for manual stepping, arrow-key hold-scrubbing,
+// continuous replay and move-chip click-to-jump. Kept free of DOM/Three.js so
+// the Solver, Trainer, Follow-Along and Node tests share identical pacing.
 //
-// Manual arrow holds advance one brisk move at a time (90-120 ms) after a
-// short deliberate-hold threshold (so a normal tap never leaks a second move)
-// and pause on a boundary so holding visibly reaches N/N or 0/N. Click-to-jump
-// ignores the playback-speed multiplier and stays on a tight total budget: 1
-// move animates crisply, 2-4 moves chain inside the renderer's rAF loop, and
-// 5+ moves skip straight to the state before the target and animate only the
-// final turn.
+// Single-step turns are deliberate and readable (about 400 ms for a 90-degree
+// turn and 550 ms for a 180-degree turn at 1x), scaled by the playback-speed
+// setting. Continuous replay runs at about 290-310 ms per move plus a short
+// ~120 ms beat between moves, also scaled by playback speed. Holding an arrow
+// scrubs briskly after the deliberate-hold threshold, and click-to-jump keeps
+// its tight total budget for multi-move jumps.
+
+export const SINGLE_STEP_MS = 400;
+export const SINGLE_STEP_DOUBLE_MS = 550;
+export const REPLAY_STEP_MS = 290;
+export const REPLAY_STEP_DOUBLE_MS = 310;
+export const REPLAY_BEAT_MS = 120;
 
 export const HOLD_STEP_MS = 105;
 export const HOLD_STEP_DOUBLE_MS = 115;
 export const HOLD_BOUNDARY_BEAT_MS = 220;
 // A press only starts continuous scrubbing after it has been held this long.
-// Normal key taps (even slightly slow ones that outlast one brisk turn) move
-// exactly one step instead of leaking a second "ghost" step.
+// Normal key taps move exactly one step instead of leaking a second "ghost" step.
 export const HOLD_ENGAGE_DELAY_MS = 250;
 
-export const JUMP_SINGLE_MS = 175;
-export const JUMP_SINGLE_DOUBLE_MS = 190;
+export const JUMP_SINGLE_MS = SINGLE_STEP_MS;
+export const JUMP_SINGLE_DOUBLE_MS = SINGLE_STEP_DOUBLE_MS;
 export const JUMP_CHAIN_BUDGET_MS = 260;
 export const JUMP_SKIP_MIN_DISTANCE = 5;
-export const JUMP_SKIP_FINAL_MS = 170;
-export const JUMP_SKIP_FINAL_DOUBLE_MS = 185;
+export const JUMP_SKIP_FINAL_MS = SINGLE_STEP_MS;
+export const JUMP_SKIP_FINAL_DOUBLE_MS = SINGLE_STEP_DOUBLE_MS;
 
 // Upper bound for discrete (non-repeat) step requests so a stuck key or
 // runaway caller can never build an unbounded backlog.
@@ -31,19 +35,41 @@ export const MAX_QUEUED_STEPS = 64;
 
 const isDoubleMove = (move) => /2$/.test(String(move || '').trim());
 
+function normalizeSpeed(speed) {
+  const value = Number(speed);
+  return Number.isFinite(value) && value > 0 ? value : 1;
+}
+
 /** Brisk per-move duration used while an arrow key is held (speed-independent). */
 export function holdDurationFor(move) {
   return isDoubleMove(move) ? HOLD_STEP_DOUBLE_MS : HOLD_STEP_MS;
 }
 
-/** Duration of a one-move click-to-jump (speed-independent). */
-export function jumpSingleDurationFor(move) {
-  return isDoubleMove(move) ? JUMP_SINGLE_DOUBLE_MS : JUMP_SINGLE_MS;
+/** Deliberate single-step duration, scaled by the playback-speed setting. */
+export function singleStepDurationFor(move, speed = 1) {
+  const base = isDoubleMove(move) ? SINGLE_STEP_DOUBLE_MS : SINGLE_STEP_MS;
+  return Math.max(48, Math.round(base / normalizeSpeed(speed)));
+}
+
+/** Continuous-replay per-move duration, scaled by playback speed. */
+export function replayStepDurationFor(move, speed = 1) {
+  const base = isDoubleMove(move) ? REPLAY_STEP_DOUBLE_MS : REPLAY_STEP_MS;
+  return Math.max(40, Math.round(base / normalizeSpeed(speed)));
+}
+
+/** Short beat between continuous-replay moves, scaled by playback speed. */
+export function replayBeatMs(speed = 1) {
+  return Math.max(0, Math.round(REPLAY_BEAT_MS / normalizeSpeed(speed)));
+}
+
+/** Duration of a one-move click-to-jump (scaled like a deliberate step). */
+export function jumpSingleDurationFor(move, speed = 1) {
+  return singleStepDurationFor(move, speed);
 }
 
 /** Duration of the final visible turn in a 5+ move click-to-jump. */
-export function jumpSkipFinalDurationFor(move) {
-  return isDoubleMove(move) ? JUMP_SKIP_FINAL_DOUBLE_MS : JUMP_SKIP_FINAL_MS;
+export function jumpSkipFinalDurationFor(move, speed = 1) {
+  return singleStepDurationFor(move, speed);
 }
 
 /**

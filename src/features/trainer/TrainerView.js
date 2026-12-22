@@ -7,6 +7,10 @@
 // chains so hard depth filters never block input.
 import { CubeView } from '../../app/three-cube.js';
 import { loadCore } from '../../app/wasm.js';
+import { invertMove } from '../../core/cubeState.js';
+import {
+  singleStepDurationFor, replayStepDurationFor, replayBeatMs,
+} from '../../components/playbackTiming.js';
 import { sanitizePreferences } from '../../core/preferences.js';
 import {
   defaultCustomization, sanitizeCustomization, cubeAppearanceFor,
@@ -36,8 +40,9 @@ const MODES = ['cross', 'crossPlus1', 'f2l'];
 const MODE_LABELS = { cross: 'Cross', crossPlus1: 'Cross + 1', f2l: 'F2L' };
 const LOOKAHEAD = 3;
 const PUMP_SLICE_MS = 12;
-const REPLAY_STEP_MS = 620;
 const MAX_HISTORY_ROWS = 150;
+const REPLAY_PLAY_ICON = '<svg class="trainer-replay-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6L19 12z" fill="currentColor"/></svg>';
+const REPLAY_PAUSE_ICON = '<svg class="trainer-replay-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.6" y="5.2" width="3.8" height="13.6" rx="1.1" fill="currentColor"/><rect x="13.6" y="5.2" width="3.8" height="13.6" rx="1.1" fill="currentColor"/></svg>';
 const PAIR_TARGETS = ['auto', 'random', 'FR', 'FL', 'BL', 'BR'];
 const PAIR_COLOR_HEX = {
   White: '#e9ecef', Yellow: '#f4cb1b', Red: '#d22328', Green: '#1a9e4f',
@@ -100,14 +105,23 @@ function pairBadgeHtml(badge) {
   const text = String(badge || '');
   if (!text) return '';
   const parts = text.split(/[-–]/).map((s) => s.trim()).filter(Boolean);
-  const dots = parts.map((part) => {
+  if (!parts.length) return '';
+  // Each color's dot sits directly before its own label so both dots read
+  // left-to-right in the same order as the color names.
+  const inner = parts.map((part) => {
     const hex = PAIR_COLOR_HEX[part] || '#8a8f98';
-    return `<span class="trainer-pair-dot" style="background:${hex}" aria-hidden="true"></span>`;
-  }).join('');
-  const label = parts.map((part, i) => (
-    `${i > 0 ? '<span class="trainer-pair-sep">–</span>' : ''}${escapeHtml(part)}`
-  )).join('');
-  return `<span class="trainer-pair-badge">${dots}${label}</span>`;
+    return `<span class="trainer-pair-part"><span class="trainer-pair-dot" style="background:${hex}" aria-hidden="true"></span><span class="trainer-pair-name">${escapeHtml(part)}</span></span>`;
+  }).join('<span class="trainer-pair-sep" aria-hidden="true">–</span>');
+  return `<span class="trainer-pair-badge">${inner}</span>`;
+}
+
+function moveTokensHtml(text) {
+  const source = String(text || '');
+  const tokens = source.trim().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return escapeHtml(source);
+  return tokens.map((tok, i) => (
+    `<span class="trainer-token" data-token-index="${i}">${escapeHtml(tok)}</span>`
+  )).join(' ');
 }
 
 function crossEdgeKeys(crossColor) {
@@ -162,6 +176,19 @@ export class TrainerView {
     this._cubeState = { facelets: '', highlight: '', dim: '' };
     this.replay = null;
     this._replayTimer = 0;
+    this._replayAnimToken = 0;
+    this._replayAnimating = false;
+    this._replayAnimTo = -1;
+    this._replayShownIndex = 0;
+    this._replayLayoutOn = false;
+    this._replayWait = null;
+    this.playbackSpeed = Number(this._cubeAppearance.playbackSpeed) > 0
+      ? this._cubeAppearance.playbackSpeed : 1;
+    this._onWinResize = () => {
+      if (!this.active || this.destroyed) return;
+      this._positionModeThumb({ animate: false });
+    };
+    window.addEventListener('resize', this._onWinResize);
 
     this._saveChain = Promise.resolve();
     this._persistDelay = 0;
@@ -208,6 +235,7 @@ export class TrainerView {
     this.container.innerHTML = `<div class="timer-shell trainer-shell" data-shell>
       <header class="trainer-top timer-fade" data-top>
         <div class="trainer-mode-tabs" role="tablist" aria-label="Trainer mode" data-tabs>
+          <span class="trainer-mode-thumb" aria-hidden="true"></span>
           <button class="trainer-mode-tab is-active" data-mode="cross" type="button" role="tab" aria-selected="true">Cross</button>
           <button class="trainer-mode-tab" data-mode="crossPlus1" type="button" role="tab" aria-selected="false">Cross + 1</button>
           <button class="trainer-mode-tab" data-mode="f2l" type="button" role="tab" aria-selected="false">F2L</button>
@@ -232,15 +260,26 @@ export class TrainerView {
             <div class="trainer-cube-mount" data-cube-mount></div>
             <button class="trainer-cube-toggle" data-action="toggle-cube" type="button" data-tooltip="Show or hide the 3D preview">Hide 3D</button>
             <div class="trainer-blind-cover" aria-hidden="true">Blind · preview hidden</div>
-            <div class="trainer-replay-bar" data-replay-bar hidden>
-              <button class="trainer-replay-btn" data-action="replay-prev" type="button" aria-label="Previous step" data-tooltip="Previous step (←)">‹</button>
-              <button class="trainer-replay-btn" data-action="replay-play" type="button" aria-label="Play or pause replay" data-tooltip="Play / pause">▶</button>
+          </div>
+        </div>
+
+        <section class="trainer-replay-stage" data-replay-stage hidden aria-label="3D replay">
+          <div class="trainer-replay-viewport" data-replay-viewport></div>
+          <div class="trainer-replay-bar" data-replay-bar hidden>
+            <div class="trainer-replay-caption">
+              <span class="trainer-replay-label" data-replay-label></span>
               <span class="trainer-replay-move" data-replay-step></span>
+            </div>
+            <div class="trainer-replay-controls">
+              <button class="trainer-replay-btn" data-action="replay-prev" type="button" aria-label="Previous step" data-tooltip="Previous step (←)">‹</button>
+              <button class="trainer-replay-btn is-play" data-action="replay-play" type="button" aria-label="Play replay" data-tooltip="Play / pause">${REPLAY_PLAY_ICON}</button>
               <button class="trainer-replay-btn" data-action="replay-next" type="button" aria-label="Next step" data-tooltip="Next step (→)">›</button>
+              <span class="trainer-replay-count" data-replay-count></span>
+              <span class="trainer-replay-divider" aria-hidden="true"></span>
               <button class="trainer-replay-btn is-text" data-action="replay-exit" type="button" data-tooltip="Exit replay">Exit</button>
             </div>
           </div>
-        </div>
+        </section>
 
         <section class="timer-stage trainer-stage" data-stage aria-label="Trainer timer. Hold Space or press and hold the timer to start.">
           <div class="timer-stage-inner">
@@ -294,6 +333,8 @@ export class TrainerView {
     this.shellEl = q('[data-shell]');
     this.topEl = q('[data-top]');
     this.tabsEl = q('[data-tabs]');
+    this.modeThumbEl = q('.trainer-mode-thumb');
+    this._modeThumbReady = false;
     this.modeTabs = Array.from(this.container.querySelectorAll('[data-mode]'));
     this.modeInfoEl = q('[data-mode-info]');
     this.configEl = q('[data-config]');
@@ -306,8 +347,12 @@ export class TrainerView {
     this.cubePanelEl = q('[data-cube-panel]');
     this.cubeMountEl = q('[data-cube-mount]');
     this.cubeToggleBtn = q('[data-action="toggle-cube"]');
+    this.replayStageEl = q('[data-replay-stage]');
+    this.replayViewportEl = q('[data-replay-viewport]');
     this.replayBarEl = q('[data-replay-bar]');
+    this.replayLabelEl = q('[data-replay-label]');
     this.replayStepEl = q('[data-replay-step]');
+    this.replayCountEl = q('[data-replay-count]');
     this.replayPlayBtn = q('[data-action="replay-play"]');
     this.stageEl = q('[data-stage]');
     this.clockEl = q('[data-clock]');
@@ -424,6 +469,13 @@ export class TrainerView {
       this._handleAction(btn.dataset.action);
     });
 
+    this.replayStageEl?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn || btn.disabled) return;
+      blurOnPointer(e, btn);
+      this._handleAction(btn.dataset.action);
+    });
+
     this.blindBarEl.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-rating]');
       if (!btn || btn.disabled) return;
@@ -494,6 +546,7 @@ export class TrainerView {
     if (this.destroyed) return;
     this.active = true;
     this.container.hidden = false;
+    this._modeThumbReady = false;
     this._syncEngineConfig();
     if (this.hydrated) {
       this._ensureCurrent(this.mode);
@@ -508,6 +561,7 @@ export class TrainerView {
     this._syncVisual(now);
     requestAnimationFrame(() => {
       if (!this.active || this.destroyed) return;
+      this._positionModeThumb({ animate: false });
       this._syncCube();
       try { this.cube?.resize?.(); } catch { /* preview optional */ }
     });
@@ -554,6 +608,7 @@ export class TrainerView {
     window.removeEventListener('pointerup', this._onPointerUp);
     window.removeEventListener('pointercancel', this._onPointerCancel);
     window.removeEventListener('blur', this._onWindowBlur);
+    window.removeEventListener('resize', this._onWinResize);
 
     if (this.cube) {
       const cube = this.cube;
@@ -587,6 +642,8 @@ export class TrainerView {
     if (accentColor) this.accentColor = accentColor;
     this._cubeAppearance = cubeAppearanceFor(this.customization, this.accentColor);
     this._f2lWhiteAppearance = cubeAppearanceFor(this.customization, this.accentColor, { library: true });
+    this.playbackSpeed = Number(this._cubeAppearance.playbackSpeed) > 0
+      ? this._cubeAppearance.playbackSpeed : 1;
     this.audio.setVolume(this.customization.audio.volume);
     this.engine.configure({ holdDelayMs: this.customization.timer.holdDelayMs });
     this._applyCubeAppearance();
@@ -793,6 +850,12 @@ export class TrainerView {
     if (this._pumpTimer) { clearTimeout(this._pumpTimer); this._pumpTimer = 0; }
     this._ensureCurrent(mode);
     this._renderAll();
+    const focal = this.container.querySelector('.trainer-focal');
+    if (focal) {
+      focal.classList.remove('is-mode-enter');
+      void focal.offsetWidth;
+      focal.classList.add('is-mode-enter');
+    }
     if (mode !== 'f2l') {
       this._pump(mode);
       if (this.queues[mode].length < LOOKAHEAD) this._schedulePump(mode, 16);
@@ -815,6 +878,30 @@ export class TrainerView {
       tab.setAttribute('aria-selected', active ? 'true' : 'false');
       tab.disabled = busy || !this.hydrated;
     }
+    this._positionModeThumb({ animate: this._modeThumbReady });
+  }
+
+  _positionModeThumb({ animate = true } = {}) {
+    const thumb = this.modeThumbEl;
+    if (!thumb || !this.tabsEl) return;
+    const active = (this.modeTabs || []).find((t) => t.dataset.mode === this.mode) || this.modeTabs?.[0];
+    if (!active) return;
+    const host = this.tabsEl.getBoundingClientRect();
+    const rect = active.getBoundingClientRect();
+    if (!rect.width || !host.width) return;
+    const x = rect.left - host.left - this.tabsEl.clientLeft;
+    const y = rect.top - host.top - this.tabsEl.clientTop;
+    const noAnim = !animate || !this._modeThumbReady;
+    if (noAnim) thumb.classList.add('is-no-anim');
+    thumb.style.width = `${rect.width}px`;
+    thumb.style.height = `${rect.height}px`;
+    thumb.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    this.tabsEl.classList.add('has-thumb');
+    if (noAnim) {
+      void thumb.offsetWidth;
+      thumb.classList.remove('is-no-anim');
+    }
+    this._modeThumbReady = true;
   }
 
   _renderConfig() {
@@ -875,7 +962,15 @@ export class TrainerView {
       let val = ms[key];
       if (key === 'targetPair') val = normalizePairTarget(val);
       sel.value = String(val ?? '');
-      if (key === 'exactDepth') sel.classList.toggle('is-hidden-field', ms.depthMode !== 'exact');
+      if (key === 'exactDepth') {
+        const hide = ms.depthMode !== 'exact';
+        sel.classList.toggle('is-hidden-field', hide);
+        const field = sel.closest('.trainer-field');
+        if (field) {
+          field.classList.toggle('is-hidden-field', hide);
+          if (field.dataset) field.dataset.hidden = hide ? 'true' : 'false';
+        }
+      }
     }
     for (const btn of this.configEl.querySelectorAll('button[data-toggle]')) {
       const on = Boolean(ms[btn.dataset.toggle]);
@@ -978,8 +1073,8 @@ export class TrainerView {
       case 'replay-prev': this._replayStep(-1); break;
       case 'replay-next': this._replayStep(1); break;
       case 'replay-play': this._replayTogglePlay(); break;
-      case 'replay-exit': this._stopReplay(true); break;
-      case 'play-route': this._playRoute(el?.dataset.route || '0'); break;
+      case 'replay-exit': this._stopReplay(); break;
+      case 'play-route': this._togglePlayRoute(el); break;
       case 'open-solver': this._openCurrentInSolver(); break;
       case 'open-follow': this._openFollowAlong(el?.dataset.caseId || this._currentEntry()?.caseId || null); break;
       case 'toggle-learned': this._toggleLearned(el?.dataset.caseId || this._currentEntry()?.caseId || null); break;
@@ -1376,21 +1471,6 @@ export class TrainerView {
       const colorName = CROSS_COLOR_LABELS[resolved] || 'White';
       const dotHex = resolved === 'yellow' ? PAIR_COLOR_HEX.Yellow : PAIR_COLOR_HEX.White;
       bits.push(`<span class="trainer-info-pill"><span class="trainer-pair-dot" style="background:${dotHex}" aria-hidden="true"></span>${escapeHtml(colorName)} cross${ms.color === 'dual' ? ' · Dual' : ''}</span>`);
-      if (mode === 'crossPlus1') {
-        if (entry?.plan) bits.push(pairBadgeHtml(entry.plan.pairName));
-        else if (entry) {
-          if (entry.targetPair === 'auto') bits.push('<span class="trainer-info-pill">Auto pair</span>');
-          else if (entry.targetPair === 'random') bits.push('<span class="trainer-info-pill">Random pair</span>');
-          else bits.push(pairBadgeHtml(pairBadgeFor(entry.crossColor || resolved, entry.targetPair, 'standard')));
-        }
-      }
-      if (entry) bits.push(`<span class="trainer-info-pill">Depth ${entry.optimalDepth}</span>`);
-    } else {
-      const pool = this._f2lPool();
-      bits.push(`<span class="trainer-info-pill${pool.length === 0 ? ' is-warn' : ''}">${casesActiveLabel(pool.length)}</span>`);
-      if (entry?.recap) bits.push(`<span class="trainer-info-pill">Recap ${entry.recap.position} / ${entry.recap.total}</span>`);
-      const hide = s.f2l.hideCaseName && !this._revealUnlocked(entry);
-      if (entry && !hide) bits.push(`<span class="trainer-info-pill">${escapeHtml(entry.caseId)} · ${escapeHtml(entry.drill.caseName)}</span>`);
     }
     this.modeInfoEl.innerHTML = bits.join('');
   }
@@ -1482,7 +1562,8 @@ export class TrainerView {
     const mode = this.mode;
     if (this.replay) {
       const r = this.replay;
-      const facelets = r.states[Math.max(0, Math.min(r.states.length - 1, r.index))] || '';
+      const idx = this._replayAnimating ? this._replayShownIndex : r.index;
+      const facelets = r.states[Math.max(0, Math.min(r.states.length - 1, idx))] || '';
       return { facelets, keys: r.highlightKeys || [], dim: 'dim' };
     }
     if (!entry) return { facelets: '', keys: [], dim: 'dim' };
@@ -1508,17 +1589,22 @@ export class TrainerView {
 
   _syncCube() {
     if (!this.cubePanelEl) return;
+    const replaying = Boolean(this.replay);
     const show = this._cubeShouldShow();
+    const showRow = show && !replaying;
     const wasShown = Boolean(this._cubePanelShown);
-    this._cubePanelShown = show;
-    this.cubePanelEl.hidden = !show;
+    this._cubePanelShown = showRow;
+    this.cubePanelEl.hidden = !showRow;
+    this.cubePanelEl.classList.toggle('is-in-replay', replaying);
+    if (this.replayStageEl) this.replayStageEl.hidden = !replaying;
+    if (this.stageEl) this.stageEl.hidden = replaying;
     const state = this.engine.state;
     const blindRunning = (this.mode === 'cross' || this.mode === 'crossPlus1')
       && Boolean(this.store.settings[this.mode]?.blind)
       && state === S.RUNNING;
     this.cubePanelEl.classList.toggle('is-blind-running', blindRunning);
     if (this.cubeToggleBtn) {
-      const label = show ? 'Hide 3D' : 'Show 3D';
+      const label = showRow ? 'Hide 3D' : 'Show 3D';
       if (this.cubeToggleBtn.textContent !== label) this.cubeToggleBtn.textContent = label;
     }
     if (!show) {
@@ -1564,11 +1650,75 @@ export class TrainerView {
       clearTimeout(this._replayTimer);
       this._replayTimer = 0;
     }
+    const wait = this._replayWait;
+    if (wait) {
+      this._replayWait = null;
+      clearTimeout(wait.timer);
+      try { wait.resolve(false); } catch { /* ignore */ }
+    }
+  }
+
+  _waitReplayMs(ms) {
+    this._clearReplayTimer();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (this._replayWait && this._replayWait.timer === timer) this._replayWait = null;
+        resolve(true);
+      }, Math.max(0, Math.round(Number(ms) || 0)));
+      this._replayWait = { timer, resolve };
+    });
+  }
+
+  _applyReplayLayout(active) {
+    const on = Boolean(active);
+    this._replayLayoutOn = on;
+    this.shellEl?.classList.toggle('is-replaying', on);
+    if (this.replayStageEl) this.replayStageEl.hidden = !on;
+    if (this.stageEl) this.stageEl.hidden = on;
+    if (this.replayBarEl) this.replayBarEl.hidden = !(on && this.replay);
+    if (on) {
+      const viewport = this.replayViewportEl;
+      if (viewport && this.cubeMountEl && this.cubeMountEl.parentElement !== viewport) {
+        viewport.appendChild(this.cubeMountEl);
+      }
+    } else if (this.cubePanelEl && this.cubeMountEl && this.cubeMountEl.parentElement !== this.cubePanelEl) {
+      this.cubePanelEl.insertBefore(this.cubeMountEl, this.cubePanelEl.firstChild);
+    }
+    requestAnimationFrame(() => {
+      if (this.destroyed || !this.active) return;
+      if (on && !this.replay) return;
+      try { this.cube?.resize?.(); } catch { /* ignore */ }
+    });
+  }
+
+  // Snap any in-flight replay turn to its landing state and invalidate drivers.
+  _stopReplayMotion() {
+    this._clearReplayTimer();
+    this._replayAnimToken += 1;
+    const wasAnimating = this._replayAnimating;
+    const target = this._replayAnimTo;
+    this._replayAnimating = false;
+    this._replayAnimTo = -1;
+    if (this.cube && wasAnimating) {
+      try { this.cube.finishAnimation?.(); } catch { /* ignore */ }
+    }
+    if (wasAnimating && this.replay && target >= 0) {
+      const max = this.replay.states.length - 1;
+      const landed = Math.max(0, Math.min(max, target));
+      this.replay.index = landed;
+      this._replayShownIndex = landed;
+      this._cubeState.facelets = this.replay.states[landed] || '';
+      this._cubeState.highlight = (this.replay.highlightKeys || []).join(',');
+    } else if (wasAnimating) {
+      this._cubeState.facelets = '';
+      this._cubeState.highlight = '';
+    }
+    return this._replayAnimToken;
   }
 
   _startReplay(states, moves, opts = {}) {
     if (!Array.isArray(states) || !states.length) return;
-    this._clearReplayTimer();
+    this._stopReplayMotion();
     const maxIndex = states.length - 1;
     const index = Math.max(0, Math.min(maxIndex, Number(opts.index) || 0));
     const list = Array.isArray(moves)
@@ -1583,59 +1733,139 @@ export class TrainerView {
       label: opts.label || 'Replay',
       key: opts.key || '',
     };
-    if (this.replayBarEl) {
-      this.replayBarEl.querySelector('[data-action="replay-prev"]')?.setAttribute('aria-label', 'Previous step');
-      this.replayBarEl.querySelector('[data-action="replay-next"]')?.setAttribute('aria-label', 'Next step');
-    }
+    this._replayShownIndex = index;
+    this._replayAnimating = false;
+    this._replayAnimTo = -1;
+    this._cubeState.facelets = '';
+    this._cubeState.highlight = '';
+    this._applyReplayLayout(true);
     this._renderReplayBar();
     this._syncCube();
     this._syncControls();
-    if (this.replay.playing) this._scheduleReplayTick();
+    if (this.replay && this.replay.playing) this._runReplay();
   }
 
   _stopReplay() {
-    this._clearReplayTimer();
-    if (!this.replay) return;
+    this._stopReplayMotion();
     this.replay = null;
+    this._replayAnimating = false;
+    this._replayAnimTo = -1;
+    this._applyReplayLayout(false);
+    this._cubeState.facelets = '';
+    this._cubeState.highlight = '';
     this._renderReplayBar();
     this._syncCube();
     this._syncControls();
   }
 
-  _scheduleReplayTick() {
-    if (this._replayTimer || !this.replay || !this.replay.playing) return;
-    this._replayTimer = setTimeout(() => this._replayTick(), REPLAY_STEP_MS);
+  _replayTokenState() {
+    const r = this.replay;
+    if (!r) return null;
+    const total = r.moves.length;
+    let stateIndex = r.index;
+    if (this._replayAnimating && this._replayAnimTo >= 0) {
+      if (this._replayAnimTo > this._replayShownIndex) {
+        // Turning the next move: highlight that move, earlier moves are done.
+        const active = this._replayAnimTo - 1;
+        return { key: r.key || '', active, done: Math.max(0, active), total };
+      }
+      stateIndex = this._replayAnimTo;
+    }
+    const done = Math.max(0, Math.min(total, stateIndex));
+    const active = done < total ? done : -1;
+    return { key: r.key || '', active, done, total };
   }
 
-  _replayTick() {
-    this._replayTimer = 0;
-    const r = this.replay;
-    if (!r || this.destroyed || !this.active) return;
-    if (!r.playing) return;
-    const maxIndex = r.states.length - 1;
-    if (r.index >= maxIndex) {
-      r.playing = false;
-      this._renderReplayBar();
-      return;
-    }
-    r.index = Math.min(maxIndex, r.index + 1);
-    if (r.index >= maxIndex) r.playing = false;
+  _landReplay(r, to) {
+    r.index = to;
+    this._replayShownIndex = to;
+    const facelets = r.states[to] || '';
+    const keys = Array.isArray(r.highlightKeys) ? r.highlightKeys : [];
+    this._cubeState.facelets = facelets;
+    this._cubeState.highlight = keys.join(',');
+    if (r.index >= r.states.length - 1 && r.playing) r.playing = false;
     this._renderReplayBar();
-    this._syncCube();
-    if (r.playing) this._scheduleReplayTick();
-    else this._syncControls();
+    if (!r.playing) this._syncControls();
+  }
+
+  async _animateReplayTo(token, to, moveName, duration) {
+    const r = this.replay;
+    if (!r || token !== this._replayAnimToken) return false;
+    const maxIndex = r.states.length - 1;
+    const clamped = Math.max(0, Math.min(maxIndex, to));
+    const from = this._replayShownIndex;
+    if (clamped === from) return true;
+    const forward = clamped > from;
+    const move = forward
+      ? (r.moves[from] || moveName || 'U')
+      : invertMove(r.moves[clamped] || moveName || 'U');
+    const facelets = r.states[clamped] || '';
+    const keys = Array.isArray(r.highlightKeys) ? r.highlightKeys : [];
+    this._replayAnimating = true;
+    this._replayAnimTo = clamped;
+    this._renderReplayBar();
+    const cube = this.cube;
+    if (cube) {
+      try {
+        await cube.animateMove(move, facelets, duration, keys);
+      } catch (err) { /* ignore and fall through to token check */ }
+    } else {
+      await this._waitReplayMs(duration);
+    }
+    if (this.destroyed || token !== this._replayAnimToken || this.replay !== r) return false;
+    this._replayAnimating = false;
+    this._replayAnimTo = -1;
+    this._landReplay(r, clamped);
+    return true;
+  }
+
+  async _runReplay() {
+    const token = this._replayAnimToken;
+    while (!this.destroyed && this.active && token === this._replayAnimToken) {
+      const r = this.replay;
+      if (!r || !r.playing) return;
+      const maxIndex = r.states.length - 1;
+      if (r.index >= maxIndex) {
+        r.playing = false;
+        this._renderReplayBar();
+        this._syncControls();
+        return;
+      }
+      const from = r.index;
+      const move = r.moves[from] || 'U';
+      const ok = await this._animateReplayTo(
+        token, from + 1, move, replayStepDurationFor(move, this.playbackSpeed),
+      );
+      if (!ok || token !== this._replayAnimToken) return;
+      if (!r.playing || r.index >= maxIndex) return;
+      const beat = await this._waitReplayMs(replayBeatMs(this.playbackSpeed));
+      if (!beat || token !== this._replayAnimToken) return;
+    }
   }
 
   _replayStep(delta) {
     const r = this.replay;
     if (!r) return;
-    this._clearReplayTimer();
+    const step = Number(delta) || 0;
+    if (!step) return;
     r.playing = false;
+    const token = this._stopReplayMotion();
     const maxIndex = r.states.length - 1;
-    r.index = Math.max(0, Math.min(maxIndex, r.index + (Number(delta) || 0)));
-    this._renderReplayBar();
-    this._syncCube();
-    this._syncControls();
+    const from = Math.max(0, Math.min(maxIndex, this._replayShownIndex));
+    const to = Math.max(0, Math.min(maxIndex, from + (step > 0 ? 1 : -1)));
+    if (to === from) {
+      this._renderReplayBar();
+      this._syncCube();
+      this._syncControls();
+      return;
+    }
+    const move = step > 0 ? (r.moves[from] || 'U') : invertMove(r.moves[to] || 'U');
+    const duration = singleStepDurationFor(move, this.playbackSpeed);
+    this._animateReplayTo(token, to, move, duration).then((ok) => {
+      if (!ok || this.destroyed || token !== this._replayAnimToken) return;
+      this._syncCube();
+      this._syncControls();
+    });
   }
 
   _replayTogglePlay() {
@@ -1643,15 +1873,25 @@ export class TrainerView {
     if (!r) return;
     if (r.playing) {
       r.playing = false;
-      this._clearReplayTimer();
-    } else {
-      if (r.index >= r.states.length - 1) r.index = 0;
-      r.playing = true;
-      this._scheduleReplayTick();
+      this._stopReplayMotion();
+      this._renderReplayBar();
+      this._syncCube();
+      this._syncControls();
+      return;
     }
+    const maxIndex = r.states.length - 1;
+    if (r.index >= maxIndex || this._replayShownIndex >= maxIndex) {
+      this._stopReplayMotion();
+      r.index = 0;
+      this._replayShownIndex = 0;
+      this._cubeState.facelets = '';
+      this._cubeState.highlight = '';
+      this._syncCube();
+    }
+    r.playing = true;
     this._renderReplayBar();
-    this._syncCube();
     this._syncControls();
+    this._runReplay();
   }
 
   _renderReplayBar() {
@@ -1659,22 +1899,66 @@ export class TrainerView {
     const r = this.replay;
     if (!r) {
       this.replayBarEl.hidden = true;
+      if (this.replayLabelEl) this.replayLabelEl.textContent = '';
       if (this.replayStepEl) this.replayStepEl.textContent = '';
+      if (this.replayCountEl) this.replayCountEl.textContent = '';
+      this._syncReplayReveal();
       return;
     }
     this.replayBarEl.hidden = false;
     const total = Math.max(0, r.states.length - 1);
-    const move = r.index > 0 ? (r.moves[r.index - 1] || '—') : 'Start';
-    const prefix = r.label ? `${r.label} · ` : '';
-    if (this.replayStepEl) this.replayStepEl.textContent = `${prefix}${move} · ${r.index}/${total}`;
+    const displayIndex = this._replayAnimating && this._replayAnimTo >= 0
+      ? this._replayAnimTo
+      : r.index;
+    let move = 'Start';
+    if (this._replayAnimating && this._replayAnimTo >= 0) {
+      move = this._replayAnimTo < this._replayShownIndex
+        ? (r.moves[this._replayAnimTo] || '—')
+        : (r.moves[this._replayAnimTo - 1] || '—');
+    } else if (r.index > 0) {
+      move = r.moves[r.index - 1] || '—';
+    }
+    if (this.replayLabelEl) this.replayLabelEl.textContent = r.label || 'Replay';
+    if (this.replayStepEl) this.replayStepEl.textContent = `· ${move}`;
+    if (this.replayCountEl) this.replayCountEl.textContent = `${displayIndex} / ${total}`;
     const prev = this.replayBarEl.querySelector('[data-action="replay-prev"]');
     const next = this.replayBarEl.querySelector('[data-action="replay-next"]');
     const play = this.replayBarEl.querySelector('[data-action="replay-play"]');
-    if (prev) prev.disabled = r.index <= 0;
-    if (next) next.disabled = r.index >= total;
+    const busy = Boolean(this._replayAnimating);
+    if (prev) prev.disabled = r.index <= 0 && !busy;
+    if (next) next.disabled = r.index >= total && !busy;
     if (play) {
-      play.textContent = r.playing ? 'II' : '▶';
+      play.innerHTML = r.playing ? REPLAY_PAUSE_ICON : REPLAY_PLAY_ICON;
       play.setAttribute('aria-label', r.playing ? 'Pause replay' : 'Play replay');
+      play.setAttribute('aria-pressed', r.playing ? 'true' : 'false');
+      play.classList.toggle('is-playing', Boolean(r.playing));
+    }
+    this._syncReplayReveal();
+  }
+
+  _syncReplayReveal() {
+    const reveal = this.panelBodies?.reveal;
+    if (!reveal) return;
+    const r = this.replay;
+    const state = this._replayTokenState();
+    for (const box of reveal.querySelectorAll('[data-replay-moves]')) {
+      const key = box.dataset.replayKey || '';
+      const on = Boolean(r && state && key && key === state.key);
+      for (const tok of box.querySelectorAll('.trainer-token')) {
+        const idx = Number(tok.dataset.tokenIndex) || 0;
+        tok.classList.toggle('is-active', on && idx === state.active);
+        tok.classList.toggle('is-done', on && idx < state.done);
+      }
+    }
+    for (const btn of reveal.querySelectorAll('[data-action="play-route"]')) {
+      const key = btn.dataset.replayKey || '';
+      const active = Boolean(r && key && r.key === key);
+      const playing = active && Boolean(r.playing);
+      btn.classList.toggle('is-replay-active', active);
+      btn.classList.toggle('is-replay-playing', playing);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      const label = active ? (playing ? 'Playing…' : 'Stop replay') : 'Play in 3D';
+      if (btn.textContent !== label) btn.textContent = label;
     }
   }
 
@@ -1688,6 +1972,15 @@ export class TrainerView {
       return null;
     }
     return entry.analysis;
+  }
+
+  _togglePlayRoute(el) {
+    const key = el?.dataset.replayKey || '';
+    if (this.replay && key && this.replay.key === key) {
+      this._stopReplay();
+      return;
+    }
+    this._playRoute(el?.dataset.route || '0');
   }
 
   _playRoute(routeKey = '0') {
@@ -1737,8 +2030,6 @@ export class TrainerView {
           playing: true,
         });
       }
-      this._renderPanels();
-      this._syncCube();
     } catch (err) {
       console.warn('Replay could not be prepared:', err);
       this._setStatus('Replay could not be prepared.', 'warn', 2200);
@@ -1781,18 +2072,6 @@ export class TrainerView {
     this._renderClock(performance.now());
   }
 
-  _modeDepthLabel(mode) {
-    const ms = this.store.settings[mode];
-    if (mode !== 'cross' && mode !== 'crossPlus1') return '';
-    switch (ms.depthMode) {
-      case 'exact': return `Exact ${ms.exactDepth}`;
-      case 'easy': return 'Easy 2–4';
-      case 'medium': return 'Medium 5–6';
-      case 'hard': return 'Hard 7–8';
-      default: return 'Any depth';
-    }
-  }
-
   _renderScramble() {
     if (!this.scrambleEl) return;
     const mode = this.mode;
@@ -1826,7 +2105,7 @@ export class TrainerView {
     const unlocked = this._revealUnlocked(entry);
     if (mode === 'cross' || mode === 'crossPlus1') {
       const ms = this.store.settings[mode];
-      bits.push(`<span class="trainer-info-pill">${escapeHtml(this._modeDepthLabel(mode))} · optimal ${entry.optimalDepth}</span>`);
+      bits.push(`<span class="trainer-info-pill">Optimal ${entry.optimalDepth}</span>`);
       if (ms.blind) bits.push('<span class="trainer-info-pill">Blind</span>');
       if (mode === 'crossPlus1') {
         if (entry.plan) bits.push(pairBadgeHtml(entry.plan.pairBadge || entry.plan.pairName));
@@ -1931,7 +2210,7 @@ export class TrainerView {
     }
     if (this.cubeToggleBtn) {
       this.cubeToggleBtn.disabled = !hydrated;
-      this.cubeToggleBtn.hidden = !this._cubeShouldShow();
+      this.cubeToggleBtn.hidden = Boolean(this.replay) || !this._cubeShouldShow();
       if (!this.cubeToggleBtn.hidden) this.cubeToggleBtn.textContent = 'Hide 3D';
     }
     const hint = this._hintForState(state);
@@ -1960,7 +2239,7 @@ export class TrainerView {
           }
           return 'Generating scramble…';
         }
-        if (this.replay) return 'Replaying · ← → step · Space to stop';
+        if (this.replay) return 'Replaying · ← → step · Space to exit';
         if (entry.repId) return 'N next scramble · Space another rep · R replay';
         return this.getInspection() ? 'Space starts inspection' : 'Hold Space to start';
       }
@@ -2185,7 +2464,7 @@ export class TrainerView {
     if (this._isOverlayOpen()) return false;
     const prev = this.engine.state;
     if (prev === S.HOLDING || prev === S.READY || prev === S.RUNNING) return false;
-    if (this.replay) this._stopReplay();
+    if (this.replay) { this._stopReplay(); return false; }
     let entry = this._currentEntry();
     if (prev === S.STOPPED && entry && entry.repId) {
       this._advanceCurrent(this.mode);
@@ -2212,8 +2491,13 @@ export class TrainerView {
       this._warned8 = false;
       this._warned12 = false;
     }
-    if (this._audioAlertsOn()) { try { this.audio.unlock(); } catch { /* ignore */ } }
+    // Paint the state change before unlocking audio (first AudioContext can
+    // cost a frame and should never delay the clock UI).
     this._afterStateChange(prev, next, now);
+    if (this._audioAlertsOn()) {
+      const audio = this.audio;
+      setTimeout(() => { try { audio.unlock(); } catch { /* ignore */ } }, 0);
+    }
     return true;
   }
 
@@ -2229,10 +2513,11 @@ export class TrainerView {
     this._keyHolding = false;
     this._pointerHolding = false;
     if (res && res.started) {
-      if (this._audioAlertsOn() && this.customization.audio.click) {
-        try { this.audio.click(); } catch { /* ignore */ }
-      }
       this._afterStateChange(prev, next, now);
+      if (this._audioAlertsOn() && this.customization.audio.click) {
+        const audio = this.audio;
+        setTimeout(() => { try { audio.click(); } catch { /* ignore */ } }, 0);
+      }
     } else if (next !== prev) {
       this._afterStateChange(prev, next, now);
     }
@@ -2423,6 +2708,11 @@ export class TrainerView {
     if (isModifierKeyEvent(e) || e.altKey || e.ctrlKey || e.metaKey) return;
 
     if (key === ' ' || e.code === 'Space') {
+      if (this.replay) {
+        e.preventDefault();
+        if (!e.repeat) this._stopReplay();
+        return;
+      }
       if (!this._keyHolding && isButtonLikeTarget(e.target)) return;
       e.preventDefault();
       if (e.repeat) return;
@@ -2495,6 +2785,7 @@ export class TrainerView {
     if (this.panelBodies.reveal) this.panelBodies.reveal.innerHTML = this._revealHtml(entry);
     if (this.panelBodies.history) this.panelBodies.history.innerHTML = this._historyHtml(mode, reps);
     if (this.panelBodies.breakdown) this.panelBodies.breakdown.innerHTML = this._breakdownHtml(mode, reps);
+    this._syncReplayReveal();
   }
 
   _revealHtml(entry) {
@@ -2522,24 +2813,24 @@ export class TrainerView {
 
   _routeHtml(route, i) {
     const label = i === 0 ? 'Top route' : `Alternative ${i}`;
+    const key = `cross-${i}`;
     const pills = [`${route.moveCount} moves`];
     if (route.optimal) pills.push('Optimal');
     const pillHtml = pills.map((p) => `<span class="trainer-info-pill">${escapeHtml(p)}</span>`).join('');
     return `<div class="trainer-route${i === 0 ? ' is-best' : ''}">`
       + '<div class="trainer-route-main">'
       + `<div class="trainer-route-head"><span class="trainer-route-label">${escapeHtml(label)}</span>${pillHtml}</div>`
-      + `<div class="trainer-route-moves">${escapeHtml(route.text || '')}</div>`
+      + `<div class="trainer-route-moves" data-replay-moves data-replay-key="${key}">${moveTokensHtml(route.text || '')}</div>`
       + `<div class="trainer-route-meta">cost ${escapeHtml(route.costText || '—')} · est ${escapeHtml(route.estText || '—')}</div>`
       + '</div>'
-      + `<div class="trainer-route-actions"><button class="timer-text-btn" type="button" data-action="play-route" data-route="${i}">Play in 3D</button></div>`
+      + `<div class="trainer-route-actions"><button class="timer-text-btn" type="button" data-action="play-route" data-route="${i}" data-replay-key="${key}">Play in 3D</button></div>`
       + '</div>';
   }
 
   _crossRevealHtml(entry) {
     const analysis = this._ensureCrossAnalysis(entry);
     const colorName = CROSS_COLOR_LABELS[entry.crossColor] || 'White';
-    const head = `<div class="trainer-reveal-head"><span class="trainer-reveal-title">${escapeHtml(colorName)} cross solution</span>`
-      + `<span class="trainer-info-pill">Optimal ${entry.optimalDepth}</span></div>`;
+    const head = `<div class="trainer-reveal-head"><span class="trainer-reveal-title">${escapeHtml(colorName)} cross solution</span></div>`;
     const actions = '<div class="trainer-reveal-actions"><button class="timer-text-btn" type="button" data-action="open-solver">Open in Solver</button></div>';
     if (!analysis) {
       return `${head}<div class="trainer-panel-muted">The cross solution could not be analyzed for this scramble.</div>${actions}`;
@@ -2556,9 +2847,7 @@ export class TrainerView {
     const colorName = CROSS_COLOR_LABELS[entry.crossColor] || 'White';
     const landing = plan.landing && typeof plan.landing === 'object' ? plan.landing : null;
     const landingText = landing ? landing.text : String(plan.landing || '');
-    const crossSub = plan.crossOptimalDepth
-      ? `${plan.crossMoveCount} moves · optimal ${plan.crossOptimalDepth}`
-      : `${plan.crossMoveCount} moves`;
+    const crossSub = `${plan.crossMoveCount} moves`;
     const facts = [];
     facts.push('<div class="trainer-fact"><span class="trainer-fact-label">Planned cross</span>'
       + `<span class="trainer-fact-moves">${escapeHtml(plan.crossText || '—')}</span>`
@@ -2584,12 +2873,11 @@ export class TrainerView {
     }
     const plannedTotal = Array.isArray(plan.plannedMoves) ? plan.plannedMoves.length : 0;
     facts.push('<div class="trainer-fact"><span class="trainer-fact-label">Full plan</span>'
-      + `<span class="trainer-fact-moves">${escapeHtml(plan.plannedText || '—')}</span>`
+      + `<span class="trainer-fact-moves" data-replay-moves data-replay-key="crossPlus1">${moveTokensHtml(plan.plannedText || '—')}</span>`
       + `<span class="trainer-fact-sub">${plannedTotal} moves</span></div>`);
-    return `<div class="trainer-reveal-head"><span class="trainer-reveal-title">Cross + 1 plan</span>${pairBadgeHtml(plan.pairName || plan.pairBadge)}`
-      + `<span class="trainer-info-pill">${escapeHtml(colorName)} cross</span></div>`
+    return '<div class="trainer-reveal-head"><span class="trainer-reveal-title">Cross + 1 plan</span></div>'
       + `<div class="trainer-reveal-facts">${facts.join('')}</div>`
-      + '<div class="trainer-reveal-actions"><button class="timer-text-btn" type="button" data-action="play-route" data-route="0">Play in 3D</button>'
+      + '<div class="trainer-reveal-actions"><button class="timer-text-btn" type="button" data-action="play-route" data-route="0" data-replay-key="crossPlus1">Play in 3D</button>'
       + '<button class="timer-text-btn" type="button" data-action="open-solver">Open in Solver</button></div>';
   }
 
@@ -2603,11 +2891,10 @@ export class TrainerView {
     parts.push(`<div class="trainer-reveal-head"><span class="trainer-reveal-title">${escapeHtml(caseId)} · ${escapeHtml(drill.caseName || caseId)}</span>`
       + (drill.group ? `<span class="trainer-info-pill">${escapeHtml(drill.group)}</span>` : '')
       + (drill.subgroup ? `<span class="trainer-info-pill">${escapeHtml(drill.subgroup)}</span>` : '')
-      + pairBadgeHtml(drill.pairName)
       + `<span class="trainer-info-pill">${escapeHtml(F2L_SLOT_LABELS[drill.slot] || drill.slot || 'FR')}</span></div>`);
     if (drill.recognition) parts.push(`<div class="trainer-reveal-sub">${escapeHtml(drill.recognition)}</div>`);
     parts.push('<div class="trainer-section-label">Solution from this setup</div>');
-    parts.push(`<div class="trainer-alg-moves">${escapeHtml(drill.solutionText || drill.algText || '')}</div>`);
+    parts.push(`<div class="trainer-alg-moves" data-replay-moves data-replay-key="f2l-${escapeHtml(caseId)}">${moveTokensHtml(drill.solutionText || drill.algText || '')}</div>`);
     if (drill.preAufNote) parts.push(`<div class="trainer-fact-note">${escapeHtml(drill.preAufNote)}</div>`);
     if (drill.slotNote) parts.push(`<div class="trainer-fact-note">${escapeHtml(drill.slotNote)}</div>`);
     if (drill.adjusted) {
@@ -2643,7 +2930,7 @@ export class TrainerView {
     )).join('')}</div>`);
     const learnBtn = `<button class="timer-text-btn trainer-learn-toggle${learned ? ' is-learned' : ''}" type="button" data-action="toggle-learned" data-case-id="${escapeHtml(caseId)}" aria-pressed="${learned ? 'true' : 'false'}">${learned ? '✓ Learned' : 'Mark as learned'}</button>`;
     parts.push('<div class="trainer-reveal-actions">'
-      + '<button class="timer-text-btn" type="button" data-action="play-route" data-route="0">Play in 3D</button>'
+      + `<button class="timer-text-btn" type="button" data-action="play-route" data-route="0" data-replay-key="f2l-${escapeHtml(caseId)}">Play in 3D</button>`
       + `<button class="timer-text-btn" type="button" data-action="open-follow" data-case-id="${escapeHtml(caseId)}">Open in Follow-Along</button>`
       + learnBtn + '</div>');
     return parts.join('');

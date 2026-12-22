@@ -4,10 +4,13 @@ import assert from 'node:assert/strict';
 import {
   HOLD_STEP_MS, HOLD_STEP_DOUBLE_MS, HOLD_BOUNDARY_BEAT_MS,
   HOLD_ENGAGE_DELAY_MS,
+  SINGLE_STEP_MS, SINGLE_STEP_DOUBLE_MS,
+  REPLAY_STEP_MS, REPLAY_STEP_DOUBLE_MS, REPLAY_BEAT_MS,
   JUMP_SINGLE_MS, JUMP_SINGLE_DOUBLE_MS,
   JUMP_CHAIN_BUDGET_MS, JUMP_SKIP_MIN_DISTANCE,
   JUMP_SKIP_FINAL_MS, JUMP_SKIP_FINAL_DOUBLE_MS, MAX_QUEUED_STEPS,
-  holdDurationFor, jumpSingleDurationFor, jumpSkipFinalDurationFor, planJump,
+  holdDurationFor, singleStepDurationFor, replayStepDurationFor, replayBeatMs,
+  jumpSingleDurationFor, jumpSkipFinalDurationFor, planJump,
 } from '../src/components/playbackTiming.js';
 
 const inRange = (v, lo, hi, label) => assert.ok(v >= lo && v <= hi, `${label} ${v} not in ${lo}..${hi}`);
@@ -27,15 +30,43 @@ assert.equal(holdDurationFor("U'"), HOLD_STEP_MS);
 assert.equal(holdDurationFor('R2'), HOLD_STEP_DOUBLE_MS);
 assert.equal(holdDurationFor('Uw2'), HOLD_STEP_DOUBLE_MS);
 
-// Single click-to-jump: 150-200 ms.
-inRange(JUMP_SINGLE_MS, 150, 200, 'JUMP_SINGLE_MS');
-inRange(JUMP_SINGLE_DOUBLE_MS, 150, 200, 'JUMP_SINGLE_DOUBLE_MS');
+// Deliberate single-step turns: ~350-450 ms for 90 degrees, ~500-600 ms
+// for 180 degrees at 1x, scaled by the playback-speed setting.
+inRange(SINGLE_STEP_MS, 350, 450, 'SINGLE_STEP_MS');
+inRange(SINGLE_STEP_DOUBLE_MS, 500, 600, 'SINGLE_STEP_DOUBLE_MS');
+assert.equal(singleStepDurationFor('R'), SINGLE_STEP_MS);
+assert.equal(singleStepDurationFor("U'"), SINGLE_STEP_MS);
+assert.equal(singleStepDurationFor('U2'), SINGLE_STEP_DOUBLE_MS);
+assert.equal(singleStepDurationFor('B2', 2), Math.round(SINGLE_STEP_DOUBLE_MS / 2));
+assert.equal(singleStepDurationFor('R', 0.5), SINGLE_STEP_MS * 2);
+assert.equal(singleStepDurationFor('R', 0), SINGLE_STEP_MS, 'invalid speed falls back to 1x');
+assert.ok(singleStepDurationFor('R', 20) >= 48, 'speed scaling has a floor');
+
+// Continuous replay: 260-320 ms per move plus a ~120 ms beat, scaled by speed.
+inRange(REPLAY_STEP_MS, 260, 320, 'REPLAY_STEP_MS');
+inRange(REPLAY_STEP_DOUBLE_MS, 260, 320, 'REPLAY_STEP_DOUBLE_MS');
+inRange(REPLAY_BEAT_MS, 100, 140, 'REPLAY_BEAT_MS');
+assert.equal(replayStepDurationFor('R'), REPLAY_STEP_MS);
+assert.equal(replayStepDurationFor('R2'), REPLAY_STEP_DOUBLE_MS);
+assert.equal(replayStepDurationFor('R', 2), Math.round(REPLAY_STEP_MS / 2));
+assert.equal(replayBeatMs(), REPLAY_BEAT_MS);
+assert.equal(replayBeatMs(2), Math.round(REPLAY_BEAT_MS / 2));
+assert.equal(replayBeatMs(10), 12, 'beat scales with playback speed');
+
+// Single click-to-jump matches the deliberate single-step pace.
+inRange(JUMP_SINGLE_MS, 350, 450, 'JUMP_SINGLE_MS');
+inRange(JUMP_SINGLE_DOUBLE_MS, 500, 600, 'JUMP_SINGLE_DOUBLE_MS');
+assert.equal(JUMP_SINGLE_MS, SINGLE_STEP_MS);
+assert.equal(JUMP_SINGLE_DOUBLE_MS, SINGLE_STEP_DOUBLE_MS);
 assert.equal(jumpSingleDurationFor('F'), JUMP_SINGLE_MS);
 assert.equal(jumpSingleDurationFor('F2'), JUMP_SINGLE_DOUBLE_MS);
+assert.equal(jumpSingleDurationFor('F', 2), Math.round(JUMP_SINGLE_MS / 2));
 
-// Skip (5+ moves) final visible turn: ~150-190 ms.
-inRange(JUMP_SKIP_FINAL_MS, 150, 190, 'JUMP_SKIP_FINAL_MS');
-inRange(JUMP_SKIP_FINAL_DOUBLE_MS, 150, 190, 'JUMP_SKIP_FINAL_DOUBLE_MS');
+// Skip (5+ moves) final visible turn matches the single-step pace.
+inRange(JUMP_SKIP_FINAL_MS, 350, 450, 'JUMP_SKIP_FINAL_MS');
+inRange(JUMP_SKIP_FINAL_DOUBLE_MS, 500, 600, 'JUMP_SKIP_FINAL_DOUBLE_MS');
+assert.equal(JUMP_SKIP_FINAL_MS, SINGLE_STEP_MS);
+assert.equal(JUMP_SKIP_FINAL_DOUBLE_MS, SINGLE_STEP_DOUBLE_MS);
 assert.equal(jumpSkipFinalDurationFor("R'"), JUMP_SKIP_FINAL_MS);
 assert.equal(jumpSkipFinalDurationFor('D2'), JUMP_SKIP_FINAL_DOUBLE_MS);
 assert.ok(JUMP_SKIP_MIN_DISTANCE >= 5 && JUMP_SKIP_MIN_DISTANCE <= 5, 'skip starts at 5 moves');

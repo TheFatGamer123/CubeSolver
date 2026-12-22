@@ -511,7 +511,8 @@ try {
   ok(workflow.includes('vpk upload github'), 'workflow uploads with vpk');
   ok(workflow.includes('--publish'), 'workflow publishes release');
   ok(workflow.includes('GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}'), 'workflow passes GitHub token');
-  ok(/v0\.2\.x/.test(workflow) && /Setup\.exe/.test(workflow), 'workflow release notes explain one-time Setup.exe switch for old NSIS users');
+  const notesBlock = workflow.slice(workflow.indexOf('Write release notes'), workflow.indexOf('Build unpacked app'));
+  ok(!notesBlock.includes('v0.2.x') && !notesBlock.includes('%APPDATA%') && !notesBlock.includes('Automatic updates continue through Velopack'), 'workflow release notes omit obsolete migration notices');
   ok(!workflow.includes('npx electron-builder --win --publish always'), 'workflow no longer publishes through electron-builder');
   const downloadAt = workflow.indexOf('vpk download github');
   const packAt = workflow.indexOf('scripts/pack-velopack.mjs');

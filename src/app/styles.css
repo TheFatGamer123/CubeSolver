@@ -145,10 +145,8 @@ html.is-tauri .window-controls {
 .brand { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
 .brand-mark { width: 28px; height: 28px; flex: 0 0 auto; display: block; }
 .brand-text h1 { margin: 0; font-size: 17.5px; letter-spacing: -0.02em; line-height: 1.15; font-weight: 700; color: var(--text); }
-.brand-text span { display: block; font-size: 10px; color: var(--muted); letter-spacing: 0.005em; margin-top: 1px; white-space: nowrap; }
 
-/* The solver subtitle, scramble bar and solver-only controls stay scoped to Solver. */
-body:not([data-view="solver"]) .brand-text span { display: none; }
+/* The scramble bar and solver-only controls stay scoped to Solver. */
 body:not([data-view="solver"]) #scramble-form { display: none; }
 body:not([data-view="solver"]) .settings-btn { margin-left: auto; }
 
@@ -570,6 +568,7 @@ body:not([data-view="solver"]) .settings-btn { margin-left: auto; }
   from { opacity: 0; transform: translate3d(0, 8px, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
+.view-panel-enter { animation: panel-in 180ms cubic-bezier(0.22, 1, 0.36, 1); }
 @keyframes panel-out {
   from { opacity: 1; transform: translate3d(0, 0, 0); }
   to { opacity: 0; transform: translate3d(0, -6px, 0); }
@@ -1224,12 +1223,10 @@ details.advanced[open] > summary { margin-bottom: 10px; color: var(--text-soft);
 @media (max-width: 1240px) {
   .layout { gap: 16px; }
   .topbar-inner { gap: 10px; }
-  .brand-text span { display: none; }
 }
 
 @media (max-width: 1020px) {
   .layout { grid-template-columns: minmax(0, 1fr); padding: 12px 16px 24px; }
-  .brand-text span { display: block; }
   .cube-stage { height: clamp(320px, 46vh, 420px); }
   .footer { padding: 16px 16px 28px; }
 }
@@ -1274,7 +1271,6 @@ details.advanced[open] > summary { margin-bottom: 10px; color: var(--text-soft);
 }
 
 @media (max-width: 430px) {
-  .brand-text span { display: none; }
   .btn { padding: 0 12px; }
   .settings-btn { padding: 0 12px; }
   .cube-stage { height: 300px; }
@@ -1423,6 +1419,7 @@ html[data-borders="borderless"] .case-card { box-shadow: none; }
 .update-check-status.is-ok { color: var(--accent); }
 
 .settings-tabs {
+  position: relative;
   display: flex; align-items: stretch; gap: 2px;
   flex: 0 0 auto;
   padding: 0 14px;
@@ -1435,6 +1432,18 @@ html[data-borders="borderless"] .case-card { box-shadow: none; }
   -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 14px, #000 calc(100% - 20px), transparent 100%);
   mask-image: linear-gradient(90deg, transparent 0, #000 14px, #000 calc(100% - 20px), transparent 100%);
 }
+.settings-tab-thumb {
+  position: absolute; left: 0; top: 0; z-index: 0;
+  width: 0; height: 2px;
+  border-radius: 999px;
+  background: var(--accent);
+  opacity: 0; pointer-events: none;
+  transform: translate3d(0, 0, 0);
+  will-change: transform, width;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.settings-tab-thumb.is-no-anim { transition: none !important; }
 .settings-tabs::-webkit-scrollbar { height: 6px; }
 .settings-tabs::-webkit-scrollbar-track { background: transparent; }
 .settings-tabs::-webkit-scrollbar-thumb {
@@ -1443,7 +1452,7 @@ html[data-borders="borderless"] .case-card { box-shadow: none; }
 .settings-tabs::-webkit-scrollbar-thumb:hover { background: var(--muted); }
 .settings-tabs::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
 .settings-tab {
-  position: relative; flex: 0 0 auto;
+  position: relative; z-index: 1; flex: 0 0 auto;
   height: 42px; padding: 0 11px;
   border: 0; background: transparent;
   color: var(--muted);
@@ -1454,18 +1463,11 @@ html[data-borders="borderless"] .case-card { box-shadow: none; }
 }
 .settings-tab:hover { color: var(--text); }
 .settings-tab.is-active { color: var(--text); font-weight: 700; }
-.settings-tab::after {
-  content: ""; position: absolute; left: 10px; right: 10px; bottom: 2px;
-  height: 2px; border-radius: 999px; background: var(--accent);
-  transform: scaleX(0); transform-origin: center;
-  transition: transform var(--t-med) var(--ease-out);
-}
-.settings-tab.is-active::after { transform: scaleX(1); }
 .settings-tab:focus-visible { outline-offset: -3px; }
 
-.settings-panel { display: block; animation: settings-panel-in 170ms var(--ease-out) both; }
+.settings-panel { display: block; animation: settings-panel-in 180ms cubic-bezier(0.22, 1, 0.36, 1); }
 @keyframes settings-panel-in {
-  from { opacity: 0; transform: translate3d(0, 5px, 0); }
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 .subhead {

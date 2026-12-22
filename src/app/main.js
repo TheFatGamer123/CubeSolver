@@ -31,6 +31,7 @@ import { TimerView } from '../features/timer/TimerView.js';
 import { TrainerView } from '../features/trainer/TrainerView.js';
 import {
   HOLD_BOUNDARY_BEAT_MS, HOLD_ENGAGE_DELAY_MS, MAX_QUEUED_STEPS, holdDurationFor,
+  singleStepDurationFor, replayStepDurationFor, replayBeatMs,
   jumpSingleDurationFor, jumpSkipFinalDurationFor, planJump,
 } from '../components/playbackTiming.js';
 
@@ -65,6 +66,7 @@ const els = {
   btnSettingsClose: $('btn-settings-close'), btnSettingsCancel: $('btn-settings-cancel'),
   btnSettingsReset: $('btn-settings-reset'), btnSettingsApply: $('btn-settings-apply'),
   settingsTabs: $('settings-tabs'),
+  settingsTabThumb: document.querySelector('#settings-tabs .settings-tab-thumb'),
   settingsTabButtons: [...document.querySelectorAll('#settings-tabs [data-settings-tab]')],
   settingsFootSolver: $('settings-foot-solver'), settingsFootLive: $('settings-foot-live'),
   btnSettingsTabReset: $('btn-settings-tab-reset'), btnSettingsDone: $('btn-settings-done'),
@@ -116,6 +118,7 @@ let pendingTimerSolveTimer = 0;
 let playbackToken = 0;
 let animTarget = null; // move index an in-flight animation lands on
 let animLandingStage = null; // stage to focus when that in-flight turn lands
+let animFromDiscreteStep = false; // in-flight turn is a deliberate single step
 // Authoritative landed step index. Keyboard handlers, wrap checks and
 // animation completion all use this ref; state.moveIndex mirrors it for the
 // render functions via setMoveIndex().
@@ -1721,14 +1724,10 @@ async function copyScramble() {
   }, 1200);
 }
 
+// Deliberate single-step duration (400 ms quarter turn / 550 ms half turn at
+// 1x), scaled by the playback-speed setting.
 function moveDuration(moveName = '') {
-  const speed = state.speed || 1;
-  // ~260 ms for a quarter turn at 1x. A 180-degree turn is one continuous
-  // turn but takes ~1.4x as long (364 ms) so it reads through 45/90/135
-  // instead of flashing past; every move scales with the playback speed.
-  const double = /2$/.test(String(moveName).trim());
-  const base = double ? 364 : 260;
-  return Math.max(42, Math.round(base / speed));
+  return singleStepDurationFor(moveName, state.speed || 1);
 }
 
 // Move name for adjacent plan states `from -> to`: forward plays the move that
@@ -1763,6 +1762,7 @@ function flushAnim() {
   const to = animTarget;
   animTarget = null;
   animLandingStage = null;
+  animFromDiscreteStep = false;
   cubeView.finishAnimation();
   setMoveIndex(to);
 }
@@ -1782,14 +1782,16 @@ function cancelBeatWait() {
   wait.resolve(false);
 }
 
-// Brief beat at N/N or 0/N while an arrow is held, cancelled on keyup.
-function waitBeat() {
+// Cancellable pause: the boundary beat while an arrow is held, or the short
+// beat between continuous-replay moves. Cancelled by pause, stepping, jumps,
+// holds, keyup or any newer playback action.
+function waitBeat(ms = HOLD_BOUNDARY_BEAT_MS) {
   cancelBeatWait();
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       if (beatWait && beatWait.timer === timer) beatWait = null;
       resolve(true);
-    }, HOLD_BOUNDARY_BEAT_MS);
+    }, Math.max(0, ms));
     beatWait = { timer, resolve };
   });
 }
@@ -1831,6 +1833,7 @@ function cancelMotion() {
   state.playing = false;
   jumpJob = null;
   clearArrowHold();
+  animFromDiscreteStep = false;
   flushAnim();
 }
 
@@ -1843,6 +1846,7 @@ function applyJumpInstant(moveIndex, stageIdx = null) {
   const m = clamp(Math.round(Number(moveIndex) || 0), 0, N);
   setMoveIndex(m);
   animTarget = null;
+  animFromDiscreteStep = false;
   state.selectedStage = stageIdx === null || stageIdx === undefined
     ? stageForBoundary(p, m)
     : clamp(Math.round(Number(stageIdx) || 0), 0, p.stages.length - 1);
@@ -1944,6 +1948,7 @@ async function animateAdjacentTurn(token, p, from, to, moveName, facelets, durat
   if (token !== playbackToken) return false;
   animTarget = null;
   animLandingStage = null;
+  animFromDiscreteStep = false;
   setMoveIndex(to);
   state.selectedStage = landingStage;
   cubeView.setHighlight(currentHighlightKeys());
@@ -1972,11 +1977,20 @@ async function drive(token) {
       const to = from + 1;
       const st = p.states[to];
       const stages = stepStages(p, from, to);
+      animFromDiscreteStep = false;
       const ok = await animateAdjacentTurn(
-        token, p, from, to, st.move, st.facelets, moveDuration(st.move),
+        token, p, from, to, st.move, st.facelets,
+        replayStepDurationFor(st.move, state.speed || 1),
         stages.during, stages.landing,
       );
       if (!ok) return;
+      // Short pause between replay moves so each turn lands and reads before
+      // the next one starts. Pausing/stepping cancels the wait immediately.
+      if (state.playing && currentStepRef.value < N) {
+        const beatDone = await waitBeat(replayBeatMs(state.speed || 1));
+        if (token !== playbackToken) return;
+        if (!beatDone) continue;
+      }
       continue;
     }
 
@@ -1997,6 +2011,7 @@ async function drive(token) {
         continue;
       }
       const plan = planJump(from, target);
+      animFromDiscreteStep = false;
       if (plan.kind === 'skip') {
         // 5+ moves: snap straight to the state before the target, then show
         // only the clicked move landing. No skipped chips flash by.
@@ -2007,7 +2022,7 @@ async function drive(token) {
         const landingStage = explicitStage === null ? stages.landing : explicitStage;
         const ok = await animateAdjacentTurn(
           token, p, step.from, step.to, moveName, p.states[step.to].facelets,
-          jumpSkipFinalDurationFor(moveName), stages.during, landingStage,
+          jumpSkipFinalDurationFor(moveName, state.speed || 1), stages.during, landingStage,
         );
         if (!ok) return;
         continue;
@@ -2019,7 +2034,7 @@ async function drive(token) {
         const landingStage = explicitStage === null ? stages.landing : explicitStage;
         const ok = await animateAdjacentTurn(
           token, p, step.from, step.to, moveName, p.states[step.to].facelets,
-          jumpSingleDurationFor(moveName), stages.during, landingStage,
+          jumpSingleDurationFor(moveName, state.speed || 1), stages.during, landingStage,
         );
         if (!ok) return;
         continue;
@@ -2086,6 +2101,7 @@ async function drive(token) {
       const moveName = moveForStep(p, from, to);
       const duration = queued.brisk ? holdDurationFor(moveName) : moveDuration(moveName);
       const stages = stepStages(p, from, to);
+      animFromDiscreteStep = !queued.brisk;
       const ok = await animateAdjacentTurn(
         token, p, from, to, moveName, p.states[to].facelets, duration,
         stages.during, stages.landing,
@@ -2152,14 +2168,20 @@ async function drive(token) {
 function queueDiscreteStep(dir) {
   const p = activePlan();
   if (!p || !p.moves.length) return;
-  cancelBeatWait();
-  cancelHoldWait();
+  // A rapid follow-up press retargets at once: fast-commit the in-flight
+  // deliberate step to its landing state, then start the new step from there.
+  if (animFromDiscreteStep && animTarget !== null) {
+    fastCancelForJump();
+  } else {
+    cancelBeatWait();
+    cancelHoldWait();
+  }
   state.playing = false;
   jumpJob = null;
   heldDirectionRef = 0;
   heldSince = 0;
   holdAfterWrap = false;
-  if (queuedSteps.length >= MAX_QUEUED_STEPS) queuedSteps.shift();
+  queuedSteps.length = 0;
   queuedSteps.push({ dir, brisk: false });
   renderTransport();
   startDriver();
@@ -2180,6 +2202,7 @@ function fastCancelForJump() {
   heldSince = 0;
   holdAfterWrap = false;
   queuedSteps.length = 0;
+  animFromDiscreteStep = false;
   if (animTarget !== null) {
     const to = animTarget;
     const landing = animLandingStage;
@@ -2197,9 +2220,9 @@ function fastCancelForJump() {
   }
 }
 
-// Click-to-jump ignores playback speed: 1 move animates briskly, 2-4 moves
-// chain inside the renderer's rAF loop, and 5+ moves snap to just before the
-// target and animate only the final landing move. Never wraps.
+// Click-to-jump: 1 move animates at the single-step pace, 2-4 moves chain
+// inside the renderer's rAF loop on a fixed budget, and 5+ moves snap to just
+// before the target and animate only the final landing move. Never wraps.
 function goToState(stateIndex, stageIdx = null) {
   const p = activePlan();
   if (!p || !p.moves.length) return;
@@ -2254,8 +2277,18 @@ function beginArrowHold(dir) {
       return;
     }
   }
+  if (animFromDiscreteStep && animTarget !== null) {
+    // A new deliberate arrow press during the single-step turn retargets at
+    // once: commit the turn that is on screen, then step from its landing.
+    fastCancelForJump();
+    heldDirectionRef = dir;
+    heldSince = now;
+    holdAfterWrap = false;
+  }
   if (queuedSteps.length >= MAX_QUEUED_STEPS) queuedSteps.shift();
-  queuedSteps.push({ dir, brisk: true });
+  // The first move of an arrow press is a deliberate single step; continued
+  // holding switches to brisk scrubbing once the hold-engage delay passes.
+  queuedSteps.push({ dir, brisk: false });
   startDriver();
 }
 
@@ -2626,7 +2659,7 @@ function syncCustomizationControls() {
   syncUpdateUi();
 }
 
-function setSettingsTab(tab) {
+function setSettingsTab(tab, options = {}) {
   const next = SETTINGS_TABS.includes(tab) ? tab : 'solver';
   state.settingsTab = next;
   for (const btn of els.settingsTabButtons || []) {
@@ -2646,6 +2679,7 @@ function setSettingsTab(tab) {
     activeBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
   els.settingsForm.scrollTop = 0;
+  positionSettingsTabThumb({ animate: options.animate !== false });
   syncCustomizationControls();
 }
 
@@ -2961,6 +2995,11 @@ function openSettings() {
   els.settingsDrawer.classList.add('is-open');
   els.drawerBackdrop.classList.add('is-open');
   els.settingsDrawer.setAttribute('aria-hidden', 'false');
+  const activeTab = (els.settingsTabButtons || []).find((b) => b.classList.contains('is-active'));
+  if (activeTab && typeof activeTab.scrollIntoView === 'function') {
+    activeTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+  positionSettingsTabThumb({ animate: false });
   els.btnSettingsClose.focus({ preventScroll: true });
 }
 
@@ -3338,7 +3377,7 @@ function blurOnPointer(e, el) {
   if (e && e.detail > 0 && el && el.blur) el.blur();
 }
 
-function positionModeThumb() {
+function positionModeThumb({ animate = true } = {}) {
   if (!els.modeTabs) return;
   const thumb = els.modeTabs.querySelector('.mode-tab-thumb');
   if (!thumb) return;
@@ -3347,11 +3386,61 @@ function positionModeThumb() {
     thumb.style.opacity = '0';
     return;
   }
+  const hostRect = els.modeTabs.getBoundingClientRect();
+  const activeRect = active.getBoundingClientRect();
+  if (!activeRect.width || !hostRect.width) return;
+  const x = activeRect.left - hostRect.left - els.modeTabs.clientLeft + els.modeTabs.scrollLeft;
+  const y = activeRect.top - hostRect.top - els.modeTabs.clientTop + els.modeTabs.scrollTop;
+  if (!animate) thumb.classList.add('is-no-anim');
   thumb.style.opacity = '1';
-  thumb.style.width = `${active.offsetWidth}px`;
-  thumb.style.transform = `translate3d(${active.offsetLeft}px, 0, 0)`;
-  thumb.style.height = `${active.offsetHeight}px`;
-  thumb.style.top = `${active.offsetTop}px`;
+  thumb.style.width = `${activeRect.width}px`;
+  thumb.style.height = `${activeRect.height}px`;
+  thumb.style.top = '0px';
+  thumb.style.left = '0px';
+  thumb.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+  if (!animate) {
+    void thumb.offsetWidth;
+    thumb.classList.remove('is-no-anim');
+  }
+}
+
+// Sliding accent bar under the active Settings section. Measured in the
+// scroll container's content coordinates so it tracks horizontal scrolling.
+function positionSettingsTabThumb({ animate = true } = {}) {
+  const host = els.settingsTabs;
+  const thumb = els.settingsTabThumb || host?.querySelector('.settings-tab-thumb');
+  if (!host || !thumb) return;
+  const active = (els.settingsTabButtons || []).find((btn) => btn.classList.contains('is-active'));
+  if (!active || els.settingsDrawer?.hidden) {
+    thumb.style.opacity = '0';
+    return;
+  }
+  const hostRect = host.getBoundingClientRect();
+  const activeRect = active.getBoundingClientRect();
+  if (!hostRect.width || !activeRect.width) {
+    thumb.style.opacity = '0';
+    return;
+  }
+  const inset = 10;
+  const width = Math.max(0, activeRect.width - inset * 2);
+  const x = activeRect.left - hostRect.left - host.clientLeft + host.scrollLeft + inset;
+  const y = activeRect.bottom - hostRect.top - host.clientTop + host.scrollTop - 4;
+  if (!animate) thumb.classList.add('is-no-anim');
+  thumb.style.opacity = '1';
+  thumb.style.width = `${width}px`;
+  thumb.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+  if (!animate) {
+    void thumb.offsetWidth;
+    thumb.classList.remove('is-no-anim');
+  }
+}
+
+// Subtle fade + 8px lift when a top-level view or panel becomes visible.
+function playViewEnter(el) {
+  if (!el || prefersReducedMotion()) return;
+  el.classList.remove('view-panel-enter');
+  void el.offsetWidth;
+  el.classList.add('view-panel-enter');
 }
 
 function setAppView(view, options = {}) {
@@ -3363,7 +3452,7 @@ function setAppView(view, options = {}) {
         ? 'trainer'
         : 'solver';
   if (next === state.view && !options.force) {
-    positionModeThumb();
+    positionModeThumb({ animate: false });
     return;
   }
   const prev = state.view;
@@ -3410,8 +3499,13 @@ function setAppView(view, options = {}) {
     }
   }
 
+  positionModeThumb({ animate: !options.silent });
   if (!options.silent) {
-    requestAnimationFrame(() => positionModeThumb());
+    const activeView = next === 'algorithms' ? els.algorithmsView
+      : next === 'timer' ? els.timerView
+        : next === 'trainer' ? els.trainerView
+          : els.solverView;
+    playViewEnter(activeView);
   }
   if (typeof window !== 'undefined' && window.scrollTo && !options.silent) {
     try { window.scrollTo(0, 0); } catch (err) { /* ignore */ }
@@ -3426,7 +3520,7 @@ function bindViewEvents() {
     setAppView(btn.dataset.mode || 'solver');
     blurOnPointer(e, btn);
   });
-  positionModeThumb();
+  positionModeThumb({ animate: false });
 }
 
 function bindEvents() {
@@ -3565,7 +3659,8 @@ function bindEvents() {
 
   window.addEventListener('resize', () => {
     positionTabThumb();
-    positionModeThumb();
+    positionModeThumb({ animate: false });
+    positionSettingsTabThumb({ animate: false });
     positionTimelineIndicator(els.timeline.querySelector('.timeline-indicator'));
     updateMoveStrip();
   });

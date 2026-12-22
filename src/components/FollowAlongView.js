@@ -9,6 +9,7 @@ import { MoveStrip } from './MoveStrip.js';
 import { PlaybackBar } from './PlaybackBar.js';
 import {
   HOLD_BOUNDARY_BEAT_MS, HOLD_ENGAGE_DELAY_MS, MAX_QUEUED_STEPS, holdDurationFor,
+  singleStepDurationFor, replayStepDurationFor, replayBeatMs,
   jumpSingleDurationFor, jumpSkipFinalDurationFor, planJump,
 } from './playbackTiming.js';
 import { invertMove, parseAlg } from '../core/cubeState.js';
@@ -103,6 +104,7 @@ export class FollowAlongView {
     // so they can never act on a stale render snapshot.
     this.currentStepRef = { value: 0 };
     this.animTarget = null;
+    this._animFromDiscrete = false; // in-flight turn is a deliberate single step
     this.jumpJob = null; // pending click-to-jump { target }
     this.heldDirectionRef = 0; // -1 | 0 | 1 arrow key currently held
     this._queuedSteps = []; // discrete non-repeat step requests { dir, brisk }
@@ -512,14 +514,11 @@ export class FollowAlongView {
   }
 
   // --------------------------------------------------------------- playback
-  // ~300 ms quarter turn / ~420 ms double turn at 1x (double = 1.4x single so
-  // 180-degree turns read through 45/90/135 instead of flashing). Scales with
-  // playback speed for both manual stepping and Play.
+  // Deliberate single-step turns (~400 ms quarter / ~550 ms double at 1x),
+  // scaled by the playback-speed setting. Continuous replay uses the shorter
+  // replayStepDurationFor() pacing plus a ~120 ms beat between moves.
   _durationFor(move) {
-    const base = /2$/.test(String(move || '').trim()) ? 420 : 300;
-    const speed = Number(this.speed);
-    const divisor = Number.isFinite(speed) && speed > 0 ? speed : 1;
-    return Math.max(48, Math.round(base / divisor));
+    return singleStepDurationFor(move, this.speed);
   }
 
   // Move name for adjacent states `from -> to`: forward plays moves[from],
@@ -613,15 +612,15 @@ export class FollowAlongView {
     wait.resolve(false);
   }
 
-  // Brief beat at N/N or 0/N while an arrow is held, so holding visibly
-  // reaches the boundary instead of snapping past it mid-turn. Cancelled the
-  // moment the key is released.
-  _waitBeat() {
+  // Cancellable pause: the boundary beat while an arrow is held, or the short
+  // beat between continuous-replay moves.
+  _waitBeat(ms = HOLD_BOUNDARY_BEAT_MS) {
+    this._cancelBeatWait();
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         if (this._beatWait && this._beatWait.timer === timer) this._beatWait = null;
         resolve(true);
-      }, HOLD_BOUNDARY_BEAT_MS);
+      }, Math.max(0, ms));
       this._beatWait = { timer, resolve };
     });
   }
@@ -669,6 +668,7 @@ export class FollowAlongView {
     this._heldSince = 0;
     this._holdAfterWrap = false;
     this._queuedSteps.length = 0;
+    this._animFromDiscrete = false;
     if (this.animTarget != null) {
       const target = this.animTarget;
       this.index = target;
@@ -703,6 +703,7 @@ export class FollowAlongView {
           this._heldSince = 0;
           this._queuedSteps.length = 0;
           this.animTarget = null;
+          this._animDiscreteStep = false;
           this._syncUI();
         }
       })
@@ -720,6 +721,7 @@ export class FollowAlongView {
     const clamped = clamp(Math.round(Number(next) || 0), 0, this.moves.length);
     this.index = clamped;
     this.animTarget = null;
+    this._animFromDiscrete = false;
     this.cubeView.setFacelets(this.states[clamped], this._highlightKeysAt(clamped));
     this._syncUI();
   }
@@ -742,6 +744,7 @@ export class FollowAlongView {
     if (token !== this.token || this.destroyed) return false;
     this.index = to;
     this.animTarget = null;
+    this._animFromDiscrete = false;
     this._syncUI();
     return true;
   }
@@ -782,10 +785,17 @@ export class FollowAlongView {
         }
         const from = this.index;
         const moveName = this.moves[from];
+        this._animFromDiscrete = false;
         const ok = await this._animateStep(
-          token, from + 1, moveName, this._durationFor(moveName), from,
+          token, from + 1, moveName, replayStepDurationFor(moveName, this.speed), from,
         );
         if (!ok) return;
+        // Short beat between replay moves; pause/step/jump/hold cancels it.
+        if (this.playing && this.index < N) {
+          const beatDone = await this._waitBeat(replayBeatMs(this.speed));
+          if (this.destroyed || token !== this.token) return;
+          if (!beatDone) continue;
+        }
         continue;
       }
 
@@ -800,6 +810,7 @@ export class FollowAlongView {
           continue;
         }
         const plan = planJump(from, target);
+        this._animFromDiscrete = false;
         if (plan.kind === 'skip') {
           // 5+ moves: snap straight to the state before the target, then show
           // only the clicked move landing. No skipped chips flash by.
@@ -808,7 +819,7 @@ export class FollowAlongView {
           const moveName = this._moveForStep(step.from, step.to);
           const movingIndex = step.to > step.from ? step.from : step.to;
           const ok = await this._animateStep(
-            token, step.to, moveName, jumpSkipFinalDurationFor(moveName), movingIndex,
+            token, step.to, moveName, jumpSkipFinalDurationFor(moveName, this.speed), movingIndex,
           );
           if (!ok) return;
           continue;
@@ -818,7 +829,7 @@ export class FollowAlongView {
           const moveName = this._moveForStep(step.from, step.to);
           const movingIndex = step.to > step.from ? step.from : step.to;
           const ok = await this._animateStep(
-            token, step.to, moveName, jumpSingleDurationFor(moveName), movingIndex,
+            token, step.to, moveName, jumpSingleDurationFor(moveName, this.speed), movingIndex,
           );
           if (!ok) return;
           continue;
@@ -868,6 +879,7 @@ export class FollowAlongView {
         const moveName = this._moveForStep(from, to);
         const duration = queued.brisk ? holdDurationFor(moveName) : this._durationFor(moveName);
         const movingIndex = dir > 0 ? from : to;
+        this._animFromDiscrete = !queued.brisk;
         const ok = await this._animateStep(token, to, moveName, duration, movingIndex);
         if (!ok) return;
         continue;
@@ -974,6 +986,7 @@ export class FollowAlongView {
     this._holdAfterWrap = false;
     this._queuedSteps.length = 0;
     const target = this.animTarget;
+    this._animFromDiscrete = false;
     this.token++;
     if (target != null) {
       this.animTarget = null;
@@ -1008,15 +1021,21 @@ export class FollowAlongView {
   _queueDiscreteStep(dir) {
     if (this.destroyed) return;
     if (!this.moves.length) return;
+    // Rapid follow-up presses retarget at once: fast-commit the in-flight
+    // deliberate step to its landing state, then step from there.
+    if (this._animFromDiscrete && this.animTarget != null) {
+      this._fastCancelForJump();
+    } else {
+      this._cancelBeatWait();
+      this._cancelHoldWait();
+    }
     this._cancelLoopWait();
-    this._cancelBeatWait();
-    this._cancelHoldWait();
     this.playing = false;
     this.jumpJob = null;
     this.heldDirectionRef = 0;
     this._heldSince = 0;
     this._holdAfterWrap = false;
-    if (this._queuedSteps.length >= MAX_QUEUED_STEPS) this._queuedSteps.shift();
+    this._queuedSteps.length = 0;
     this._queuedSteps.push({ dir, brisk: false });
     this._startDriver();
   }
@@ -1071,8 +1090,18 @@ export class FollowAlongView {
         return;
       }
     }
+    if (this._animFromDiscrete && this.animTarget != null) {
+      // A new deliberate arrow press during the single-step turn retargets at
+      // once: commit the turn that is on screen, then step from its landing.
+      this._fastCancelForJump();
+      this.heldDirectionRef = dir;
+      this._heldSince = now;
+      this._holdAfterWrap = false;
+    }
     if (this._queuedSteps.length >= MAX_QUEUED_STEPS) this._queuedSteps.shift();
-    this._queuedSteps.push({ dir, brisk: true });
+    // The first move of an arrow press is a deliberate single step; continued
+    // holding switches to brisk scrubbing once the hold-engage delay passes.
+    this._queuedSteps.push({ dir, brisk: false });
     this._startDriver();
   }
 
@@ -1142,6 +1171,7 @@ export class FollowAlongView {
     this._holdAfterWrap = false;
     this._queuedSteps.length = 0;
     this.animTarget = null;
+    this._animFromDiscrete = false;
     this._driverToken = null;
     if (this.root) this.root.removeEventListener('click', this._onRootClick);
     if (this.addForm) this.addForm.removeEventListener('submit', this._onSubmit);
