@@ -276,6 +276,12 @@ impl Updater {
         {
             let mut inner = self.inner.lock().unwrap();
             if inner.download_in_flight {
+                // Re-emit the current snapshot so a manual check made while a
+                // download is running settles on "Downloading ..." instead of
+                // staying stuck on "Checking.".
+                let snapshot = inner.status.clone();
+                drop(inner);
+                let _ = self.app.emit(UPDATER_STATUS_EVENT, snapshot);
                 return json!({ "ok": true });
             }
             if let Some(pending) = inner.pending.clone() {

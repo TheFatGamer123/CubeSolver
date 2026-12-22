@@ -1,7 +1,7 @@
 // Solve detail overlay: scramble, date, editable note, +2 / DNF / Delete and
 // Open in Solver. Owned by TimerView; Timer keyboard shortcuts pause while open.
 import { formatSolveResult, formatTime } from '../timerEngine.js';
-import { escapeHtml, formatTimestamp, blurOnPointer } from '../util.js';
+import { escapeHtml, formatTimestamp, blurOnPointer, prefersReducedMotion } from '../util.js';
 
 function penaltyNote(solve) {
   if (solve.penalty === 'DNF') return 'DNF penalty';
@@ -20,6 +20,7 @@ export class SolveDetailModal {
     this.isOpen = false;
     this.solve = null;
     this.solveNumber = 0;
+    this._closeTimer = 0;
 
     this.host.addEventListener('click', (e) => {
       if (!this.isOpen) return;
@@ -55,10 +56,12 @@ export class SolveDetailModal {
 
   open(solve, solveNumber = 0) {
     if (!solve) return;
+    clearTimeout(this._closeTimer);
+    this._closeTimer = 0;
     this.solve = solve;
     this.solveNumber = solveNumber;
     this.isOpen = true;
-    this._render();
+    this._render({ entering: !prefersReducedMotion() });
     const card = this.host.querySelector('.timer-solve-modal');
     if (card && typeof card.focus === 'function') card.focus({ preventScroll: true });
   }
@@ -86,7 +89,7 @@ export class SolveDetailModal {
     }
   }
 
-  _render() {
+  _render({ entering = false } = {}) {
     const solve = this.solve;
     if (!solve) {
       this.host.innerHTML = '';
@@ -98,8 +101,9 @@ export class SolveDetailModal {
     const date = formatTimestamp(solve.timestamp);
     const plusActive = solve.penalty === '+2';
     const dnfActive = solve.penalty === 'DNF';
-    this.host.innerHTML = `<div class="timer-modal-backdrop" data-solve-backdrop>
-      <div class="timer-modal-card timer-solve-modal" role="dialog" aria-modal="true" aria-label="Solve details" tabindex="-1">
+    const opening = entering ? ' is-opening' : '';
+    this.host.innerHTML = `<div class="timer-modal-backdrop${opening}" data-solve-backdrop>
+      <div class="timer-modal-card timer-solve-modal${opening}" role="dialog" aria-modal="true" aria-label="Solve details" tabindex="-1">
         <button class="timer-modal-close" data-modal-close type="button" aria-label="Close solve details">×</button>
         <div class="timer-modal-eyebrow">Solve #${this.solveNumber}</div>
         <div class="timer-solve-big${solve.penalty === 'DNF' ? ' is-dnf' : ''}">${escapeHtml(result)}</div>
@@ -119,9 +123,29 @@ export class SolveDetailModal {
     </div>`;
   }
 
-  close() {
+  close(immediate = false) {
+    if (!this.isOpen && !this.solve && !this.host.firstElementChild) return;
     this.isOpen = false;
     this.solve = null;
-    this.host.innerHTML = '';
+    const backdrop = this.host.querySelector('.timer-modal-backdrop');
+    const card = this.host.querySelector('.timer-modal-card');
+    if (immediate || !backdrop || !card || prefersReducedMotion()) {
+      clearTimeout(this._closeTimer);
+      this._closeTimer = 0;
+      this.host.innerHTML = '';
+      return;
+    }
+    if (backdrop.classList.contains('is-closing')) return;
+    clearTimeout(this._closeTimer);
+    this._closeTimer = 0;
+    backdrop.classList.remove('is-opening');
+    card.classList.remove('is-opening');
+    backdrop.classList.add('is-closing');
+    card.classList.add('is-closing');
+    this._closeTimer = setTimeout(() => {
+      this._closeTimer = 0;
+      if (this.isOpen) return;
+      this.host.innerHTML = '';
+    }, 140);
   }
 }

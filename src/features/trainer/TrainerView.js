@@ -25,7 +25,7 @@ import {
   solveEffectiveMs, scrambleFacelets,
 } from '../timer/timerEngine.js';
 import { createAudioAlerts } from '../timer/audioAlerts.js';
-import { escapeHtml, blurOnPointer, makeId, formatTimestamp } from '../timer/util.js';
+import { escapeHtml, blurOnPointer, makeId, formatTimestamp, prefersReducedMotion } from '../timer/util.js';
 import {
   CROSS_COLOR_LABELS, F2L_GROUP_LABELS, F2L_TRAINER_CASE_IDS, F2L_SLOT_LABELS,
   generateCrossScramble, analyzeCrossSolve, buildReplayStates, analyzeCrossPlus1,
@@ -210,6 +210,8 @@ export class TrainerView {
     this.selectorOpen = false;
     this.repModalOpen = false;
     this.detailRepId = null;
+    this._selectorCloseTimer = 0;
+    this._repCloseTimer = 0;
 
     this._buildShell();
     this._buildOverlays();
@@ -497,6 +499,7 @@ export class TrainerView {
     });
 
     this.selectorEl.addEventListener('click', (e) => {
+      if (this.selectorEl.classList.contains('is-closing')) return;
       if (e.target === this.selectorEl) { this._closeSelector(); return; }
       if (e.target.closest('[data-selector-close]') || e.target.closest('[data-selector-done]')) {
         this._closeSelector();
@@ -527,12 +530,14 @@ export class TrainerView {
       }
     });
     this.selectorEl.addEventListener('change', (e) => {
+      if (this.selectorEl.classList.contains('is-closing')) return;
       const box = e.target.closest('input[data-case-id]');
       if (!box) return;
       this._setCaseSelected(box.dataset.caseId, box.checked);
     });
 
     this.repBackdropEl.addEventListener('click', (e) => {
+      if (this.repBackdropEl.classList.contains('is-closing')) return;
       if (e.target === this.repBackdropEl) { this._closeRepModal(); return; }
       if (e.target.closest('[data-rep-close]')) { this._closeRepModal(); return; }
       const btn = e.target.closest('[data-rep-action]');
@@ -569,8 +574,8 @@ export class TrainerView {
 
   hide() {
     if (this.destroyed) return;
-    this._closeSelector();
-    this._closeRepModal();
+    this._closeSelector(true);
+    this._closeRepModal(true);
     this._stopReplay();
     if (this._pumpTimer) { clearTimeout(this._pumpTimer); this._pumpTimer = 0; }
     if (this.engine.state !== S.IDLE) {
@@ -601,6 +606,10 @@ export class TrainerView {
     this._statusTimer = 0;
     clearTimeout(this._pumpTimer);
     this._pumpTimer = 0;
+    clearTimeout(this._selectorCloseTimer);
+    this._selectorCloseTimer = 0;
+    clearTimeout(this._repCloseTimer);
+    this._repCloseTimer = 0;
     this._stopReplay();
 
     document.removeEventListener('keydown', this._onKeyDown);
@@ -3059,22 +3068,57 @@ export class TrainerView {
     };
   }
 
+  _playModalEnter(backdrop, card) {
+    if (!backdrop || !card || prefersReducedMotion()) return;
+    backdrop.classList.remove('is-opening');
+    card.classList.remove('is-opening');
+    void backdrop.offsetWidth;
+    backdrop.classList.add('is-opening');
+    card.classList.add('is-opening');
+  }
+
   _openSelector() {
     if (!this.hydrated || this.destroyed || !this.selectorEl) return;
     const st = this.engine.state;
     if (st !== S.IDLE && st !== S.STOPPED) return;
+    clearTimeout(this._selectorCloseTimer);
+    this._selectorCloseTimer = 0;
     this.selectorOpen = true;
     this.selectorEl.hidden = false;
+    this.selectorEl.classList.remove('is-closing');
+    this.selectorCard?.classList.remove('is-closing');
     this._renderSelector();
+    this._playModalEnter(this.selectorEl, this.selectorCard);
     requestAnimationFrame(() => {
       if (!this.selectorOpen || this.destroyed) return;
       try { this.selectorCard?.focus(); } catch { /* ignore */ }
     });
   }
 
-  _closeSelector() {
+  _closeSelector(immediate = false) {
     this.selectorOpen = false;
-    if (this.selectorEl) this.selectorEl.hidden = true;
+    const el = this.selectorEl;
+    if (!el || el.hidden) return;
+    const card = this.selectorCard;
+    const finish = () => {
+      this._selectorCloseTimer = 0;
+      el.hidden = true;
+      el.classList.remove('is-closing', 'is-opening');
+      card?.classList.remove('is-closing', 'is-opening');
+    };
+    if (immediate || !card || prefersReducedMotion()) {
+      clearTimeout(this._selectorCloseTimer);
+      finish();
+      return;
+    }
+    if (el.classList.contains('is-closing')) return;
+    clearTimeout(this._selectorCloseTimer);
+    this._selectorCloseTimer = 0;
+    el.classList.remove('is-opening');
+    card.classList.remove('is-opening');
+    el.classList.add('is-closing');
+    card.classList.add('is-closing');
+    this._selectorCloseTimer = setTimeout(finish, 140);
   }
 
   _renderSelector() {
@@ -3208,20 +3252,46 @@ export class TrainerView {
     if (st !== S.IDLE && st !== S.STOPPED) return;
     const rep = this._findRep(this.mode, id);
     if (!rep) return;
+    clearTimeout(this._repCloseTimer);
+    this._repCloseTimer = 0;
     this.detailRepId = rep.id;
     this.repModalOpen = true;
     this.repBackdropEl.hidden = false;
+    this.repBackdropEl.classList.remove('is-closing');
+    this.repCardEl?.classList.remove('is-closing');
     this._renderRepModal();
+    if (this.repModalOpen) this._playModalEnter(this.repBackdropEl, this.repCardEl);
     requestAnimationFrame(() => {
       if (!this.repModalOpen || this.destroyed) return;
       try { this.repCardEl?.focus(); } catch { /* ignore */ }
     });
   }
 
-  _closeRepModal() {
+  _closeRepModal(immediate = false) {
     this.repModalOpen = false;
     this.detailRepId = null;
-    if (this.repBackdropEl) this.repBackdropEl.hidden = true;
+    const el = this.repBackdropEl;
+    if (!el || el.hidden) return;
+    const card = this.repCardEl;
+    const finish = () => {
+      this._repCloseTimer = 0;
+      el.hidden = true;
+      el.classList.remove('is-closing', 'is-opening');
+      card?.classList.remove('is-closing', 'is-opening');
+    };
+    if (immediate || !card || prefersReducedMotion()) {
+      clearTimeout(this._repCloseTimer);
+      finish();
+      return;
+    }
+    if (el.classList.contains('is-closing')) return;
+    clearTimeout(this._repCloseTimer);
+    this._repCloseTimer = 0;
+    el.classList.remove('is-opening');
+    card.classList.remove('is-opening');
+    el.classList.add('is-closing');
+    card.classList.add('is-closing');
+    this._repCloseTimer = setTimeout(finish, 140);
   }
 
   _renderRepModal() {

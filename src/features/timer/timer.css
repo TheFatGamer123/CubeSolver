@@ -328,6 +328,11 @@
   box-shadow: 0 18px 42px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.35);
   text-align: left;
 }
+.timer-settings-pop:not([hidden]) { animation: timer-pop-in 180ms cubic-bezier(0.16, 1, 0.3, 1); }
+@keyframes timer-pop-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(-6px); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
 .timer-settings-pop[hidden] { display: none; }
 .timer-settings-pop-title {
   font-size: 10px;
@@ -405,7 +410,7 @@
 
 /* While running, the surrounding chrome whispers away; the stage stays put. */
 .timer-fade {
-  transition: opacity 150ms var(--ease-out);
+  transition: opacity 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .timer-shell.is-running .timer-fade {
   opacity: 0;
@@ -664,14 +669,37 @@ html.reduce-motion .timer-fade { transition: none; }
   outline: none;
 }
 .timer-modal-card:focus-visible { outline: none; }
-.timer-modal-card.is-opening { animation: timer-modal-in 160ms var(--ease-out); }
+.timer-modal-backdrop.is-opening { animation: timer-modal-backdrop-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.timer-modal-backdrop.is-closing {
+  animation: timer-modal-backdrop-out 140ms cubic-bezier(0.4, 0, 1, 1) both;
+  pointer-events: none;
+}
+@keyframes timer-modal-backdrop-in {
+  from { opacity: 0; transform: scale(1.02); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes timer-modal-backdrop-out {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(1.02); }
+}
+.timer-modal-card.is-opening { animation: timer-modal-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.timer-modal-card.is-closing {
+  animation: timer-modal-out 140ms cubic-bezier(0.4, 0, 1, 1) both;
+  pointer-events: none;
+}
 @keyframes timer-modal-in {
-  from { opacity: 0; transform: translateY(6px) scale(0.985); }
+  from { opacity: 0; transform: translateY(6px) scale(0.96); }
   to { opacity: 1; transform: none; }
 }
-html.reduce-motion .timer-modal-card { animation: none !important; }
+@keyframes timer-modal-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(6px) scale(0.96); }
+}
+html.reduce-motion .timer-modal-card,
+html.reduce-motion .timer-modal-backdrop { animation: none !important; }
 @media (prefers-reduced-motion: reduce) {
-  .timer-modal-card { animation: none !important; }
+  .timer-modal-card,
+  .timer-modal-backdrop { animation: none !important; }
 }
 
 .timer-modal-close {

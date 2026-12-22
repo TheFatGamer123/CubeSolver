@@ -241,8 +241,12 @@ function persistPendingCustomization() {
 // ---------------------------------------------------------------------------
 // Auto-update UI (renderer side; the updater itself only runs when packaged)
 // ---------------------------------------------------------------------------
+function devBuildUpdateLabel() {
+  const version = state.appVersion ? ` (v${state.appVersion})` : '';
+  return `Development build${version} — update checks run in the installed app.`;
+}
+
 function updateStatusLabel(status = state.update) {
-  if (state.updatePackaged === false) return 'Updates are available in installed builds.';
   switch (status.state) {
     case 'checking':
       return 'Checking for updates…';
@@ -255,13 +259,18 @@ function updateStatusLabel(status = state.update) {
     case 'applying':
       return 'Applying update and restarting…';
     case 'not-available':
+      if (state.updatePackaged === false) return devBuildUpdateLabel();
       return `You're up to date${status.version || state.appVersion ? ` (v${status.version || state.appVersion})` : ''}.`;
     case 'error':
       return status.errorWasManual ? "Couldn't check for updates. Check your connection." : 'Updates are checked automatically on launch.';
     case 'unavailable':
-      return 'Updates are only available in the installed desktop app.';
+      return state.updatePackaged === false
+        ? devBuildUpdateLabel()
+        : 'Updates are only available in the installed desktop app.';
     default:
-      return 'Updates are checked automatically on launch.';
+      return state.updatePackaged === false
+        ? devBuildUpdateLabel()
+        : 'Updates are checked automatically on launch.';
   }
 }
 
@@ -316,7 +325,11 @@ function syncUpdateUi() {
     btn.disabled = state.update.state === 'checking';
     btn.textContent = state.update.state === 'checking' ? 'Checking…' : 'Check for updates';
   }
-  if (statusEl) statusEl.textContent = updateStatusLabel();
+  if (statusEl) {
+    statusEl.textContent = updateStatusLabel();
+    statusEl.classList.toggle('is-ok', state.update.state === 'not-available' && state.updatePackaged !== false);
+    statusEl.classList.toggle('is-error', state.update.state === 'error' && Boolean(state.update.errorWasManual));
+  }
   const versionEl = els.settingsForm?.querySelector('[data-app-version]');
   if (versionEl) {
     versionEl.textContent = state.appVersion
@@ -400,23 +413,61 @@ async function checkForUpdatesManually() {
   state.manualUpdateCheck = true;
   state.update = { ...state.update, state: 'checking', message: '', errorWasManual: false };
   syncUpdateUi();
-  try {
-    const res = await bridge.checkForUpdates();
-    if (!res || res.ok === false) {
-      state.manualUpdateCheck = false;
-      if (res && res.unavailable) {
-        state.updatePackaged = false;
-        state.update = { state: 'unavailable', version: '', percent: 0, message: '', errorWasManual: false };
-      } else {
-        state.update = { state: 'error', version: '', percent: 0, message: res && res.error ? res.error : 'Update check failed.', errorWasManual: true };
-      }
-      syncUpdateUi();
-    }
-  } catch (err) {
+  // Keep "Checking for updates." readable even when the backend answers
+  // immediately (development builds report unavailable right away).
+  const minWait = new Promise((resolve) => setTimeout(resolve, 450));
+  const [res] = await Promise.all([
+    Promise.resolve()
+      .then(() => bridge.checkForUpdates())
+      .catch((err) => ({ ok: false, error: err?.message || String(err) })),
+    minWait,
+  ]);
+  if (!res || res.ok === false) {
     state.manualUpdateCheck = false;
-    state.update = { state: 'error', version: '', percent: 0, message: err?.message || String(err), errorWasManual: true };
+    if (res && res.unavailable) {
+      state.updatePackaged = false;
+      state.update = { state: 'unavailable', version: '', percent: 0, message: '', errorWasManual: false };
+    } else {
+      state.update = { state: 'error', version: '', percent: 0, message: res && res.error ? res.error : 'Update check failed.', errorWasManual: true };
+    }
     syncUpdateUi();
+    return;
   }
+  // Status events normally arrive while the check runs. If the event was
+  // missed (or the backend returned early), pull the current snapshot so the
+  // button never stays stuck on "Checking.".
+  if (state.update.state === 'checking' && typeof bridge.getUpdateState === 'function') {
+    try {
+      const snapshot = await bridge.getUpdateState();
+      if (snapshot && snapshot.ok) {
+        if (snapshot.packaged === false) state.updatePackaged = false;
+        else if (snapshot.packaged === true) state.updatePackaged = true;
+        if (typeof snapshot.version === 'string' && snapshot.version) state.appVersion = snapshot.version;
+        if (snapshot.state && typeof snapshot.state === 'object') {
+          const nextState = typeof snapshot.state.state === 'string' ? snapshot.state.state : 'idle';
+          if (nextState !== 'checking' && nextState !== 'idle') {
+            applyUpdateStatus(snapshot.state);
+            return;
+          }
+          state.manualUpdateCheck = false;
+          state.update = {
+            state: nextState,
+            version: typeof snapshot.state.version === 'string' ? snapshot.state.version : '',
+            percent: 0,
+            message: '',
+            errorWasManual: false,
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('Could not read update state:', err);
+    }
+  }
+  if (state.update.state === 'checking') {
+    state.manualUpdateCheck = false;
+    state.update = { state: 'error', version: '', percent: 0, message: 'Update check did not return a result.', errorWasManual: true };
+  }
+  syncUpdateUi();
 }
 
 function bindUpdateUi() {
@@ -1442,7 +1493,7 @@ function setPanelOpen(kind, open) {
       body.classList.add('is-entering');
       body._openTimer = setTimeout(() => {
         body.classList.remove('is-entering');
-      }, 230);
+      }, 200);
     }
   } else if (!prefersReducedMotion() && inner) {
     void inner.offsetWidth;
@@ -1450,7 +1501,7 @@ function setPanelOpen(kind, open) {
     body._hideTimer = setTimeout(() => {
       body.hidden = true;
       body.classList.remove('is-leaving');
-    }, 170);
+    }, 140);
   } else {
     body.hidden = true;
   }
@@ -3014,13 +3065,15 @@ function closeSettings() {
     els.settingsDrawer.hidden = true;
     els.drawerBackdrop.hidden = true;
     els.settingsDrawer.classList.remove('is-closing');
+    els.drawerBackdrop.classList.remove('is-closing');
   };
   clearTimeout(drawerTimer);
   if (prefersReducedMotion()) {
     finish();
   } else {
     els.settingsDrawer.classList.add('is-closing');
-    drawerTimer = setTimeout(finish, 230);
+    els.drawerBackdrop.classList.add('is-closing');
+    drawerTimer = setTimeout(finish, 150);
   }
   els.btnSettings.focus({ preventScroll: true });
 }
@@ -3325,7 +3378,7 @@ function closeModal() {
     finish();
   } else {
     els.modal.classList.add('is-closing');
-    modalTimer = setTimeout(finish, 210);
+    modalTimer = setTimeout(finish, 150);
   }
 }
 

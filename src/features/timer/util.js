@@ -26,6 +26,18 @@ export function makeId(prefix = 'id') {
   return `${prefix}-${Date.now().toString(36)}-${idCounter.toString(36)}-${randomPart}`;
 }
 
+// Matches the renderer's animate(1) / prefers-reduced-motion handling so
+// scripted enter/exit timers in the feature views can be skipped too.
+export function prefersReducedMotion() {
+  try {
+    if (document.documentElement.classList.contains('reduce-motion')) return true;
+    return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch {
+    return false;
+  }
+}
+
 export function formatTimestamp(timestamp) {
   const n = Number(timestamp);
   if (!Number.isFinite(n) || n <= 0) return 'No date recorded';

@@ -16,7 +16,7 @@ import {
   scrambleFacelets, solveEffectiveMs, DEFAULT_HOLD_DELAY_MS, MIN_HOLD_DELAY_MS, MAX_HOLD_DELAY_MS,
 } from './timerEngine.js';
 import { createAudioAlerts } from './audioAlerts.js';
-import { escapeHtml, blurOnPointer, makeId, formatTimestamp } from './util.js';
+import { escapeHtml, blurOnPointer, makeId, formatTimestamp, prefersReducedMotion } from './util.js';
 import { StatsPanel } from './components/StatsPanel.js';
 import { SolveHistory } from './components/SolveHistory.js';
 import { SessionControls } from './components/SessionControls.js';
@@ -83,6 +83,8 @@ export class TimerView {
     this._saveErrorShown = false;
     this._statusTimer = 0;
     this._copyTimer = 0;
+    this._allCloseTimer = 0;
+    this._expandCloseTimer = 0;
     this._loadPromise = null;
 
     this._raf = 0;
@@ -284,7 +286,7 @@ export class TimerView {
     });
 
     this.allSolvesEl.addEventListener('click', (e) => {
-      if (this.allSolvesEl.hidden) return;
+      if (this.allSolvesEl.hidden || this.allSolvesEl.classList.contains('is-closing')) return;
       const backdrop = this.allSolvesEl.firstElementChild;
       if (e.target === backdrop || e.target.closest('[data-all-close]')) {
         this._closeAllSolves();
@@ -297,7 +299,7 @@ export class TimerView {
     });
 
     this.expandEl.addEventListener('click', (e) => {
-      if (this.expandEl.hidden) return;
+      if (this.expandEl.hidden || this.expandEl.classList.contains('is-closing')) return;
       const backdrop = this.expandEl.firstElementChild;
       if (e.target === backdrop || e.target.closest('[data-expand-close]')) {
         this._closeExpandedPreview();
@@ -390,8 +392,8 @@ export class TimerView {
 
   hide() {
     if (this.destroyed) return;
-    this._closeAllOverlays();
-    this._closeExpandedPreview();
+    this._closeAllOverlays(true);
+    this._closeExpandedPreview(true);
     this._closeManual();
     this._closeTimerSettings();
     if (this.engine.state !== S.IDLE) {
@@ -425,6 +427,10 @@ export class TimerView {
     this._statusTimer = 0;
     clearTimeout(this._copyTimer);
     this._copyTimer = 0;
+    clearTimeout(this._allCloseTimer);
+    this._allCloseTimer = 0;
+    clearTimeout(this._expandCloseTimer);
+    this._expandCloseTimer = 0;
 
     document.removeEventListener('keydown', this._onKeyDown);
     document.removeEventListener('keyup', this._onKeyUp);
@@ -434,9 +440,9 @@ export class TimerView {
     window.removeEventListener('blur', this._onWindowBlur);
 
     document.body.classList.remove('timer-zen-running');
-    this._closeAllOverlays();
-    this._closeExpandedPreview();
-    this.detailModal?.close();
+    this._closeAllOverlays(true);
+    this._closeExpandedPreview(true);
+    this.detailModal?.close(true);
     if (this.previewCube) {
       try { this.previewCube.dispose(); } catch { /* ignore */ }
       this.previewCube = null;
@@ -843,7 +849,11 @@ export class TimerView {
 
   _openExpandedPreview() {
     if (!this.expandEl) return;
-    this._renderExpandedPreview();
+    clearTimeout(this._expandCloseTimer);
+    this._expandCloseTimer = 0;
+    this.expandEl.classList.remove('is-closing');
+    this._disposeExpandedCube();
+    this._renderExpandedPreview({ entering: !prefersReducedMotion() });
     this.expandEl.hidden = false;
     const mount = this.expandEl.querySelector('[data-expand-mount]');
     if (!mount) return;
@@ -875,9 +885,10 @@ export class TimerView {
     });
   }
 
-  _renderExpandedPreview() {
-    this.expandEl.innerHTML = `<div class="timer-modal-backdrop" data-expand-backdrop>
-      <div class="timer-modal-card timer-expand-card" role="dialog" aria-modal="true" aria-label="Cube preview" tabindex="-1">
+  _renderExpandedPreview({ entering = false } = {}) {
+    const opening = entering ? ' is-opening' : '';
+    this.expandEl.innerHTML = `<div class="timer-modal-backdrop${opening}" data-expand-backdrop>
+      <div class="timer-modal-card timer-expand-card${opening}" role="dialog" aria-modal="true" aria-label="Cube preview" tabindex="-1">
         <div class="timer-expand-head">
           <div class="timer-expand-copy">
             <div class="timer-modal-eyebrow">Scramble preview</div>
@@ -891,23 +902,48 @@ export class TimerView {
     </div>`;
   }
 
-  _closeExpandedPreview() {
+  _disposeExpandedCube() {
+    if (!this.expandedCube) return;
+    const cube = this.expandedCube;
+    this.expandedCube = null;
+    try { cube.setActive(false); } catch { /* ignore */ }
+    try { cube.dispose(); } catch { /* ignore */ }
+  }
+
+  _closeExpandedPreview(immediate = false) {
     if (!this.expandEl || this.expandEl.hidden) return;
-    if (this.expandedCube) {
-      try { this.expandedCube.setActive(false); } catch { /* ignore */ }
-      try { this.expandedCube.dispose(); } catch { /* ignore */ }
-      this.expandedCube = null;
+    if (this.expandEl.classList.contains('is-closing')) return;
+    const backdrop = this.expandEl.querySelector('.timer-modal-backdrop');
+    const card = this.expandEl.querySelector('.timer-modal-card');
+    const finish = () => {
+      this._expandCloseTimer = 0;
+      this._disposeExpandedCube();
+      if (!this.expandEl) return;
+      this.expandEl.hidden = true;
+      this.expandEl.innerHTML = '';
+      this.expandEl.classList.remove('is-closing');
+    };
+    clearTimeout(this._expandCloseTimer);
+    this._expandCloseTimer = 0;
+    if (immediate || prefersReducedMotion() || !backdrop || !card) {
+      finish();
+      return;
     }
-    this.expandEl.hidden = true;
-    this.expandEl.innerHTML = '';
+    try { this.expandedCube?.setActive(false); } catch { /* ignore */ }
+    this.expandEl.classList.add('is-closing');
+    backdrop.classList.remove('is-opening');
+    backdrop.classList.add('is-closing');
+    card.classList.remove('is-opening');
+    card.classList.add('is-closing');
+    this._expandCloseTimer = setTimeout(finish, 140);
   }
 
   // ----------------------------------------------------------------- timer
   _isOverlayOpen() {
     return Boolean(
       (this.detailModal && this.detailModal.isOpen)
-      || (this.allSolvesEl && !this.allSolvesEl.hidden)
-      || (this.expandEl && !this.expandEl.hidden),
+      || (this.allSolvesEl && !this.allSolvesEl.hidden && !this.allSolvesEl.classList.contains('is-closing'))
+      || (this.expandEl && !this.expandEl.hidden && !this.expandEl.classList.contains('is-closing')),
     );
   }
 
@@ -916,16 +952,21 @@ export class TimerView {
       this._closeSolveDetail();
       return;
     }
-    if (this.allSolvesEl && !this.allSolvesEl.hidden) {
+    if (this.allSolvesEl && !this.allSolvesEl.hidden && !this.allSolvesEl.classList.contains('is-closing')) {
       this._closeAllSolves();
       return;
     }
-    if (this.expandEl && !this.expandEl.hidden) this._closeExpandedPreview();
+    if (this.expandEl && !this.expandEl.hidden && !this.expandEl.classList.contains('is-closing')) {
+      this._closeExpandedPreview();
+    }
   }
 
-  _closeAllOverlays() {
-    if (this.detailModal?.isOpen) this._closeSolveDetail();
-    this._closeAllSolves();
+  _closeAllOverlays(immediate = false) {
+    if (this.detailModal?.isOpen || this.detailSolve
+      || (immediate && this.detailModal?.host?.firstElementChild)) {
+      this._closeSolveDetail(immediate);
+    }
+    this._closeAllSolves(immediate);
   }
 
   _shouldAnimate() {
@@ -1540,9 +1581,10 @@ export class TimerView {
     this.detailModal.open(found.solve, found.number);
   }
 
-  _closeSolveDetail() {
-    if (!this.detailModal?.isOpen && !this.detailSolve) return;
-    this.detailModal.close();
+  _closeSolveDetail(immediate = false) {
+    if (!this.detailModal) return;
+    if (!immediate && !this.detailModal.isOpen && !this.detailSolve) return;
+    this.detailModal.close(immediate);
     this.detailSolve = null;
     if (this._persistDelay) this._persist();
   }
@@ -1568,26 +1610,51 @@ export class TimerView {
 
   _openAllSolves() {
     if (!this.hydrated || !this.allSolvesEl) return;
+    clearTimeout(this._allCloseTimer);
+    this._allCloseTimer = 0;
+    this.allSolvesEl.classList.remove('is-closing');
     this.allSolvesEl.hidden = false;
-    this._renderAllSolves();
+    this._renderAllSolves({ entering: !prefersReducedMotion() });
     const card = this.allSolvesEl.querySelector('.timer-all-card');
     if (card && typeof card.focus === 'function') card.focus({ preventScroll: true });
   }
 
-  _closeAllSolves() {
+  _closeAllSolves(immediate = false) {
     if (!this.allSolvesEl) return;
-    if (this.detailModal?.isOpen && this.detailSolve) this._closeSolveDetail();
-    this.allSolvesEl.hidden = true;
-    this.allSolvesEl.innerHTML = '';
+    if (this.detailModal?.isOpen && this.detailSolve) this._closeSolveDetail(immediate);
+    if (this.allSolvesEl.hidden) return;
+    if (this.allSolvesEl.classList.contains('is-closing')) return;
+    const backdrop = this.allSolvesEl.querySelector('.timer-modal-backdrop');
+    const card = this.allSolvesEl.querySelector('.timer-modal-card');
+    const finish = () => {
+      this._allCloseTimer = 0;
+      if (!this.allSolvesEl) return;
+      this.allSolvesEl.hidden = true;
+      this.allSolvesEl.innerHTML = '';
+      this.allSolvesEl.classList.remove('is-closing');
+    };
+    clearTimeout(this._allCloseTimer);
+    this._allCloseTimer = 0;
+    if (immediate || prefersReducedMotion() || !backdrop || !card) {
+      finish();
+      return;
+    }
+    this.allSolvesEl.classList.add('is-closing');
+    backdrop.classList.remove('is-opening');
+    backdrop.classList.add('is-closing');
+    card.classList.remove('is-opening');
+    card.classList.add('is-closing');
+    this._allCloseTimer = setTimeout(finish, 140);
   }
 
   _refreshAllSolvesList() {
-    if (!this.allSolvesEl || this.allSolvesEl.hidden) return;
+    if (!this.allSolvesEl || this.allSolvesEl.hidden || this.allSolvesEl.classList.contains('is-closing')) return;
     this._renderAllSolves();
   }
 
-  _renderAllSolves() {
+  _renderAllSolves({ entering = false } = {}) {
     if (!this.allSolvesEl || this.allSolvesEl.hidden) return;
+    const opening = entering ? ' is-opening' : '';
     const active = this._activeSession();
     const oldList = this.allSolvesEl.querySelector('[data-all-list]');
     const scrollTop = oldList ? oldList.scrollTop : 0;
@@ -1607,8 +1674,8 @@ export class TimerView {
         <span class="timer-all-row-date">${escapeHtml(formatTimestamp(solve.timestamp))}</span>
       </button>`;
     }).join('');
-    this.allSolvesEl.innerHTML = `<div class="timer-modal-backdrop" data-all-backdrop>
-      <div class="timer-modal-card timer-all-card" role="dialog" aria-modal="true" aria-label="All solves" tabindex="-1">
+    this.allSolvesEl.innerHTML = `<div class="timer-modal-backdrop${opening}" data-all-backdrop>
+      <div class="timer-modal-card timer-all-card${opening}" role="dialog" aria-modal="true" aria-label="All solves" tabindex="-1">
         <div class="timer-all-head">
           <div>
             <div class="timer-modal-eyebrow">Session</div>

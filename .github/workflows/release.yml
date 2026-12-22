@@ -80,13 +80,11 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           cat > release-notes.md <<EOF
-          CubeSolver ${version} is a UI polish and playback release for the Tauri desktop app:
+          CubeSolver ${version} is a UI polish release for the Tauri desktop app:
 
-          - Smoother workspace: sliding active-tab indicators in the top bar, Trainer mode bar and Settings drawer, plus subtle panel fade/lift transitions; respects the Reduce motion preference.
-          - Cube playback: deliberate single-step turns (400 ms quarter turn, 550 ms half turn), calmer continuous replay pacing, and rapid stepping that retargets cleanly.
-          - Trainer replay: Play in 3D opens a larger centered 3D viewport with previous, play/pause, next and Exit controls, a step counter, highlighted active move and dimmed completed moves.
-          - Cleaner layout: consistent header branding on every tab, centered wide-screen Timer and Trainer columns, tidier Cross filter spacing and color pills, and duplicate depth/pair/case chips removed.
-          - Debug builds no longer open a console window.
+          - Settings & Customization: the drawer now spans the full window height flush to the top edge, with reliable close, Done, and window-control clicks.
+          - Update checks: manual checks show a clear "Checking..." state and a readable result, including "You're up to date" in the installed app; debug builds explain that checks only run in the installed app.
+          - Motion polish: snappier, consistent enter/exit easing across pop-ups, modals, tooltips, hover previews, the Settings drawer, and tab panels, with full Reduce motion support.
           EOF
 
       - name: Build unpacked app
