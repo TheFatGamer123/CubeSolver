@@ -1,5 +1,6 @@
 // CubeSolver frontend — wires the Rust/WASM solver to the 3D cube viewer,
 // step player, stage explanations, case library, plans and settings.
+import { initTauriShell } from './tauri-bridge.js';
 import './styles.css';
 import { loadCore } from './wasm.js';
 import { CubeView } from './three-cube.js';
@@ -2784,6 +2785,36 @@ async function importDroppedBackground(file) {
   applyBackgroundResult(res.name);
 }
 
+// Tauri native drag-drop delivers an absolute file path instead of an HTML5
+// File (WebView2 exposes no path on File objects). Only the basename is
+// validated here; Rust checks the real file and copies it into backgrounds/.
+async function importDroppedBackgroundPath(sourcePath) {
+  const text = String(sourcePath || '');
+  if (!text) return;
+  const base = text.split(/[\\/]/).pop() || text;
+  const ext = base.includes('.') ? base.split('.').pop().toLowerCase() : '';
+  if (!BACKGROUND_EXTENSIONS.includes(ext)) {
+    setBackgroundMessage('Choose a PNG, JPG, WebP or GIF image.', true);
+    return;
+  }
+  const bridge = window.cubesolver;
+  if (!bridge || typeof bridge.importBackgroundPath !== 'function') {
+    setBackgroundMessage('Drop images from Explorer in the CubeSolver desktop app.', true);
+    return;
+  }
+  let res;
+  try {
+    res = await bridge.importBackgroundPath(text, state.customization.background.image || '');
+  } catch (err) {
+    res = { ok: false, error: err?.message || String(err) };
+  }
+  if (!res || res.ok === false) {
+    setBackgroundMessage((res && res.error) || 'Could not import that image.', true);
+    return;
+  }
+  applyBackgroundResult(res.name);
+}
+
 function clearBackgroundImage() {
   setBackgroundMessage('');
   const bg = state.customization.background;
@@ -3605,6 +3636,7 @@ function bindEvents() {
 // Boot
 // ---------------------------------------------------------------------------
 async function init() {
+  initTauriShell({ isDrawerOpen, onDropBackgroundPath: importDroppedBackgroundPath });
   tooltips = createTooltips();
   initCube();
 

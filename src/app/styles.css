@@ -88,9 +88,9 @@ a { color: var(--accent); }
 ::-webkit-scrollbar-track { background: transparent; }
 
 /* ------------------------------------------------------------------ top bar
-   The top bar doubles as the window title bar in Electron: the blank areas
-   drag the window, while every control opts out with app-region: no-drag.
-   Padding on both sides keeps clear of the native window-controls overlay. */
+   The top bar doubles as the window title bar: in the desktop build it carries
+   data-tauri-drag-region (blank areas drag the window, controls opt out) and
+   custom caption buttons sit at the top right. */
 .topbar {
   position: sticky; top: 0; z-index: 40;
   background: var(--bg-top);
@@ -109,10 +109,39 @@ a { color: var(--accent); }
   max-width: 1560px; margin: 0 auto;
   min-height: var(--topbar-h);
   padding: 6px 16px;
-  padding-left: max(16px, calc(env(titlebar-area-x, 0px) + 12px));
-  padding-right: max(16px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 12px));
   display: flex; align-items: center; gap: 12px;
 }
+/* Reserve room for the three 46px caption buttons in the Tauri window. */
+html.is-tauri .topbar-inner { padding-right: 154px; }
+
+/* Custom window controls (Tauri frameless window on Windows). Hidden in the
+   browser build; the bridge adds .is-tauri to <html> when running in Tauri. */
+.window-controls { display: none; }
+html.is-tauri .window-controls {
+  position: fixed; top: 0; right: 0; z-index: 90;
+  display: flex; align-items: stretch; height: var(--topbar-h);
+  -webkit-app-region: no-drag; app-region: no-drag;
+}
+.win-btn {
+  width: 46px; height: 48px; padding: 0; margin: 0; flex: 0 0 auto;
+  display: inline-grid; place-items: center;
+  background: transparent; border: 0; border-radius: 0;
+  color: var(--muted); cursor: default;
+  transition: background-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+  -webkit-app-region: no-drag; app-region: no-drag;
+}
+.win-btn svg {
+  width: 10px; height: 10px; display: block; pointer-events: none;
+  fill: none; stroke: currentColor; stroke-width: 1.1;
+}
+.win-btn:hover { background: var(--elev); color: var(--text); }
+.win-btn:active { background: var(--inset); }
+.win-btn:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+.win-btn.win-close:hover { background: #C42B1C; color: #FFFFFF; }
+.win-btn.win-close:active { background: #A5261A; color: #FFFFFF; }
+.win-btn .ic-restore { display: none; }
+.win-btn.is-maximized .ic-maximize { display: none; }
+.win-btn.is-maximized .ic-restore { display: block; }
 .brand { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
 .brand-mark { width: 28px; height: 28px; flex: 0 0 auto; display: block; }
 .brand-text h1 { margin: 0; font-size: 17.5px; letter-spacing: -0.02em; line-height: 1.15; font-weight: 700; color: var(--text); }

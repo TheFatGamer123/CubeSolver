@@ -137,7 +137,9 @@ function makeClassList() {
       eq(isSafeBackgroundName(bad), false, `unsafe background name rejected: ${String(bad).slice(0, 24)}`);
     }
   }
-  eq(backgroundUrl('bg-abc.png'), `${BACKGROUND_SCHEME}://${BACKGROUND_HOST}/bg-abc.png`, 'background url');
+  eq(backgroundUrl('bg-abc.png'), 'http://cubesolver-bg.localhost/local/bg-abc.png', 'background url (Tauri Windows scheme origin)');
+  eq(BACKGROUND_SCHEME, 'cubesolver-bg', 'background scheme name');
+  eq(BACKGROUND_HOST, 'local', 'background host name');
   eq(backgroundUrl('a b.png'), '', 'unsafe url empty');
   eq(backgroundUrl('../secret.png'), '', 'traversal url empty');
   eq(backgroundUrl(''), '', 'empty url');
@@ -486,7 +488,7 @@ function makeClassList() {
     // Image mode: existing file loads through the protocol URL.
     apply({ background: { mode: 'image', image: 'bg-abc.png', fit: 'tile', position: 'bottom', brightness: 90 } });
     eq(body.dataset.bgMode, 'image', 'image bg mode dataset');
-    eq(media.style.backgroundImage, `url("${BACKGROUND_SCHEME}://${BACKGROUND_HOST}/bg-abc.png")`, 'image url uses protocol');
+    eq(media.style.backgroundImage, 'url("http://cubesolver-bg.localhost/local/bg-abc.png")', 'image url uses protocol');
     eq(media.style.backgroundRepeat, 'repeat', 'tile fit repeats');
     eq(media.style.backgroundSize, 'auto', 'tile fit uses natural size');
     eq(media.style.backgroundPosition, 'center bottom', 'position bottom applied');
@@ -495,7 +497,7 @@ function makeClassList() {
 
     // Re-applying adjustments for the same image keeps it (no fallback flash).
     apply({ background: { mode: 'image', image: 'bg-abc.png', fit: 'cover', position: 'top', brightness: 100, blur: 6 } });
-    eq(media.style.backgroundImage, `url("${BACKGROUND_SCHEME}://${BACKGROUND_HOST}/bg-abc.png")`, 'cached image stays applied');
+    eq(media.style.backgroundImage, 'url("http://cubesolver-bg.localhost/local/bg-abc.png")', 'cached image stays applied');
     eq(media.style.backgroundSize, 'cover', 'cover fit');
     eq(media.style.backgroundRepeat, 'no-repeat', 'cover does not repeat');
     eq(media.style.backgroundPosition, 'center top', 'position top');
@@ -526,7 +528,7 @@ function makeClassList() {
 
     // Another real image loads normally after the failures.
     apply({ background: { mode: 'image', image: 'bg-wall.webp' } });
-    eq(media.style.backgroundImage, `url("${BACKGROUND_SCHEME}://${BACKGROUND_HOST}/bg-wall.webp")`, 'second image loads');
+    eq(media.style.backgroundImage, 'url("http://cubesolver-bg.localhost/local/bg-wall.webp")', 'second image loads');
     eq(layer.classList.contains('is-fallback'), false, 'second image clears fallback');
 
     // Back to theme clears classes and hides the layer.

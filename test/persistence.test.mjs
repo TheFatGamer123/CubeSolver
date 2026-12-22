@@ -395,59 +395,89 @@ try {
   restoreGlobals();
 }
 
-// ----------------------------------------------------------- packaging config
+// ----------------------------------------------------- Tauri desktop packaging
 {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  eq(pkg.build.appId, 'com.thefatgamer123.cubesolver', 'builder appId');
-  eq(pkg.build.productName, 'CubeSolver', 'builder productName');
-  eq(pkg.build.directories.output, 'dist', 'builder output is dist/win-unpacked');
-  ok(Array.isArray(pkg.build.asarUnpack) && pkg.build.asarUnpack.some((p) => p.includes('node_modules/velopack')), 'Velopack native binaries unpacked outside asar');
-  eq(pkg.build.win.signExecutable, false, 'builder skips executable signing on v26');
-  ok(!('verifyUpdateCodeSignature' in pkg.build.win), 'electron-updater signature setting removed');
-  eq(pkg.build.win.target.length, 1, 'only one Windows target configured');
-  eq(pkg.build.win.target[0].target, 'dir', 'Windows target is unpacked directory only');
-  eq(pkg.build.win.target[0].arch, ['x64'], 'Windows x64 target');
-  ok(!('nsis' in pkg.build) && !('portable' in pkg.build) && !('publish' in pkg.build), 'NSIS, portable and electron-updater publish config removed');
-  eq(pkg.scripts['build:dir'], 'node build.mjs --minify && electron-builder --win --dir --publish never', 'build:dir script');
-  eq(pkg.scripts['pack:win'], 'npm run build:dir && node scripts/pack-velopack.mjs', 'pack:win script');
-  ok(!('dist' in pkg.scripts) && !('release' in pkg.scripts), 'legacy NSIS publish scripts removed');
-  ok(pkg.dependencies.velopack, 'velopack is a runtime dependency');
-  ok(!pkg.dependencies['electron-updater'], 'electron-updater removed');
-  ok(pkg.devDependencies['electron-builder'], 'electron-builder is a dev dependency');
-  ok(pkg.build.extraResources.some((r) => r.from === 'tnoodle' && r.to === 'tnoodle'), 'TNoodle runtime bundled outside asar');
+  const tauriConf = JSON.parse(fs.readFileSync(path.join(root, 'src-tauri', 'tauri.conf.json'), 'utf8'));
+  eq(tauriConf.productName, 'CubeSolver', 'Tauri productName');
+  eq(tauriConf.mainBinaryName, 'CubeSolver', 'Tauri main binary name');
+  eq(tauriConf.identifier, 'com.thefatgamer123.cubesolver', 'Tauri identifier');
+  eq(tauriConf.build.frontendDist, '../dist/web', 'Tauri embeds dist/web');
+  eq(tauriConf.bundle.active, false, 'Tauri bundler off; Velopack packages the app');
+  eq(tauriConf.bundle.windows.webviewInstallMode.type, 'skip', 'Velopack installs the WebView2 framework itself');
+  ok(Array.isArray(tauriConf.bundle.icon) && tauriConf.bundle.icon.some((p) => p.endsWith('icon.ico')), 'Windows icon configured');
+  const csp = tauriConf.app.security.csp;
+  ok(csp.includes("default-src 'self'"), 'CSP default-src is self only');
+  ok(csp.includes("script-src 'self' 'wasm-unsafe-eval'"), 'CSP allows the embedded WASM core without eval');
+  ok(csp.includes('http://cubesolver-bg.localhost'), 'CSP allows background images from the custom scheme');
+  ok(csp.includes("style-src 'self' 'unsafe-inline'"), 'CSP allows runtime theme style variables');
+  ok(csp.includes("connect-src 'self' ipc: http://ipc.localhost"), 'CSP allows Tauri IPC');
 
-  const packScript = fs.readFileSync(path.join(root, 'scripts', 'pack-velopack.mjs'), 'utf8');
-  ok(packScript.includes("'--packId', 'CubeSolver'"), 'pack script sets Pack ID');
-  ok(packScript.includes("pkg.version"), 'pack script uses package.json version');
-  ok(packScript.includes("'win-unpacked'"), 'pack script packs dist/win-unpacked');
-  ok(packScript.includes("'--mainExe', 'CubeSolver.exe'"), 'pack script sets Main Exe');
-  ok(packScript.includes("'icon.ico'"), 'pack script sets icon');
-  ok(packScript.includes("'releases'"), 'pack script outputs to releases/');
+  const cargo = fs.readFileSync(path.join(root, 'src-tauri', 'Cargo.toml'), 'utf8');
+  ok(/^name = "cubesolver"$/m.test(cargo), 'crate name');
+  ok(/^name = "cubesolver_lib"$/m.test(cargo), 'library crate name');
+  ok(/^name = "CubeSolver"$/m.test(cargo), 'binary name is CubeSolver');
+  ok(cargo.includes('tauri = { version = "2.13.1"'), 'Tauri 2 dependency');
+  ok(cargo.includes('tauri-plugin-single-instance'), 'single-instance plugin');
+  ok(cargo.includes('velopack = "1.3.39-g8d2844f"'), 'Velopack crate version');
+  ok(/default = \["tauri\/custom-protocol"\]/.test(cargo), 'custom-protocol feature enabled by default');
+  ok(cargo.includes('panic = "abort"') && cargo.includes('lto = true'), 'release profile tuned');
 
-  const main = fs.readFileSync(path.join(root, 'electron', 'main.cjs'), 'utf8');
-  ok(main.includes('VelopackApp.build()'), 'main runs Velopack startup hook');
-  const veloAt = main.indexOf('VelopackApp.build()');
-  const lockAt = main.indexOf('requestSingleInstanceLock');
-  const readyAt = main.indexOf('app.whenReady()');
-  ok(veloAt > 0 && lockAt > veloAt && readyAt > veloAt, 'Velopack startup hook runs before single-instance lock and window startup');
-  ok(main.includes('new GithubSource(UPDATE_REPO_URL'), 'update manager uses GitHub Releases');
-  ok(main.includes('checkForUpdates({ silent: true })'), 'automatic check stays quiet when offline');
-  ok(main.includes('waitExitThenApplyUpdate(pendingUpdate, true, true)'), 'restart-and-install hands the downloaded update to Velopack');
-  ok(main.includes("app.getPath('userData')"), 'storage rooted at app.getPath(userData)');
-  ok(main.includes("'updater.log'"), 'updater writes a short log in userData');
-  ok(/if \(!app\.isPackaged\) return;/.test(main), 'auto updater only initialises when packaged');
-  ok(!main.includes('require(\'electron-updater\')'), 'electron-updater no longer loaded');
-  ok(!main.includes("require('./preferences"), 'main has no legacy preference file store');
-  const preload = fs.readFileSync(path.join(root, 'electron', 'preload.cjs'), 'utf8');
-  for (const api of ['loadLibraryProgress', 'saveLibraryProgress', 'loadSettings', 'saveSettings', 'loadPreferences', 'savePreferences', 'loadTimerData', 'saveTimerData', 'loadTrainerData', 'saveTrainerData', 'loadUiState', 'saveUiState', 'flushStorage', 'checkForUpdates', 'restartAndInstall', 'onUpdateStatus']) {
-    ok(preload.includes(api), `preload exposes ${api}`);
+  const pathsRs = fs.readFileSync(path.join(root, 'src-tauri', 'src', 'paths.rs'), 'utf8');
+  ok(pathsRs.includes('pub const APP_DIR_NAME: &str = "CubeSolver";'), 'user data folder is %APPDATA%\\CubeSolver');
+  ok(pathsRs.includes('data_dir.join(APP_DIR_NAME)'), 'paths append CubeSolver to Tauri data_dir');
+  ok(pathsRs.includes('pub const BACKGROUNDS_DIR_NAME: &str = "backgrounds";'), 'backgrounds folder name');
+  ok(pathsRs.includes('pub const UPDATER_LOG_NAME: &str = "updater.log";'), 'updater log name');
+  const userDirFn = (pathsRs.match(/pub fn user_data_dir_from[\s\S]*?\n\}/) || [''])[0];
+  ok(userDirFn.length > 0 && !userDirFn.includes('com.thefatgamer123'), 'never uses the identifier data folder');
+
+  const libRs = fs.readFileSync(path.join(root, 'src-tauri', 'src', 'lib.rs'), 'utf8');
+  ok(libRs.includes('velopack::VelopackApp::build()'), 'Velopack startup hook');
+  ok(libRs.includes('set_app_user_model_id(APP_ID)'), 'Velopack AppUserModelID');
+  const veloAt = libRs.indexOf('run_velopack_startup();');
+  const singleAt = libRs.indexOf('tauri_plugin_single_instance::init');
+  ok(veloAt > 0 && singleAt > veloAt, 'Velopack startup hook runs before the single-instance plugin and window startup');
+  ok(libRs.includes('app.path().data_dir()'), 'storage rooted at Tauri data_dir');
+  ok(libRs.includes('paths::user_data_dir_from(&data_dir)'), 'storage uses the CubeSolver folder helper');
+  ok(!libRs.includes('.app_data_dir('), 'Tauri identifier app_data_dir is never used for storage');
+  ok(libRs.includes('.decorations(false)'), 'frameless window for the custom titlebar');
+  ok(libRs.includes('.zoom_hotkeys_enabled(false)'), 'Ctrl+wheel zoom hotkeys disabled');
+  ok(libRs.includes('.browser_accelerator_keys(false)'), 'browser accelerator keys disabled');
+  ok(libRs.includes('.devtools(false)'), 'devtools disabled');
+  ok(libRs.includes('.on_navigation(') && libRs.includes('.on_new_window('), 'external navigation stays out of the app window');
+
+  const updaterRs = fs.readFileSync(path.join(root, 'src-tauri', 'src', 'updater.rs'), 'utf8');
+  ok(updaterRs.includes('https://github.com/TheFatGamer123/CubeSolver'), 'updates read the GitHub Releases feed');
+  ok(updaterRs.includes('GithubSource::new(UPDATE_REPO_URL'), 'Velopack GitHub source');
+  ok(updaterRs.includes('wait_exit_then_apply_updates(asset, true, true'), 'restart-and-install hands the update to Velopack');
+  ok(updaterRs.includes('start_auto_check'), 'automatic update check on startup');
+  ok(updaterRs.includes('pub const UPDATER_STATUS_EVENT: &str = "updater:status"'), 'update status event name');
+  ok(updaterRs.includes('"updater.log"') || updaterRs.includes('updater_log_path'), 'updater writes updater.log in user data');
+  ok(updaterRs.includes('Starting CubeSolver {} (packaged={packaged}).'), 'updater log includes startup line');
+  ok(updaterRs.includes('"Updater unavailable: {err}"'), 'unpacked builds keep the updater quiet');
+  ok(/if packaged \{/.test(updaterRs), 'updater manager only initialises when packaged');
+
+  const bridge = fs.readFileSync(path.join(root, 'src', 'app', 'tauri-bridge.js'), 'utf8');
+  const apiMethods = [
+    'nextScramble', 'loadLibraryProgress', 'saveLibraryProgress', 'loadSettings', 'saveSettings',
+    'loadPreferences', 'savePreferences', 'loadTimerData', 'saveTimerData', 'loadTrainerData',
+    'saveTrainerData', 'loadUiState', 'saveUiState', 'flushStorage', 'chooseBackground',
+    'importBackgroundFile', 'importBackgroundPath', 'removeBackground', 'openDataFolder',
+    'exportThemePreset', 'importThemePreset', 'getUpdateState', 'checkForUpdates',
+    'restartAndInstall', 'onUpdateStatus', 'openExternalUrl',
+  ];
+  for (const api of apiMethods) ok(bridge.includes(`${api}:`), `bridge exposes ${api}`);
+  for (const key of ['library-progress', 'settings', 'preferences', 'timer', 'trainerData', 'ui-state']) {
+    ok(bridge.includes(`'${key}'`), `bridge store key ${key}`);
   }
-  ok(main.includes("ipcMain.handle('timer:load'"), 'main handles timer:load');
-  ok(main.includes("ipcMain.handle('timer:save'"), 'main handles timer:save');
-  ok(main.includes("ipcMain.handle('trainer:load'"), 'main handles trainer:load');
-  ok(main.includes("ipcMain.handle('trainer:save'"), 'main handles trainer:save');
+  ok(bridge.includes("listen('updater:status'"), 'bridge listens for updater:status');
+  ok(bridge.includes("document.documentElement.classList.add('is-tauri')"), 'bridge marks Tauri runtime for caption CSS');
+  ok(!/from ['"](electron|node:)/.test(bridge) && !bridge.includes('require('), 'renderer bridge has no Node/Electron imports');
+
+  ok(pkg.productName === 'CubeSolver', 'package productName');
   const gitignore = fs.readFileSync(path.join(root, '.gitignore'), 'utf8');
   ok(/^releases\/$/m.test(gitignore), 'releases/ ignored by git');
+  ok(/^src-tauri\/target\/$/m.test(gitignore), 'Rust target/ ignored by git');
   ok(fs.existsSync(path.join(root, '.github', 'workflows', 'release.yml')), 'release workflow exists');
   const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'release.yml'), 'utf8');
   ok(/tags:\s*\n\s*- 'v\*'/.test(workflow), 'workflow triggers on v* tags');
@@ -468,6 +498,16 @@ try {
   const packAt = workflow.indexOf('scripts/pack-velopack.mjs');
   const uploadAt = workflow.indexOf('vpk upload github');
   ok(downloadAt > 0 && packAt > downloadAt && uploadAt > packAt, 'workflow downloads previous feed, packs, then uploads');
+
+  // Phase 4 replaces the remaining Electron build/pack script assertions
+  // when the Tauri release build and vpk staging become the default path.
+  const packScript = fs.readFileSync(path.join(root, 'scripts', 'pack-velopack.mjs'), 'utf8');
+  ok(packScript.includes("'--packId', 'CubeSolver'"), 'pack script sets Pack ID');
+  ok(packScript.includes("pkg.version"), 'pack script uses package.json version');
+  ok(packScript.includes("'win-unpacked'"), 'pack script packs the staged unpacked app');
+  ok(packScript.includes("'--mainExe', 'CubeSolver.exe'"), 'pack script sets Main Exe');
+  ok(packScript.includes("'icon.ico'"), 'pack script sets icon');
+  ok(packScript.includes("'releases'"), 'pack script outputs to releases/');
 }
 
 console.log(`persistence tests passed (${checks} checks)`);

@@ -190,10 +190,15 @@ export function isSafeBackgroundName(name) {
   return BACKGROUND_EXTENSIONS.includes(ext);
 }
 
-/** URL used by the cubesolver-bg:// protocol handler. Only a basename is sent. */
+/** URL used by the background protocol handler. Only a basename is sent.
+ *
+ * On Windows, Tauri serves the custom `cubesolver-bg` scheme through WebView2
+ * as `http://cubesolver-bg.localhost/<host>/<name>` (useHttpsScheme stays
+ * false so this origin never changes). The Rust handler in background.rs
+ * validates the scheme, host and basename just like the old Electron handler. */
 export function backgroundUrl(name) {
   if (!isSafeBackgroundName(name)) return '';
-  return `${BACKGROUND_SCHEME}://${BACKGROUND_HOST}/${encodeURIComponent(name)}`;
+  return `http://${BACKGROUND_SCHEME}.localhost/${BACKGROUND_HOST}/${encodeURIComponent(name)}`;
 }
 
 export function defaultBackground() {
