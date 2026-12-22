@@ -7,7 +7,9 @@
 'use strict';
 
 const { app, BrowserWindow, Menu, shell, ipcMain } = require('electron');
+const fs = require('node:fs');
 const path = require('node:path');
+const { VelopackApp, UpdateManager, GithubSource } = require('velopack');
 const { createStorage } = require('./storage.cjs');
 const { TnoodleScrambler } = require('./scramble-service.cjs');
 
@@ -19,14 +21,70 @@ const MIN_HEIGHT = 640;
 const TITLEBAR_COLOR = '#0F1113';
 const TITLEBAR_SYMBOL_COLOR = '#E5E7EB';
 const TITLEBAR_HEIGHT = 48;
+const UPDATE_REPO_URL = 'https://github.com/TheFatGamer123/CubeSolver';
 
 // Keep the userData folder (settings, window state) stable in dev and packaged runs.
 app.setName(APP_NAME);
 
+// ---------------------------------------------------------------------------
+// Velopack startup hook (install/update/uninstall handling)
+// ---------------------------------------------------------------------------
+// Keep a short updater log next to the app's userData so update problems can
+// be diagnosed without console access. Never touch it in development.
+const UPDATER_LOG_FILE = path.join(app.getPath('userData'), 'updater.log');
+let updaterLogReady = false;
+
+function initUpdaterLog() {
+  if (updaterLogReady || !app.isPackaged) return;
+  updaterLogReady = true;
+  try {
+    fs.mkdirSync(path.dirname(UPDATER_LOG_FILE), { recursive: true });
+    try {
+      if (fs.statSync(UPDATER_LOG_FILE).size > 512 * 1024) {
+        const backup = `${UPDATER_LOG_FILE}.old`;
+        fs.rmSync(backup, { force: true });
+        fs.renameSync(UPDATER_LOG_FILE, backup);
+      }
+    } catch {
+      // No existing log yet, or rotation failed; appending still works.
+    }
+  } catch (err) {
+    console.warn('Could not prepare updater log:', err && err.message ? err.message : err);
+  }
+}
+
+function logUpdater(message) {
+  const line = `[${new Date().toISOString()}] ${message}`;
+  console.log(`[updater] ${message}`);
+  if (!app.isPackaged) return;
+  initUpdaterLog();
+  if (!updaterLogReady) return;
+  try {
+    fs.appendFileSync(UPDATER_LOG_FILE, `${line}\n`, 'utf8');
+  } catch {
+    // Logging must never interfere with the app.
+  }
+}
+
+// This must run before any other startup work. Velopack handles its command
+// line hooks (install, update, uninstall) here and may exit the process.
+try {
+  VelopackApp.build()
+    .setLogger((level, message) => logUpdater(`[velopack:${level}] ${message}`))
+    .run();
+} catch (err) {
+  // A dev checkout or unusual environment should still open normally.
+  console.warn('Velopack startup hook failed:', err && err.message ? err.message : err);
+}
+
 let mainWindow = null;
 let scrambler = null;
 let storage = null;
-let autoUpdater = null;
+let updateManager = null;
+let pendingUpdate = null;
+let updateCheckPromise = null;
+let updateDownloadPromise = null;
+let applyingUpdate = false;
 let updaterState = { state: 'idle', version: '', percent: 0, message: '' };
 
 const gotLock = app.requestSingleInstanceLock();
@@ -44,6 +102,7 @@ if (!gotLock) {
     app.setAppUserModelId(APP_ID);
     Menu.setApplicationMenu(null);
     storage = createStorage(app.getPath('userData'));
+    logUpdater(`Starting CubeSolver ${app.getVersion()} (packaged=${app.isPackaged}).`);
 
     // Official WCA scrambler: bundled jar + trimmed Java runtime, kept outside
     // app.asar (resources/tnoodle when packaged, ./tnoodle in development).
@@ -276,8 +335,12 @@ function createMainWindow() {
 }
 
 // ---------------------------------------------------------------------------
-// Auto-updates (packaged builds only)
+// Auto-updates (packaged Velopack installs only)
 // ---------------------------------------------------------------------------
+function errorText(err) {
+  return err && err.message ? err.message : String(err);
+}
+
 function updaterSnapshot() {
   return { ...updaterState };
 }
@@ -290,69 +353,191 @@ function broadcastUpdaterStatus(patch) {
   }
 }
 
-function registerUpdaterIpc() {
-  ipcMain.handle('updater:get-state', () => ({ ok: true, state: updaterSnapshot(), packaged: app.isPackaged }));
-  ipcMain.handle('updater:check', async () => {
-    if (!app.isPackaged || !autoUpdater) return { ok: false, unavailable: true };
+function updaterCurrentVersion() {
+  if (updateManager) {
     try {
-      await autoUpdater.checkForUpdates();
-      return { ok: true };
-    } catch (err) {
-      return { ok: false, error: err && err.message ? err.message : String(err) };
+      const version = updateManager.getCurrentVersion();
+      if (version) return version;
+    } catch {
+      // Fall back to Electron's packaged version.
     }
+  }
+  return app.getVersion();
+}
+
+function updaterTargetVersion(update) {
+  if (!update) return '';
+  if (update.TargetFullRelease && update.TargetFullRelease.Version) return update.TargetFullRelease.Version;
+  return update.Version || '';
+}
+
+function registerUpdaterIpc() {
+  ipcMain.handle('updater:get-state', () => ({
+    ok: true,
+    state: updaterSnapshot(),
+    packaged: app.isPackaged,
+  }));
+
+  ipcMain.handle('updater:check', async () => {
+    if (!app.isPackaged || !updateManager) return { ok: false, unavailable: true };
+    return checkForUpdates({ silent: false });
   });
+
   ipcMain.handle('updater:restart-and-install', () => {
-    if (!app.isPackaged || !autoUpdater) return { ok: false, unavailable: true };
-    // Run the already-downloaded installer silently and relaunch once it
-    // finishes, so the update is a single close-and-reopen instead of a second
-    // visible installer step after the app exits.
-    setImmediate(() => autoUpdater.quitAndInstall(true, true));
+    if (!app.isPackaged || !updateManager) return { ok: false, unavailable: true };
+    if (!pendingUpdate) return { ok: false, error: 'No update is ready to install.' };
+    if (applyingUpdate) return { ok: true };
+    applyingUpdate = true;
+    const version = updaterTargetVersion(pendingUpdate);
+    logUpdater(`Applying update${version ? ` ${version}` : ''} and restarting…`);
+    broadcastUpdaterStatus({
+      state: 'applying', version, percent: 100, message: 'Applying update and restarting…',
+    });
+
+    // The renderer flushes and awaits every userData store before invoking
+    // this handler. Save window geometry and stop the bundled Java worker so
+    // nothing holds files open inside the folder Velopack is about to swap.
+    try {
+      if (mainWindow && !mainWindow.isDestroyed()) saveWindowState(mainWindow);
+    } catch {
+      // Window geometry is best-effort.
+    }
+    try {
+      if (scrambler && typeof scrambler.terminate === 'function') scrambler.terminate();
+      else if (scrambler) scrambler.dispose();
+    } catch {
+      // The worker may already have exited.
+    }
+    scrambler = null;
+
+    try {
+      // silent = no updater window, restart = relaunch automatically.
+      updateManager.waitExitThenApplyUpdate(pendingUpdate, true, true);
+    } catch (err) {
+      const message = errorText(err);
+      applyingUpdate = false;
+      logUpdater(`Could not launch the updater: ${message}`);
+      broadcastUpdaterStatus({ state: 'error', version, percent: 100, message });
+      return { ok: false, error: message };
+    }
+
+    logUpdater('Velopack updater started; exiting so the update can be applied.');
+    // Exit directly instead of app.quit(): this bypasses window-all-closed,
+    // before-quit and will-quit work that could delay the folder swap.
+    setTimeout(() => app.exit(0), 300);
     return { ok: true };
   });
 }
 
+async function checkForUpdates({ silent = false } = {}) {
+  if (!updateManager) return { ok: false, unavailable: true };
+  if (updateDownloadPromise) return { ok: true };
+  if (pendingUpdate) {
+    broadcastUpdaterStatus({
+      state: 'downloaded', version: updaterTargetVersion(pendingUpdate), percent: 100, message: '',
+    });
+    return { ok: true };
+  }
+  if (updateCheckPromise) return updateCheckPromise;
+
+  const run = (async () => {
+    logUpdater('Checking for updates…');
+    if (!silent) broadcastUpdaterStatus({ state: 'checking', version: '', percent: 0, message: '' });
+    try {
+      const info = await updateManager.checkForUpdatesAsync();
+      if (!info || !info.TargetFullRelease) {
+        const version = updaterCurrentVersion();
+        logUpdater(`No updates available (current ${version}).`);
+        broadcastUpdaterStatus({ state: 'not-available', version, percent: 0, message: '' });
+        return { ok: true };
+      }
+      const version = updaterTargetVersion(info);
+      logUpdater(`Update ${version} available.`);
+      pendingUpdate = info;
+      broadcastUpdaterStatus({ state: 'available', version, percent: 0, message: '' });
+      startUpdateDownload(info);
+      return { ok: true };
+    } catch (err) {
+      // Offline or GitHub unreachable: stay quiet on launch and keep the app
+      // usable. Manual checks still report the failure in Settings.
+      const message = errorText(err);
+      logUpdater(`Update check failed: ${message}`);
+      if (!silent) broadcastUpdaterStatus({ state: 'error', version: '', percent: 0, message });
+      return { ok: false, error: message };
+    }
+  })();
+  updateCheckPromise = run;
+  try {
+    return await run;
+  } finally {
+    if (updateCheckPromise === run) updateCheckPromise = null;
+  }
+}
+
+function startUpdateDownload(info) {
+  if (!updateManager || !info) return Promise.resolve({ ok: false });
+  if (updateDownloadPromise) return updateDownloadPromise;
+  const version = updaterTargetVersion(info);
+  let lastPercent = -1;
+  const onProgress = (percent) => {
+    const raw = Number(percent);
+    const value = Number.isFinite(raw) ? Math.max(0, Math.min(100, Math.round(raw))) : 0;
+    if (value === lastPercent) return;
+    lastPercent = value;
+    broadcastUpdaterStatus({ state: 'downloading', version, percent: value, message: '' });
+  };
+  const run = (async () => {
+    try {
+      logUpdater(`Downloading update ${version}…`);
+      broadcastUpdaterStatus({ state: 'downloading', version, percent: 0, message: '' });
+      await updateManager.downloadUpdateAsync(info, onProgress);
+      pendingUpdate = info;
+      logUpdater(`Update ${version} downloaded and ready to install.`);
+      broadcastUpdaterStatus({ state: 'downloaded', version, percent: 100, message: '' });
+      return { ok: true };
+    } catch (err) {
+      const message = errorText(err);
+      pendingUpdate = null;
+      logUpdater(`Update download failed: ${message}`);
+      broadcastUpdaterStatus({ state: 'error', version, percent: 0, message });
+      return { ok: false, error: message };
+    } finally {
+      if (updateDownloadPromise === run) updateDownloadPromise = null;
+    }
+  })();
+  updateDownloadPromise = run;
+  return run;
+}
+
 function initAutoUpdater() {
   if (!app.isPackaged) return;
-  let updater;
   try {
-    ({ autoUpdater: updater } = require('electron-updater'));
+    // Velopack's GitHub source reads the feed assets published by
+    // `vpk upload github` and prefers delta packages when available.
+    updateManager = new UpdateManager(new GithubSource(UPDATE_REPO_URL, undefined, false));
   } catch (err) {
-    console.warn('Auto-updater unavailable:', err && err.message ? err.message : err);
+    // Running the unpacked folder outside a Velopack install has no update
+    // location; stay quiet and leave the app fully functional.
+    logUpdater(`Updater unavailable: ${errorText(err)}`);
     return;
   }
-  autoUpdater = updater;
-  // Keep electron-updater quiet; the app only logs short, human-readable lines.
-  updater.logger = null;
-  updater.autoDownload = true;
-  updater.autoInstallOnAppQuit = true;
 
-  updater.on('checking-for-update', () => broadcastUpdaterStatus({ state: 'checking', message: '' }));
-  updater.on('update-available', (info) => broadcastUpdaterStatus({
-    state: 'available', version: info && info.version ? info.version : '', percent: 0, message: '',
-  }));
-  updater.on('update-not-available', (info) => broadcastUpdaterStatus({
-    state: 'not-available', version: info && info.version ? info.version : app.getVersion(), percent: 0, message: '',
-  }));
-  updater.on('download-progress', (progress) => {
-    const percent = Number(progress && progress.percent);
-    broadcastUpdaterStatus({
-      state: 'downloading',
-      percent: Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : 0,
-      transferred: Number(progress && progress.transferred) || 0,
-      total: Number(progress && progress.total) || 0,
-      message: '',
-    });
-  });
-  updater.on('update-downloaded', (info) => broadcastUpdaterStatus({
-    state: 'downloaded', version: info && info.version ? info.version : '', percent: 100, message: '',
-  }));
-  updater.on('error', (err) => {
-    // Offline/network failures are expected; keep the log short and never
-    // interrupt the user with an update error dialog.
-    console.warn('Update check failed:', err && err.message ? err.message : err);
-    broadcastUpdaterStatus({ state: 'error', message: err && err.message ? err.message : String(err) });
-  });
+  // An update downloaded earlier (for example before an interrupted restart)
+  // is offered immediately instead of being downloaded again.
+  try {
+    const pending = updateManager.getUpdatePendingRestart();
+    if (pending) {
+      pendingUpdate = pending;
+      broadcastUpdaterStatus({
+        state: 'downloaded', version: updaterTargetVersion(pending), percent: 100, message: '',
+      });
+      return;
+    }
+  } catch (err) {
+    logUpdater(`Could not read pending update: ${errorText(err)}`);
+  }
 
-  // Automatic check on launch. Errors are emitted through the listener above.
-  updater.checkForUpdates().catch(() => {});
+  // Automatic check on launch. Offline/network failures are logged quietly
+  // and never change the visible update state.
+  checkForUpdates({ silent: true }).catch(() => {});
 }

@@ -153,6 +153,28 @@ class TnoodleScrambler {
     this._kill();
     this._failAll(new Error('TNoodle stopped.'));
   }
+
+  // Stop the worker right away. Velopack swaps the app folder as soon as this
+  // process exits, so a lingering java.exe must not keep files open.
+  terminate() {
+    const proc = this.proc;
+    this.proc = null;
+    this.ready = false;
+    if (proc) {
+      try {
+        proc.stdin.write('quit\n');
+        proc.stdin.end();
+      } catch {
+        // Process is already gone.
+      }
+      try {
+        proc.kill();
+      } catch {
+        // Already exited.
+      }
+    }
+    this._failAll(new Error('TNoodle stopped.'));
+  }
 }
 
 module.exports = { TnoodleScrambler };

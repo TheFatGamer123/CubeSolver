@@ -173,6 +173,8 @@ function updateStatusLabel(status = state.update) {
       return `Downloading update${status.version ? ` v${status.version}` : ''}… ${Math.round(status.percent || 0)}%`;
     case 'downloaded':
       return `Update${status.version ? ` v${status.version}` : ''} is ready. Restart to install it.`;
+    case 'applying':
+      return 'Applying update and restarting…';
     case 'not-available':
       return `You're up to date${status.version ? ` (v${status.version})` : ''}.`;
     case 'error':
@@ -188,30 +190,33 @@ function renderUpdateToast() {
   const toast = els.updateToast;
   if (!toast) return;
   const u = state.update;
-  const eligible = u.state === 'available' || u.state === 'downloading' || u.state === 'downloaded';
-  if (!eligible || (state.updateDismissed && u.state !== 'downloaded')) {
+  const applying = u.state === 'applying';
+  const eligible = u.state === 'available' || u.state === 'downloading' || u.state === 'downloaded' || applying;
+  if (!eligible || (state.updateDismissed && u.state !== 'downloaded' && !applying)) {
     toast.hidden = true;
     return;
   }
-  if (u.state === 'downloaded') state.updateDismissed = false;
+  if (u.state === 'downloaded' || applying) state.updateDismissed = false;
   const pct = Math.max(0, Math.min(100, Number(u.percent) || 0));
   const versionLabel = u.version ? `v${u.version}` : 'A new version';
   if (els.updateTitle) {
-    els.updateTitle.textContent = u.state === 'downloaded' ? 'Update ready'
-      : u.state === 'downloading' ? 'Downloading update' : 'Update available';
+    els.updateTitle.textContent = applying ? 'Applying update'
+      : u.state === 'downloaded' ? 'Update ready'
+        : u.state === 'downloading' ? 'Downloading update' : 'Update available';
   }
   if (els.updateText) {
-    els.updateText.textContent = u.state === 'downloaded'
-      ? `CubeSolver ${versionLabel} is ready to install. Restart to finish updating.`
-      : u.state === 'downloading'
-        ? `CubeSolver ${versionLabel} is downloading in the background — ${Math.round(pct)}%.`
-        : `CubeSolver ${versionLabel} is available. It will download in the background.`;
+    els.updateText.textContent = applying ? 'Applying update and restarting…'
+      : u.state === 'downloaded'
+        ? `CubeSolver ${versionLabel} is ready to install. Restart to finish updating.`
+        : u.state === 'downloading'
+          ? `CubeSolver ${versionLabel} is downloading in the background — ${Math.round(pct)}%.`
+          : `CubeSolver ${versionLabel} is available. It will download in the background.`;
   }
   if (els.updateTrack) {
     els.updateTrack.hidden = u.state === 'available';
     els.updateTrack.setAttribute('aria-hidden', 'true');
   }
-  if (els.updateFill) els.updateFill.style.width = `${u.state === 'downloaded' ? 100 : pct}%`;
+  if (els.updateFill) els.updateFill.style.width = `${u.state === 'downloaded' || applying ? 100 : pct}%`;
   if (els.updateInstall) {
     els.updateInstall.hidden = u.state !== 'downloaded';
     if (u.state === 'downloaded' && !state.restartingUpdate) {
@@ -219,6 +224,8 @@ function renderUpdateToast() {
       els.updateInstall.textContent = 'Restart & Update';
     }
   }
+  if (els.updateLater) els.updateLater.disabled = applying;
+  if (els.updateClose) els.updateClose.disabled = applying;
   toast.hidden = false;
 }
 
@@ -273,8 +280,10 @@ async function restartAndInstallUpdate() {
   state.restartingUpdate = true;
   if (els.updateInstall) {
     els.updateInstall.disabled = true;
-    els.updateInstall.textContent = 'Restarting…';
+    els.updateInstall.textContent = 'Applying update…';
   }
+  // Let the brief applying label paint before the stores are flushed.
+  await nextPaint();
   await flushAllSaves();
   try {
     const res = await bridge.restartAndInstall();
@@ -285,6 +294,11 @@ async function restartAndInstallUpdate() {
     if (els.updateInstall) {
       els.updateInstall.disabled = false;
       els.updateInstall.textContent = 'Restart & Update';
+    }
+    if (state.update.state === 'applying') {
+      applyUpdateStatus({
+        state: 'error', version: state.update.version, percent: 100, message: err?.message || String(err),
+      });
     }
   }
 }

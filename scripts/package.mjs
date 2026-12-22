@@ -46,8 +46,10 @@ const appPaths = await packager({
   appVersion: pkg.version,
   buildVersion: pkg.version,
   icon: path.join(root, 'electron', 'assets', 'icon.ico'),
-  asar: true,
-  prune: false,
+  asar: { unpack: '**/*.node' },
+  // Only production dependencies are needed at runtime (velopack and its
+  // native loader); prune drops the build-only devDependencies.
+  prune: true,
   // The official TNoodle jar + trimmed Java runtime live next to app.asar
   // (resources/tnoodle) so the child process can run them directly.
   extraResource: [path.join(root, 'tnoodle')],
@@ -65,13 +67,14 @@ const appPaths = await packager({
   // Only the runtime needs to ship: package.json, the desktop shell, the
   // renderer page and the built bundle. Everything else is build-time only.
   ignore: [
-    /[\\/]node_modules([\\/]|$)/,
     /[\\/]rust([\\/]|$)/,
     /[\\/]src([\\/]|$)/,
     /[\\/]test([\\/]|$)/,
     /[\\/]tools([\\/]|$)/,
     /[\\/]scripts([\\/]|$)/,
     /[\\/]release([\\/]|$)/,
+    /[\\/]releases([\\/]|$)/,
+    /[\\/]dist[\\/]win-unpacked([\\/]|$)/,
     /[\\/]tnoodle([\\/]|$)/,
     /[\\/]build\.mjs$/,
     /[\\/]package-lock\.json$/,

@@ -391,25 +391,43 @@ try {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   eq(pkg.build.appId, 'com.thefatgamer123.cubesolver', 'builder appId');
   eq(pkg.build.productName, 'CubeSolver', 'builder productName');
-  eq(pkg.build.directories.output, 'release', 'builder output does not collide with dist/');
+  eq(pkg.build.directories.output, 'dist', 'builder output is dist/win-unpacked');
+  ok(Array.isArray(pkg.build.asarUnpack) && pkg.build.asarUnpack.some((p) => p.includes('node_modules/velopack')), 'Velopack native binaries unpacked outside asar');
   eq(pkg.build.win.signExecutable, false, 'builder skips executable signing on v26');
-  eq(pkg.build.win.verifyUpdateCodeSignature, false, 'builder skips update signature verification on v26');
-  ok(pkg.build.win.target.some((t) => t.target === 'nsis'), 'NSIS target configured');
-  ok(pkg.build.win.target.some((t) => t.target === 'portable'), 'portable target configured');
-  eq(pkg.build.nsis.oneClick, true, 'NSIS oneClick');
-  eq(pkg.build.nsis.perMachine, false, 'NSIS per-user install');
-  eq(pkg.build.nsis.deleteAppDataOnUninstall, false, 'NSIS keeps learned progress on uninstall');
-  eq(pkg.build.publish, [{ provider: 'github', owner: 'TheFatGamer123', repo: 'CubeSolver', releaseType: 'release' }], 'GitHub publish config');
-  eq(pkg.scripts.dist, 'electron-builder --win --publish never', 'dist script');
-  eq(pkg.scripts.release, 'electron-builder --win --publish always', 'release script');
-  ok(pkg.dependencies['electron-updater'], 'electron-updater is a runtime dependency');
+  ok(!('verifyUpdateCodeSignature' in pkg.build.win), 'electron-updater signature setting removed');
+  eq(pkg.build.win.target.length, 1, 'only one Windows target configured');
+  eq(pkg.build.win.target[0].target, 'dir', 'Windows target is unpacked directory only');
+  eq(pkg.build.win.target[0].arch, ['x64'], 'Windows x64 target');
+  ok(!('nsis' in pkg.build) && !('portable' in pkg.build) && !('publish' in pkg.build), 'NSIS, portable and electron-updater publish config removed');
+  eq(pkg.scripts['build:dir'], 'node build.mjs --minify && electron-builder --win --dir --publish never', 'build:dir script');
+  eq(pkg.scripts['pack:win'], 'npm run build:dir && node scripts/pack-velopack.mjs', 'pack:win script');
+  ok(!('dist' in pkg.scripts) && !('release' in pkg.scripts), 'legacy NSIS publish scripts removed');
+  ok(pkg.dependencies.velopack, 'velopack is a runtime dependency');
+  ok(!pkg.dependencies['electron-updater'], 'electron-updater removed');
   ok(pkg.devDependencies['electron-builder'], 'electron-builder is a dev dependency');
   ok(pkg.build.extraResources.some((r) => r.from === 'tnoodle' && r.to === 'tnoodle'), 'TNoodle runtime bundled outside asar');
 
+  const packScript = fs.readFileSync(path.join(root, 'scripts', 'pack-velopack.mjs'), 'utf8');
+  ok(packScript.includes("'--packId', 'CubeSolver'"), 'pack script sets Pack ID');
+  ok(packScript.includes("pkg.version"), 'pack script uses package.json version');
+  ok(packScript.includes("'win-unpacked'"), 'pack script packs dist/win-unpacked');
+  ok(packScript.includes("'--mainExe', 'CubeSolver.exe'"), 'pack script sets Main Exe');
+  ok(packScript.includes("'icon.ico'"), 'pack script sets icon');
+  ok(packScript.includes("'releases'"), 'pack script outputs to releases/');
+
   const main = fs.readFileSync(path.join(root, 'electron', 'main.cjs'), 'utf8');
+  ok(main.includes('VelopackApp.build()'), 'main runs Velopack startup hook');
+  const veloAt = main.indexOf('VelopackApp.build()');
+  const lockAt = main.indexOf('requestSingleInstanceLock');
+  const readyAt = main.indexOf('app.whenReady()');
+  ok(veloAt > 0 && lockAt > veloAt && readyAt > veloAt, 'Velopack startup hook runs before single-instance lock and window startup');
+  ok(main.includes('new GithubSource(UPDATE_REPO_URL'), 'update manager uses GitHub Releases');
+  ok(main.includes('checkForUpdates({ silent: true })'), 'automatic check stays quiet when offline');
+  ok(main.includes('waitExitThenApplyUpdate(pendingUpdate, true, true)'), 'restart-and-install hands the downloaded update to Velopack');
   ok(main.includes("app.getPath('userData')"), 'storage rooted at app.getPath(userData)');
+  ok(main.includes("'updater.log'"), 'updater writes a short log in userData');
   ok(/if \(!app\.isPackaged\) return;/.test(main), 'auto updater only initialises when packaged');
-  ok(main.includes('autoUpdater.quitAndInstall(true, true)'), 'restart-and-install runs the downloaded installer silently and relaunches once');
+  ok(!main.includes('require(\'electron-updater\')'), 'electron-updater no longer loaded');
   ok(!main.includes("require('./preferences"), 'main has no legacy preference file store');
   const preload = fs.readFileSync(path.join(root, 'electron', 'preload.cjs'), 'utf8');
   for (const api of ['loadLibraryProgress', 'saveLibraryProgress', 'loadSettings', 'saveSettings', 'loadPreferences', 'savePreferences', 'loadTimerData', 'saveTimerData', 'loadUiState', 'saveUiState', 'flushStorage', 'checkForUpdates', 'restartAndInstall', 'onUpdateStatus']) {
@@ -417,6 +435,8 @@ try {
   }
   ok(main.includes("ipcMain.handle('timer:load'"), 'main handles timer:load');
   ok(main.includes("ipcMain.handle('timer:save'"), 'main handles timer:save');
+  const gitignore = fs.readFileSync(path.join(root, '.gitignore'), 'utf8');
+  ok(/^releases\/$/m.test(gitignore), 'releases/ ignored by git');
   ok(fs.existsSync(path.join(root, '.github', 'workflows', 'release.yml')), 'release workflow exists');
   const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'release.yml'), 'utf8');
   ok(/tags:\s*\n\s*- 'v\*'/.test(workflow), 'workflow triggers on v* tags');
@@ -425,12 +445,18 @@ try {
   ok(workflow.includes('actions/setup-node@v7'), 'workflow setup-node v7');
   ok(workflow.includes('node-version: 24'), 'workflow Node 24');
   ok(workflow.includes('npm ci'), 'workflow npm ci');
-  ok(workflow.includes('npx electron-builder --win --publish always'), 'workflow publishes via electron-builder');
+  ok(workflow.includes('dotnet tool install -g vpk'), 'workflow installs Velopack CLI');
+  ok(workflow.includes('vpk download github'), 'workflow downloads previous Velopack release');
+  ok(workflow.includes('scripts/pack-velopack.mjs'), 'workflow packs with vpk');
+  ok(workflow.includes('vpk upload github'), 'workflow uploads with vpk');
+  ok(workflow.includes('--publish'), 'workflow publishes release');
   ok(workflow.includes('GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}'), 'workflow passes GitHub token');
-  const draftAt = workflow.indexOf('gh release create "$tag" --draft');
-  const uploadAt = workflow.indexOf('npx electron-builder --win --publish always');
-  const publishAt = workflow.indexOf('gh release edit "$tag" --draft=false');
-  ok(draftAt > 0 && uploadAt > draftAt && publishAt > uploadAt, 'workflow pre-creates one draft release, uploads to it, then publishes it');
+  ok(/v0\.2\.x/.test(workflow) && /Setup\.exe/.test(workflow), 'workflow release notes explain one-time Setup.exe switch for old NSIS users');
+  ok(!workflow.includes('npx electron-builder --win --publish always'), 'workflow no longer publishes through electron-builder');
+  const downloadAt = workflow.indexOf('vpk download github');
+  const packAt = workflow.indexOf('scripts/pack-velopack.mjs');
+  const uploadAt = workflow.indexOf('vpk upload github');
+  ok(downloadAt > 0 && packAt > downloadAt && uploadAt > packAt, 'workflow downloads previous feed, packs, then uploads');
 }
 
 console.log(`persistence tests passed (${checks} checks)`);

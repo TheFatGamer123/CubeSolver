@@ -4,11 +4,12 @@ A Windows desktop app that turns a 3×3 scramble into an efficient **pure CFOP**
 
 ## Run it
 
-Download the latest **CubeSolver-Setup-<version>.exe** from the [GitHub Releases page](https://github.com/TheFatGamer123/CubeSolver/releases) and run it. It is a one-click, per-user install (no admin prompt) and installed builds check GitHub Releases for updates automatically.
+Download the latest **CubeSolver-win-Setup.exe** from the [GitHub Releases page](https://github.com/TheFatGamer123/CubeSolver/releases) and run it. It installs per-user without an admin prompt, and installed builds check GitHub Releases for updates automatically using [Velopack](https://velopack.io/) (fast delta downloads, no setup wizard on updates). If you are upgrading from an old NSIS build (`v0.2.x` or `v0.3.0`), run the new `CubeSolver-win-Setup.exe` once; your data in `%APPDATA%\CubeSolver` is kept.
 
-For a no-install copy use **CubeSolver-Portable-<version>.exe** from the same release. Portable builds unpack themselves on launch, so keep the EXE somewhere writable. Locally built artifacts land in `release\` (`CubeSolver-Setup-<version>.exe`, `CubeSolver-Portable-<version>.exe`, `win-unpacked\`, `latest.yml`).
+For a no-install copy, download **CubeSolver-win-Portable.zip** from the same release, extract it, and run `CubeSolver.exe`. Locally built artifacts land in `releases\` (`CubeSolver-win-Setup.exe`, `CubeSolver-win-Portable.zip`, `CubeSolver-<version>-full.nupkg`, `releases.win.json`); the unpacked app folder is `dist\win-unpacked\`.
 
-- Durable data lives in `%APPDATA%\CubeSolver`: `library-progress.json` (learned F2L/OLL/PLL cases and custom algorithms), `timer.json` (timer sessions, solves, notes and timer settings), `settings.json`, `preferences.json` (cube style, library preview and reduced motion), `ui-state.json` and `window-state.json`. Uninstalling keeps this folder, and loading is additive/schema-versioned so updating or uninstalling never resets progress. Older builds' localStorage data is migrated once on first launch.
+- Durable data lives in `%APPDATA%\CubeSolver`: `library-progress.json` (learned F2L/OLL/PLL cases and custom algorithms), `timer.json` (timer sessions, solves, notes and timer settings), `settings.json`, `preferences.json` (cube style, library preview and reduced motion), `ui-state.json` and `window-state.json`. Velopack installs the program under `%LocalAppData%\CubeSolver` (or the per-user location you pick at install time) and never stores app data there; updates and uninstalls leave `%APPDATA%\CubeSolver` intact. Loading is additive/schema-versioned so updating or uninstalling never resets progress. Older builds' localStorage data is migrated once on first launch.
+- Update diagnostics are written to `%APPDATA%\CubeSolver\updater.log` (rotated at 512 KB).
 - Develop from source with `npm start` (runs Electron against the repo; needs `npm install`).
 
 ## Using the app
@@ -24,7 +25,7 @@ For a no-install copy use **CubeSolver-Portable-<version>.exe** from the same re
 - **Algorithm Library**: the F2L / OLL / PLL tabs, search and All / Learned / To Learn filters sit on one toolbar row above a responsive card grid with enlarged isometric F2L icons and collapsible groups. A completed subgroup shows a checkmark on its learned counter, and learned OLL / PLL cases keep their green border and corner dot without recoloring the nickname. Hovering an OLL or PLL card pops out a shared 3D cube showing that case's setup: the grid tile stays flat while the popout follows the pointer and tilts toward it. Turn **3D hover preview on OLL / PLL** on or off and choose **Cursor tilt** or **Static 3/4 angle** under **Settings → Appearance**; the preview respects both the app's **Reduce motion** switch and Windows' reduced-motion setting. Click a card to open follow-along and mark it learned (saved immediately).
 - **Timer**: open the **Timer** tab for a low-latency speedcubing timer. Hold `Space` (or press and hold the timer area) until the clock turns mint, release to start, and press any key or click the timer area to stop; `Esc` cancels a run. **Inspection** adds the WCA 15-second countdown with warnings at 8 s and 12 s, `+2` from 15-17 s and DNF after 17 s. **Hide time** shows `Solving...` while the clock runs. A small gear next to **Manual** opens **Audio alerts** (inspection beeps) and **Hold** (start delay, default 300 ms). Results appear in the **Last 6** strip and **Session stats** (single, ao5, ao12, ao50, ao100 and mean, each Now / Best) using WCA trimmed averages - the best and worst 5% are dropped (rounded up), a DNF counts as the worst result, and two or more DNFs in the dropped window make the average DNF. Click a solve for its scramble, editable note, `+2` / `DNF` / `Delete` and **Open in Solver**; the `+2` / `DNF` / `Delete` shortcuts in the control row and **All solves** stay hidden or muted until the session has a solve, and `Ctrl+Z` undoes the last penalty or delete. Sessions can be created, renamed and deleted from the session row above the stats, times can be typed under **Manual** (`12.34` or `1:05.21`), and the scramble preview expands to a full 3D viewer. Every solve and timer setting is saved to `timer.json`.
 - **Settings**: the Settings gear stays in the top bar on every tab, while the scramble toolbar appears only on Solver. The drawer holds speed (TPS) and search effort presets, beam/search tuning, **2-look OLL / 2-look PLL** switches, recognition & lookahead model, execution cost model and appearance preferences. **Apply** stores them and, when you are on Solver, solves the current scramble again. The settings drawer and case-library dialog slide/fade in and out. **Settings → Updates** has a manual **Check for updates** button.
-- **Auto-updates**: installed builds check GitHub Releases on launch. A dark in-app toast shows when an update is available, tracks download progress, and offers **Restart & Update** once ready; saves are flushed before restarting. The already-downloaded installer then runs silently and relaunches CubeSolver once, with no second installer window or extra download. Offline or failed checks stay quiet.
+- **Auto-updates**: installed builds check GitHub Releases on launch with Velopack and download the smaller delta package when one is available. A dark in-app toast shows when an update is available, tracks download progress, and offers **Restart & Update** once ready; saves for learned cases, custom algorithms, timer sessions, settings and preferences are flushed before restarting. CubeSolver then shows “Applying update and restarting…”, hands off to the Velopack updater (which swaps the app folder after the process exits), and relaunches the new version. Offline or failed automatic checks stay quiet and are only noted in `updater.log`. Upgrading from an old NSIS build (`v0.2.x` / `v0.3.0`) requires running the Velopack `CubeSolver-win-Setup.exe` once; later updates install themselves.
 - **Cross alternatives** and **Other solves found** list the alternatives behind the chosen plan; both start collapsed, and clicking their headers expands or collapses them (the state is remembered while you work).
 - **Window chrome & finish**: the app uses a frameless dark title bar with the native minimize / maximize / close controls blended into it. Dragging empty header space moves the window; every control stays clickable. The interface is flat matte charcoal (`#0F1113`) with 1px dividers, one mint accent (`#3ECF8E`) and 150–220 ms ease-out transitions on hover, tabs, drawers and collapsible sections.
 - **Tooltips**: native browser `title` popups are not used. A reusable dark tooltip (matching the charcoal, 1px border and 12px text) appears after a short hover or on keyboard focus, flips to stay inside the window and cube viewer, and never blocks clicks. Transport and camera buttons include their real shortcut as a muted badge (`Space`, `←`, `→`, `Home`, `End`, `R`). Tooltips hide immediately on click, scroll, Escape or when the cube is orbited.
@@ -56,7 +57,7 @@ Measured on this PC with the default settings:
 | TNoodle scramble (offline, bundled worker) | ~0.6 s for the first request at launch (JVM start-up), ~0.2 s for each later request |
 | Solver response JSON | ~255 KB, parsed in 0.7–1.4 ms (in memory only, never written to disk) |
 | Packaged app launch → first solved result on screen | ~1.6 s warm start (includes TNoodle start-up + scramble) |
-| Packaged app footprint | ~436 MB unpacked folder (Setup EXE ~172 MB, portable EXE ~160 MB; `resources/tnoodle` ~73.5 MB for the official jar + Java runtime) |
+| Packaged app footprint | ~436 MB unpacked folder (Velopack Setup EXE ~230 MB, Portable ZIP ~222 MB, full `.nupkg` ~222 MB; `resources/tnoodle` ~73.5 MB for the official jar + Java runtime) |
 | Memory while in use | 4 processes, ~380 MB working set |
 
 Where the time goes: the solver is Rust compiled to WebAssembly (461 KB), so solving is native-speed code, not JavaScript. JavaScript only runs the UI and Three.js (WebGL) cube, and JSON is used solely to pass the finished solve from Rust to the UI in memory. The heavy part of the package is Electron's Chromium runtime.
@@ -65,7 +66,7 @@ Where the time goes: the solver is Rust compiled to WebAssembly (461 KB), so sol
 
 ## Building from source
 
-Prerequisites: Node 24+ (tested on Node 26), Rust with the `wasm32-unknown-unknown` target, PowerShell (Windows).
+Prerequisites: Node 24+ (tested on Node 26), Rust with the `wasm32-unknown-unknown` target, .NET SDK 8+ with the Velopack CLI installed (`dotnet tool install -g vpk --version 1.3.39-g8d2844f`), PowerShell (Windows).
 
 ```powershell
 # 0. install JS dependencies exactly as locked
@@ -78,33 +79,35 @@ cargo build --release --target wasm32-unknown-unknown --manifest-path rust/Cargo
 # 2. bundle frontend + embed the WASM as base64
 npm run build
 
-# 3. build the Windows installer, portable EXE, blockmap and latest.yml in release\
-npm run dist
+# 3. build the unpacked app in dist\win-unpacked and Velopack packages in releases\
+npm run pack:win
 ```
 
-`npm run dist` runs `electron-builder --win --publish never`. It produces `release\CubeSolver-Setup-<version>.exe` (NSIS one-click per-user install), `release\CubeSolver-Portable-<version>.exe`, the Setup `.blockmap` and `release\latest.yml` used by `electron-updater`.
+`npm run build:dir` bundles the frontend and runs `electron-builder --win --dir --publish never` to produce `dist\win-unpacked\CubeSolver.exe` (no signing, no NSIS/portable targets). `npm run pack:win` then invokes `vpk pack` through `scripts/pack-velopack.mjs` and writes `releases\CubeSolver-win-Setup.exe`, `releases\CubeSolver-win-Portable.zip`, `releases\CubeSolver-<version>-full.nupkg`, `releases\CubeSolver-<version>-delta.nupkg` (when an earlier full package is present in `releases\`), `releases\releases.win.json`, `releases\assets.win.json` and the legacy `releases\RELEASES`. If `vpk` is not on `PATH`, set `VPK_BIN` to its full path. The Velopack native binaries are unpacked outside `app.asar` (`resources\app.asar.unpacked\node_modules\velopack\`).
 
 ### Releasing an update
 
 1. Bump `"version"` in `package.json` and refresh `package-lock.json` (`npm install --package-lock-only`).
 2. Commit the change and push to `main`.
-3. Create and push the matching tag, for example `v0.2.0`:
+3. Create and push an annotated matching tag, for example `v0.4.1`:
 
    ```powershell
-   git tag v0.2.0
-   git push origin v0.2.0
+   git tag -a v0.4.1 -m "Release 0.4.1"
+   git push origin v0.4.1
    ```
 
-Pushing a `v*` tag runs `.github/workflows/release.yml` on `windows-latest`. The workflow installs Node 24, builds the Rust WASM target, runs `npm ci` / `npm run build` / the Node test suites, creates a draft GitHub Release for the tag, runs `npx electron-builder --win --publish always` with `GH_TOKEN=${{ secrets.GITHUB_TOKEN }}` (`contents: write`) to upload the Setup EXE, portable EXE, `.blockmap` and `latest.yml` to that draft, then publishes it as the latest release. Pre-creating the draft avoids an electron-builder 26.18.1 upload race that can otherwise create two releases for one tag and split the assets between them; a failed run deletes its unfinished draft, and a re-run on an already published version stops instead of overwriting it. Installed apps pick up the published release on their next launch.
+Pushing a `v*` tag runs `.github/workflows/release.yml` on `windows-latest`. The workflow installs Node 24 and the Velopack CLI, builds the Rust WASM target, runs `npm ci` / `npm run build` / the Node test suites, looks for the newest published GitHub release with Velopack feed assets and runs `vpk download github` into `releases\` so the new release gets a delta package (on the first Velopack release there is no previous feed, so this step is skipped gracefully), builds with `npm run build:dir`, packs with `vpk pack --releaseNotes release-notes.md` via `scripts/pack-velopack.mjs`, and uploads with `vpk upload github --publish` using `GH_TOKEN=${{ secrets.GITHUB_TOKEN }}` (`contents: write`). Release notes tell users upgrading from old NSIS builds to run `CubeSolver-win-Setup.exe` once. The old electron-builder `latest.yml`, `.blockmap` and NSIS Setup/Portable EXE naming are no longer produced; installed Velopack builds pick up the published release on their next launch.
 
-To publish from this PC instead, `npm run release` (`electron-builder --win --publish always`) needs a `GH_TOKEN` with repo access. Prefer the tag workflow: on a brand-new version, local `electron-builder` 26.18.1 publishing has the same duplicate-release race with nothing pre-creating the draft. Use `npm run dist` for a local non-publishing build in `release\`.
+To publish from this PC instead, build with `npm run pack:win`, then run `vpk upload github --outputDir releases --channel win --repoUrl https://github.com/TheFatGamer123/CubeSolver --token <token> --publish --tag v<version> --releaseName <version>`. Prefer the tag workflow so deltas and release notes are built consistently.
 
 Other scripts:
 
 - `npm start` — run the desktop app from the repo without packaging.
 - `npm run icon` — regenerate `electron/assets/icon.ico` and `icon.png` (`scripts/make-icon.mjs`, no image tools needed).
 - `npm run build` — bundle UI + WASM into `dist/` (unminified; `node build.mjs --minify` for minified).
-- `npm run package` — legacy `@electron/packager` folder build (`scripts/package.mjs`), kept for old unpacked-folder workflows; `npm run dist` is the supported installer/portable release build.
+- `npm run build:dir` — minified frontend bundle + unpacked Windows app folder in `dist\win-unpacked\`.
+- `npm run pack:win` — `build:dir` plus Velopack setup/portable/nupkg/feed output in `releases\`.
+- `npm run package` — legacy `@electron/packager` folder build (`scripts/package.mjs`) kept for old unpacked-folder workflows; it also packages Velopack and its native module. `npm run pack:win` is the supported release build.
 - Tests:
   - `node --test test/*.test.mjs` - run every Node test suite (`engine`, `display`, `library`, `model`, `playback`, `preferences`, `persistence`, `timer`).
   - `npm test` - engine geometry/move tables only.
@@ -118,13 +121,14 @@ Other scripts:
 
 | Path | What it is |
 | --- | --- |
-| `electron/main.cjs` | Desktop shell: frameless window with integrated title-bar controls, icon, single-instance lock, window state, external links to browser, context menu, shortcut blocking in packaged builds, TNoodle and durable-storage IPC. |
-| `electron/preload.cjs` | Sandboxed preload bridge exposing TNoodle scramble requests and timer/settings/library store load/save calls. |
+| `electron/main.cjs` | Desktop shell: Velopack startup hook and update manager, frameless window with integrated title-bar controls, icon, single-instance lock, window state, external links to browser, context menu, shortcut blocking in packaged builds, TNoodle and durable-storage IPC. |
+| `electron/preload.cjs` | Sandboxed preload bridge exposing TNoodle scramble requests, timer/settings/library store load/save calls and updater status/check/restart methods. |
 | `electron/storage.cjs` | Atomic, size-capped JSON stores under `app.getPath('userData')`, including `timer.json` and legacy migration. |
 | `electron/scramble-service.cjs` | Runs the bundled TNoodle jar in a persistent Java worker and serves scramble requests. |
 | `electron/assets/` | Generated app icon (`icon.ico`, `icon.png`). |
 | `tnoodle/` | Official TNoodle 1.3.0 jar (GPLv3, see `tnoodle/LICENSE`), the tiny `ScrambleWorker` wrapper and a trimmed Java runtime created with `jlink --add-modules java.base,java.logging`; copied to `resources/tnoodle` when packaged. |
-| `scripts/package.mjs` | Builds the Windows x64 app folder with `@electron/packager` (app packed into `resources/app.asar`, TNoodle in `resources/tnoodle`; unused locales removed). |
+| `scripts/package.mjs` | Legacy Windows x64 app folder build with `@electron/packager` (app packed into `resources/app.asar`, Velopack native module unpacked, TNoodle in `resources/tnoodle`; unused locales removed). |
+| `scripts/pack-velopack.mjs` | Runs `vpk pack` on `dist/win-unpacked` to build the Velopack Setup EXE, portable ZIP, nupkg packages and feed files in `releases/`. |
 | `scripts/make-icon.mjs` | Generates the icon files. |
 | `index.html` | The UI page loaded by the desktop shell. Opened bare in a browser it can still solve typed scrambles, but **Generate** needs the desktop bridge. |
 | `src/app/` | Frontend: `main.js` (controller, rendering, playback), `three-cube.js` (Three.js viewer, animations, highlighting, orbit), `display.js` (display-frame orientation and notation conjugation), `settings.js` (defaults, presets, drawer, request builder), `library.js` (case library dialogs), `tooltip.js` (custom tooltip portal), `model.js`, `wasm.js`, `format.js`, `styles.css`. |
@@ -133,8 +137,8 @@ Other scripts:
 | `src/cube/engine.js`, `src/algs/data.js` | JS cube move tables, scramble generator, and the OLL/PLL/F2L case + algorithm data used by the UI and tests. |
 | `rust/src/` | Solver core: `cube.rs`, `moves_gen.rs`, `tables.rs` (F2L cases, OLL/PLL tables, pattern databases), `search.rs` (beam search, cost-aware IDA*, PDBs), `cost.rs` (execution cost model), `config.rs` (defaults), `planner.rs` (stage planning, recognition/overlap, notes, alternatives, JSON output), `json.rs`, `lib.rs` (C ABI for WASM), `algs_gen.rs`. |
 | `build.mjs` | Bundles the frontend with esbuild (classic IIFE) and embeds the WASM binary as base64. |
-| `dist/` | Generated bundle: `app.js`, `app.css`. |
-| `release/CubeSolver-win32-x64/` | The packaged desktop program (`CubeSolver.exe` + runtime). |
+| `dist/` | Generated frontend bundle (`app.js`, `app.css`) and unpacked Windows app folder (`dist/win-unpacked/`). |
+| `releases/` | Generated Velopack release artifacts (Setup EXE, portable ZIP, `.nupkg`, feed JSON); ignored by git. |
 | `test/` | Node test harness that loads the compiled WASM, plus engine/model/random tests. |
 | `tools/` | Helper generators for algorithm tables/data. |
 

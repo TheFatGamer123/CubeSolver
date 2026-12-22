@@ -36,7 +36,79 @@ jobs:
       - name: Run tests
         run: node --test test/engine.test.mjs test/display.test.mjs test/library.test.mjs test/model.test.mjs test/playback.test.mjs test/preferences.test.mjs test/persistence.test.mjs test/timer.test.mjs
 
-      - name: Create draft release
+      - name: Install Velopack CLI
+        shell: pwsh
+        run: |
+          dotnet tool install -g vpk --version 1.3.39-g8d2844f
+          $tools = Join-Path $env:USERPROFILE '.dotnet\tools'
+          Add-Content -Path $env:GITHUB_PATH -Value $tools
+          $env:PATH = "$tools;$env:PATH"
+          & (Join-Path $tools 'vpk.exe') --help > $null
+
+      - name: Download previous Velopack release (delta updates)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p releases
+          prior=""
+          while IFS= read -r tag; do
+            tag="${tag%$'\r'}"
+            [ -n "$tag" ] || continue
+            if gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null | tr -d '\r' | grep -qx 'releases.win.json'; then
+              prior="$tag"
+              break
+            fi
+          done < <(gh release list --limit 50 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName')
+          if [ -n "$prior" ]; then
+            echo "Found previous Velopack release $prior; downloading its full package so vpk can build a delta."
+            vpk download github --repoUrl "https://github.com/TheFatGamer123/CubeSolver" --outputDir releases --channel win --token "$GH_TOKEN"
+          else
+            echo "No previous Velopack release with feed assets found; this release will be a full package (no delta yet)."
+          fi
+          if compgen -G "releases/CubeSolver-*-full.nupkg" > /dev/null; then
+            echo "HAD_PREVIOUS_VELOPACK=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Write release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          cat > release-notes.md <<EOF
+          CubeSolver ${version} moves Windows installs and automatic updates to Velopack: faster delta downloads, in-place folder swaps and seamless restarts.
+
+          Upgrading from an older NSIS build (v0.2.x or v0.3.0): download and run CubeSolver-win-Setup.exe once. Your data in %APPDATA%\CubeSolver is kept. After this one-time switch, later updates install automatically.
+          EOF
+
+      - name: Build unpacked app
+        run: npm run build:dir
+
+      - name: Pack Velopack release
+        run: node scripts/pack-velopack.mjs --releaseNotes release-notes.md
+
+      - name: Verify Velopack artifacts
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $required = @(
+            'releases/CubeSolver-win-Setup.exe',
+            'releases/CubeSolver-win-Portable.zip',
+            "releases/CubeSolver-$version-full.nupkg",
+            'releases/releases.win.json',
+            'releases/assets.win.json'
+          )
+          foreach ($file in $required) {
+            if (-not (Test-Path $file)) { throw "Missing Velopack artifact: $file" }
+          }
+          if ($env:HAD_PREVIOUS_VELOPACK -eq '1') {
+            $delta = Get-ChildItem releases -Filter "CubeSolver-$version-delta.nupkg"
+            if (-not $delta) { throw "Expected delta package CubeSolver-$version-delta.nupkg but none was generated." }
+          }
+          Get-ChildItem releases | Select-Object Name, Length
+
+      - name: Upload release to GitHub
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -49,24 +121,11 @@ jobs:
               echo "Release $tag is already published. Bump the version and push a new tag instead of reusing $tag."
               exit 1
             fi
-            echo "Reusing existing draft release $tag"
+            vpk upload github --repoUrl "https://github.com/TheFatGamer123/CubeSolver" --outputDir releases --channel win --token "$GH_TOKEN" --publish --merge --releaseName "${tag#v}" --tag "$tag" --targetCommitish "$GITHUB_SHA"
           else
-            gh release create "$tag" --draft --title "${tag#v}" --notes "CubeSolver ${tag#v}"
+            vpk upload github --repoUrl "https://github.com/TheFatGamer123/CubeSolver" --outputDir releases --channel win --token "$GH_TOKEN" --publish --releaseName "${tag#v}" --tag "$tag" --targetCommitish "$GITHUB_SHA"
           fi
-
-      - name: Package and publish
-        run: npx electron-builder --win --publish always
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Publish GitHub release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          tag="$GITHUB_REF_NAME"
-          gh release edit "$tag" --draft=false --latest --title "${tag#v}"
+          gh release edit "$tag" --draft=false --latest --title "${tag#v}" --notes-file release-notes.md
 
       - name: Delete unfinished draft release
         if: failure()
@@ -76,6 +135,6 @@ jobs:
         run: |
           tag="${GITHUB_REF_NAME:-}"
           [ -n "$tag" ] || exit 0
-          if gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true; then
+          if gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null | tr -d '\r' | grep -qx true; then
             gh release delete "$tag" --yes
           fi

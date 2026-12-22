@@ -1,6 +1,7 @@
 node_modules/
 dist/
 release/
+releases/
 rust/target/
 
 # Environment / local secret files
