@@ -35,6 +35,7 @@ export class AlgorithmsView {
     this.tooltips = options.tooltips || null;
     this.getHighlight = typeof options.getHighlight === 'function' ? options.getHighlight : () => true;
     this.setHighlight = typeof options.setHighlight === 'function' ? options.setHighlight : () => {};
+    this.onLearnedChange = typeof options.onLearnedChange === 'function' ? options.onLearnedChange : null;
     this.active = false;
     this.destroyed = false;
     this.stage = 'f2l';
@@ -255,6 +256,16 @@ export class AlgorithmsView {
     this.loaded = true;
     this._refreshProgress();
     if (!this.follow) this._renderGroups();
+    this._notifyLearnedChange(null);
+  }
+
+  _notifyLearnedChange(stage) {
+    if (!this.onLearnedChange) return;
+    try {
+      this.onLearnedChange(stage, stage ? this.getLearned(stage) : null);
+    } catch (err) {
+      console.warn('Learned-change handler failed:', err);
+    }
   }
 
   _persist() {
@@ -279,6 +290,12 @@ export class AlgorithmsView {
 
   _isLearned(stage, id) {
     return (this.progress.learned[stage] || []).includes(id);
+  }
+
+  /** Copy of the learned case IDs for one stage (used by the Trainer). */
+  getLearned(stage) {
+    const list = this.progress && this.progress.learned ? this.progress.learned[stage] : null;
+    return Array.isArray(list) ? list.slice() : [];
   }
 
   _hoverPreviewEnabled() {
@@ -314,11 +331,13 @@ export class AlgorithmsView {
   setLearned(stage, id, learned) {
     if (!LIBRARY_STAGE_BY_KEY[stage]) return;
     const next = Boolean(learned);
+    if (this._isLearned(stage, id) === next) return;
     this._applyLearned(this.progress, stage, id, next);
     if (!this.loaded) this._pendingOps.push({ kind: 'learned', stage, id, learned: next });
     this._persist();
     this._refreshProgress();
     if (!this.follow) this._renderGroups();
+    this._notifyLearnedChange(stage);
   }
 
   addCustomAlg(stage, id, raw) {

@@ -1,0 +1,636 @@
+// Cross & F2L Trainer engine: exact-depth WCA cross scrambles, cross route
+// analysis, Cross+1 pair planning (explicit slots, core Auto, fallback),
+// F2L slot/pre-AUF/y-rotation drills, case selection and session stats.
+// Run: node test/trainer.test.mjs
+import assert from 'node:assert/strict';
+import { Cube, makeRng, parseAlg, invertAlg, formatAlg } from '../src/core/cubeState.js';
+import { loadCore } from './harness.mjs';
+import {
+  CROSS_FACES, SLOTS, DEPTH_RANGES,
+  depthRangeFor, depthFilterLabel, crossFaceFor, crossOptimalDepth, crossDepthOfMoves,
+  isCrossSolved, isWcaScramble, generateExactCrossScramble, generateCrossScramble,
+  analyzeCrossSolve, buildReplayStates, pairModelFor, pairBadgeFor, pairHighlightKeys,
+  solvePairFromState, buildCoreSolveRequest, analyzeCrossPlus1,
+  SLOT_CYCLE, SLOT_ROTATION_K, ROTATE_Y_TO_K, relabelMovesForY, slotAfterYRotation,
+  F2L_CASE_IDS, F2L_TRAINER_CASE_IDS, F2L_GROUP_LABELS, f2lCaseById, f2lCaseSummary,
+  f2lAlgorithmsForCase, buildF2LDrill, weakestCaseIds, activeF2LCaseIds, f2lSelectorRows,
+  pickRandomCaseId, pickWeightedCaseId, nextRecapCase, shuffleCaseDeck, pickDrillCaseId,
+  computeModeStats, computeBlindAccuracy, computeDepthBreakdown, buildF2LCaseTable,
+  sortF2LCaseRows, recomputeF2LCaseStats, makeTrainerRep,
+} from '../src/features/trainer/trainerEngine.js';
+import { trimmedAverage, meanOf, bestSingle } from '../src/features/timer/timerEngine.js';
+import { F2L_GROUPS } from '../src/features/algorithms/data/index.js';
+
+let checks = 0;
+function ok(cond, label) {
+  if (!cond) throw new Error(`FAILED: ${label}`);
+  checks++;
+}
+function eq(actual, expected, label) {
+  assert.deepStrictEqual(actual, expected, label);
+  checks++;
+}
+function pairSolved(cube, model) {
+  return cube.cp[model.cornerGoal] === model.cornerPiece && cube.co[model.cornerGoal] === 0
+    && cube.ep[model.edgeGoal] === model.edgePiece && cube.eo[model.edgeGoal] === 0;
+}
+function crossEdgesWhiteSolved(cube) {
+  for (let e = 0; e < 4; e++) if (cube.ep[e] !== e || cube.eo[e] !== 0) return false;
+  return true;
+}
+function crossEdgesYellowSolved(cube) {
+  for (let e = 4; e < 8; e++) if (cube.ep[e] !== e || cube.eo[e] !== 0) return false;
+  return true;
+}
+function crossEdgesDSolved(cube) {
+  for (let e = 4; e < 8; e++) if (cube.ep[e] !== e || cube.eo[e] !== 0) return false;
+  return true;
+}
+
+// ------------------------------------------------------------ depth helpers
+{
+  eq(CROSS_FACES, { white: 'U', yellow: 'D' }, 'cross faces');
+  eq(SLOTS, ['FR', 'FL', 'BL', 'BR'], 'slot order');
+  eq(DEPTH_RANGES.easy, [2, 4], 'easy range');
+  eq(DEPTH_RANGES.medium, [5, 6], 'medium range');
+  eq(DEPTH_RANGES.hard, [7, 8], 'hard range');
+  eq(depthRangeFor('any'), [1, 8], 'any range');
+  eq(depthRangeFor('exact', 5), [5, 5], 'exact range');
+  eq(depthRangeFor('exact', 0), [1, 1], 'exact depth clamps low');
+  eq(depthRangeFor('exact', 99), [8, 8], 'exact depth clamps high');
+  eq(depthRangeFor('bogus'), [1, 8], 'unknown depth mode is any');
+  eq(depthFilterLabel('easy'), 'Easy 2–4', 'easy label');
+  eq(depthFilterLabel('medium'), 'Medium 5–6', 'medium label');
+  eq(depthFilterLabel('hard'), 'Hard 7–8', 'hard label');
+  eq(depthFilterLabel('any'), 'Any', 'any label');
+  eq(depthFilterLabel('exact', 6), 'Exact 6', 'exact label');
+  eq(crossFaceFor('white'), 'U', 'white face U');
+  eq(crossFaceFor('yellow'), 'D', 'yellow face D');
+  eq(crossFaceFor('dual'), 'U', 'non-yellow defaults to U');
+
+  ok(isWcaScramble("R U R' U' F2 D L2 B'"), 'valid WCA scramble');
+  ok(!isWcaScramble('R R U'), 'same face twice rejected');
+  ok(!isWcaScramble("R L R'"), 'opposite faces out of order rejected');
+  ok(isWcaScramble("R L' U"), 'opposite faces in canonical order accepted');
+  ok(!isWcaScramble('Rw U x y'), 'wide moves and rotations rejected for scrambles');
+  ok(!isWcaScramble(''), 'empty scramble rejected');
+  ok(!isWcaScramble("R U U2"), 'trailing same face rejected');
+}
+
+// ------------------------------------------------------------ exact cross scrambles
+{
+  const rng = makeRng(20260601);
+  for (const color of ['white', 'yellow']) {
+    for (const depth of [1, 3, 5, 7, 8]) {
+      const res = generateCrossScramble({ color, depthMode: 'exact', exactDepth: depth, rng });
+      ok(Boolean(res), `generated exact ${depth} ${color}`);
+      eq(res.crossColor, color, `color ${color} depth ${depth}`);
+      eq(res.face, CROSS_FACES[color], `face for ${color}`);
+      eq(res.optimalDepth, depth, `optimal depth is ${depth} on ${color}`);
+      eq(res.targetDepth, depth, `target depth is ${depth}`);
+      ok(res.scramble.split(' ').length >= 20, `scramble length >= 20 for ${color} depth ${depth}`);
+      ok(isWcaScramble(res.scramble), `WCA valid scramble for ${color} depth ${depth}`);
+      eq(crossOptimalDepth(res.scramble, color), depth, `PDB depth matches ${depth} on ${color}`);
+      ok(!isCrossSolved(res.scramble, color), `scramble does not already solve ${color} cross`);
+      eq(crossDepthOfMoves(res.face, parseAlg(res.scramble)), depth, `move depth matches ${depth} on ${color}`);
+    }
+  }
+
+  // Presets cover their advertised depth ranges.
+  for (const [mode, [lo, hi]] of [['easy', [2, 4]], ['medium', [5, 6]], ['hard', [7, 8]]]) {
+    const res = generateCrossScramble({ color: 'white', depthMode: mode, rng });
+    ok(res && res.optimalDepth >= lo && res.optimalDepth <= hi, `${mode} preset yields depth ${lo}-${hi}`);
+    eq(res.depthMode, mode, `${mode} preset records the mode`);
+  }
+
+  // Any filter accepts any valid depth.
+  const anyRes = generateCrossScramble({ color: 'yellow', depthMode: 'any', rng });
+  ok(anyRes && anyRes.optimalDepth >= 1 && anyRes.optimalDepth <= 8, 'any filter yields depth 1-8');
+  eq(crossOptimalDepth(anyRes.scramble, 'yellow'), anyRes.optimalDepth, 'any scramble depth verified');
+
+  // Dual color flips between white and yellow cross.
+  const seen = new Set();
+  for (let i = 0; i < 24; i++) {
+    const res = generateCrossScramble({ color: 'dual', depthMode: 'any', rng });
+    seen.add(res.crossColor);
+    eq(crossOptimalDepth(res.scramble, res.crossColor), res.optimalDepth, 'dual scramble depth matches chosen color');
+    ok(isWcaScramble(res.scramble), 'dual scramble is WCA valid');
+  }
+  eq([...seen].sort(), ['white', 'yellow'], 'dual color produces both cross colors');
+
+  // Exact generator validates face argument and respects a time limit without throwing.
+  assert.throws(() => generateExactCrossScramble('R', 3), /Unsupported cross face/, 'bad face throws');
+  const limited = generateExactCrossScramble('U', 7, makeRng(7), { timeLimitMs: 0.0001 });
+  ok(limited === null || isWcaScramble(limited), 'tiny time limit returns null or a valid scramble');
+}
+
+// ------------------------------------------------------------ cross route analysis
+{
+  const scramble = generateCrossScramble({ color: 'white', depthMode: 'medium', rng: makeRng(99) }).scramble;
+  const cube = new Cube().applyAlg(scramble);
+  for (const color of ['white', 'yellow']) {
+    const analysis = analyzeCrossSolve(scramble, color, { maxRoutes: 4, timeLimitMs: 200, extraDepth: 2 });
+    eq(analysis.crossColor, color, 'analysis color');
+    eq(analysis.optimalDepth, crossOptimalDepth(scramble, color), 'analysis reports exact optimal depth');
+    ok(Boolean(analysis.best), `best route exists for ${color}`);
+    ok(analysis.routes.length >= 1 && analysis.routes.length <= 4, `1-4 routes for ${color}`);
+    const seen = new Set();
+    for (const route of analysis.routes) {
+      const key = route.moves.join(' ');
+      ok(!seen.has(key), 'routes are distinct');
+      seen.add(key);
+      ok(isCrossSolved(cube.clone().applyAlg(route.moves), color), `route solves ${color} cross`);
+      ok(route.moveCount >= analysis.optimalDepth, 'route at least optimal length');
+      eq(route.moveCount, route.moves.length, 'moveCount matches moves');
+      eq(route.text, formatAlg(route.moves), 'route text formatted');
+      ok(typeof route.cost === 'number' && Number.isFinite(route.cost), 'route cost is numeric');
+      ok(/^\d+\.\d+s$/.test(route.estText), 'estimated seconds formatted');
+      eq(route.optimal, route.moveCount === analysis.optimalDepth, 'optimal flag matches depth');
+      ok(typeof route.costText === 'string' && route.costText.length > 0, 'cost text formatted');
+    }
+    eq(analysis.best.moveCount, analysis.optimalDepth, 'best route is optimal length');
+    eq(analysis.alternatives.length, analysis.routes.length - 1, 'alternatives exclude best');
+    ok(analysis.best.cost <= analysis.routes[analysis.routes.length - 1].cost + 1e-9, 'best route has lowest cost among routes');
+  }
+
+  // Cube input is accepted and not mutated.
+  const before = cube.toFacelets().join('');
+  const viaCube = analyzeCrossSolve(cube, 'white', { maxRoutes: 2, timeLimitMs: 120 });
+  eq(cube.toFacelets().join(''), before, 'analyzeCrossSolve does not mutate the cube');
+  ok(viaCube.routes.every((r) => isCrossSolved(cube.clone().applyAlg(r.moves), 'white')), 'cube-input routes solve cross');
+  const replay = buildReplayStates(scramble, viaCube.best.moves);
+  eq(replay.states.length, viaCube.best.moves.length + 1, 'replay states length');
+  eq(replay.states[0], cube.toFacelets().join(''), 'replay starts at scramble');
+  eq(replay.states[replay.states.length - 1], cube.clone().applyAlg(viaCube.best.moves).toFacelets().join(''), 'replay ends after moves');
+}
+
+// ------------------------------------------------------------ pair models & badges
+{
+  eq(pairModelFor('white', 'FR'), {
+    crossColor: 'white', crossFace: 'U', freeFace: 'D', slot: 'FR', slotIndex: 0,
+    cornerPiece: 0, cornerGoal: 0, edgePiece: 8, edgeGoal: 8,
+    cornerGoalName: 'URF', edgeGoalName: 'FR',
+  }, 'white FR pair model');
+  const yellowBL = pairModelFor('yellow', 'BL');
+  eq({ cornerPiece: yellowBL.cornerPiece, cornerGoal: yellowBL.cornerGoal, edgePiece: yellowBL.edgePiece, edgeGoal: yellowBL.edgeGoal, crossFace: yellowBL.crossFace, freeFace: yellowBL.freeFace },
+    { cornerPiece: 6, cornerGoal: 6, edgePiece: 10, edgeGoal: 10, crossFace: 'D', freeFace: 'U' }, 'yellow BL pair model');
+
+  eq(pairBadgeFor('white', 'FR', 'standard'), 'Green–Red', 'WCA FR pair badge');
+  eq(pairBadgeFor('white', 'FL', 'standard'), 'Green–Orange', 'WCA FL pair badge');
+  eq(pairBadgeFor('white', 'BL', 'standard'), 'Blue–Orange', 'WCA BL pair badge');
+  eq(pairBadgeFor('white', 'BR', 'standard'), 'Blue–Red', 'WCA BR pair badge');
+  eq(pairBadgeFor('white', 'FR', 'library'), 'Blue–Red', 'library palette FR badge is Blue-Red');
+  eq(pairBadgeFor('white', 'BR', 'library'), 'Green–Red', 'library palette BR badge is Green-Red');
+  eq(pairBadgeFor('yellow', 'FR', 'standard'), 'Green–Red', 'yellow standard frame FR badge');
+
+  eq(pairHighlightKeys('white', 'FR'), ['c0', 'e8', 'e0', 'e1', 'e2', 'e3'], 'white FR highlight keys');
+  eq(pairHighlightKeys('yellow', 'BL'), ['c6', 'e10', 'e4', 'e5', 'e6', 'e7'], 'yellow BL highlight keys');
+  assert.throws(() => pairModelFor('white', 'XX'), /Unknown slot/, 'unknown slot throws');
+  eq(pairBadgeFor('white', 'XX'), '', 'unknown slot badge is empty');
+}
+
+// ------------------------------------------------------------ Cross+1 explicit slots
+{
+  const scramble = generateCrossScramble({ color: 'white', depthMode: 'medium', rng: makeRng(1234) }).scramble;
+  const cube = new Cube().applyAlg(scramble);
+  for (const color of ['white', 'yellow']) {
+    for (const slot of SLOTS) {
+      const plan = await analyzeCrossPlus1({
+        scramble, color, target: slot,
+        crossTimeLimitMs: 80, pairTimeLimitMs: 90, pairFallbackTimeLimitMs: 160,
+      });
+      eq(plan.targetSlot, slot, `${color} explicit target slot ${slot}`);
+      eq(plan.color, color, 'plan color');
+      eq(plan.crossColor, color, 'plan crossColor alias');
+      eq(plan.target, slot, 'plan target echoed');
+      ok(plan.crossMoveCount >= 1, 'planned cross has moves');
+      eq(plan.crossText, formatAlg(plan.crossMoves), 'cross text formatted');
+      ok(isCrossSolved(cube.clone().applyAlg(plan.crossMoves), color), `planned cross solves ${color} cross`);
+      ok(plan.insertOk, `${color} ${slot} insert ok`);
+      const model = pairModelFor(color, slot);
+      const afterInsert = cube.clone().applyAlg(plan.plannedMoves);
+      ok(isCrossSolved(afterInsert, color), 'planned cross + insert keeps cross solved');
+      ok(pairSolved(afterInsert, model), `${color} ${slot} pair solved at target slot`);
+      eq(plan.insertText, formatAlg(plan.insertMoves), 'insert text formatted');
+      eq(plan.plannedText, formatAlg(plan.plannedMoves), 'planned text formatted');
+      eq(plan.pairName, pairBadgeFor(color, slot, 'standard'), 'pair name badge');
+      eq(plan.highlightKeys, pairHighlightKeys(color, slot), 'highlight keys');
+      ok(typeof plan.landing.text === 'string' && plan.landing.text.length > 0, 'landing text present');
+      eq(plan.landing.cornerPos, cube.clone().applyAlg(plan.crossMoves).cp.indexOf(model.cornerPiece), 'landing corner position matches post-cross cube');
+      ok(['core', 'js', 'js-all'].includes(plan.source), 'source tagged');
+    }
+  }
+
+  // Explicit target with a slot the pair is already in returns an empty insert.
+  const solved = new Cube();
+  const done = await analyzeCrossPlus1({ scramble: '', color: 'white', target: 'FR', crossTimeLimitMs: 50, pairTimeLimitMs: 50 });
+  eq(done.crossMoves, [], 'solved cube cross needs no moves');
+  eq(done.insertMoves, [], 'solved pair needs no insert');
+  ok(done.insertOk, 'solved pair plan validates');
+
+  // Random target chooses a real slot and remains valid.
+  const rng = makeRng(555);
+  for (let i = 0; i < 4; i++) {
+    const plan = await analyzeCrossPlus1({ scramble, color: 'white', target: 'random', rng, crossTimeLimitMs: 60, pairTimeLimitMs: 80 });
+    ok(SLOTS.includes(plan.targetSlot), 'random target picks a slot');
+    eq(plan.target, 'random', 'random target echoed');
+    ok(plan.insertOk, 'random target plan valid');
+  }
+
+  // solvePairFromState handles bad input gracefully.
+  eq(solvePairFromState(solved, { color: 'white', slot: 'XX' }).ok, false, 'bad slot returns not ok');
+  const crossed = cube.clone().applyAlg((await analyzeCrossPlus1({ scramble, color: 'white', target: 'FR', crossTimeLimitMs: 80, pairTimeLimitMs: 90 })).crossMoves);
+  ok(isCrossSolved(crossed, 'white'), 'cross solved before pair solve');
+  const pairRes = solvePairFromState(crossed, { color: 'white', slot: 'FR', timeLimitMs: 300 });
+  ok(pairRes.ok, 'solvePairFromState solves a displaced pair');
+  const pairDone = crossed.clone().applyAlg(pairRes.best.moves);
+  ok(isCrossSolved(pairDone, 'white'), 'pair solver keeps cross solved');
+  ok(pairDone.cp[0] === 0 && pairDone.co[0] === 0 && pairDone.ep[8] === 8 && pairDone.eo[8] === 0, 'pair solver lands the FR pair');
+  eq(crossEdgesWhiteSolved(solved), true, 'solved cube white cross home');
+  eq(crossEdgesYellowSolved(solved), true, 'solved cube yellow cross home');
+}
+
+// ------------------------------------------------------------ Cross+1 Auto via core / fallback
+{
+  const core = await loadCore();
+  const coreSolve = async (req) => core.callSolve(req).json;
+  const scramble = generateCrossScramble({ color: 'dual', depthMode: 'medium', rng: makeRng(4242) }).scramble;
+
+  const req = buildCoreSolveRequest(scramble, 'yellow');
+  eq(req.scramble, scramble, 'core request carries scramble');
+  eq(req.cross, 'yellow', 'core request cross color');
+  eq(req.computeAllCross, false, 'core request skips unused color');
+  eq(req.timeLimitMs, 500, 'core request time limit');
+
+  for (const color of ['white', 'yellow']) {
+    const plan = await analyzeCrossPlus1({ scramble, color, target: 'auto', coreSolve });
+    eq(plan.source, 'core', `core Auto plan used for ${color}`);
+    eq(plan.target, 'auto', 'auto target recorded');
+    ok(SLOTS.includes(plan.targetSlot), 'core auto picks a slot');
+    const cube = new Cube().applyAlg(scramble);
+    const model = pairModelFor(color, plan.targetSlot);
+    ok(plan.insertOk, 'core auto insert validates');
+    ok(isCrossSolved(cube.clone().applyAlg(plan.crossMoves), color), 'core auto cross solves cross');
+    const afterAll = cube.clone().applyAlg(plan.plannedMoves);
+    ok(isCrossSolved(afterAll, color) && pairSolved(afterAll, model), 'core auto plan solves cross + pair');
+    eq(plan.crossColor, color, 'core auto color');
+    eq(plan.pairName, pairBadgeFor(color, plan.targetSlot, 'standard'), 'core auto pair badge');
+  }
+
+  // A throwing/failing core solver falls back to the local planner.
+  const savedWarn = console.warn;
+  console.warn = () => {};
+  let fallback;
+  try {
+    fallback = await analyzeCrossPlus1({
+      scramble, color: 'white', target: 'auto',
+      coreSolve: async () => { throw new Error('wasm unavailable'); },
+      crossTimeLimitMs: 60, pairTimeLimitMs: 60, pairFallbackTimeLimitMs: 120,
+    });
+  } finally {
+    console.warn = savedWarn;
+  }
+  ok(['js', 'js-all'].includes(fallback.source), 'auto falls back to local planner');
+  ok(fallback.insertOk, 'fallback auto plan validates');
+  const fbCube = new Cube().applyAlg(scramble);
+  ok(isCrossSolved(fbCube.clone().applyAlg(fallback.crossMoves), 'white'), 'fallback cross solves cross');
+  ok(pairSolved(fbCube.clone().applyAlg(fallback.plannedMoves), pairModelFor('white', fallback.targetSlot)), 'fallback plan solves a pair');
+
+  // Auto without a core solver uses the local planner too.
+  const noCore = await analyzeCrossPlus1({ scramble, color: 'yellow', target: 'auto', crossTimeLimitMs: 50, pairTimeLimitMs: 60, pairFallbackTimeLimitMs: 120 });
+  ok(noCore.insertOk && ['js', 'js-all'].includes(noCore.source), 'auto without core uses local planner');
+}
+
+// ------------------------------------------------------------ F2L rotation helpers
+{
+  eq(SLOT_CYCLE, ['FR', 'BR', 'BL', 'FL'], 'slot cycle after y');
+  eq(SLOT_ROTATION_K, { FR: 0, BR: 1, BL: 2, FL: 3 }, 'slot rotation indices');
+  eq(ROTATE_Y_TO_K, { none: 0, y: 1, y2: 2, "y'": 3 }, 'rotation keys');
+  eq(slotAfterYRotation(0), 'FR', 'y^0 keeps FR');
+  eq(slotAfterYRotation(1), 'BR', 'y moves FR to BR');
+  eq(slotAfterYRotation(2), 'BL', 'y2 moves FR to BL');
+  eq(slotAfterYRotation(3), 'FL', "y' moves FR to FL");
+  eq(slotAfterYRotation(4), 'FR', 'y4 wraps to FR');
+  eq(relabelMovesForY(['R', 'U', "F'"], 0), ['R', 'U', "F'"], 'y^0 relabel is identity');
+  eq(relabelMovesForY(['R'], 1), ['B'], 'y relabel moves R face to B');
+  eq(relabelMovesForY(['R'], 2), ['L'], 'y2 relabel moves R face to L');
+  eq(relabelMovesForY(['R'], 3), ['F'], "y' relabel moves R face to F");
+  for (let k = 0; k < 4; k++) {
+    const once = relabelMovesForY(relabelMovesForY(['R', 'U', "F'", 'L2', "B'"], k), 4 - k);
+    eq(once, ['R', 'U', "F'", 'L2', "B'"], `y-rotation relabel inverts for k=${k}`);
+  }
+}
+
+// ------------------------------------------------------------ F2L case data helpers
+{
+  eq(F2L_CASE_IDS.length, 41, '41 F2L cases');
+  eq(F2L_TRAINER_CASE_IDS, [...F2L_CASE_IDS], 'trainer IDs mirror library IDs');
+  eq(F2L_GROUP_LABELS, F2L_GROUPS.map((g) => g.label), 'group labels mirror library groups');
+  eq(F2L_GROUP_LABELS.length, 5, '5 F2L groups');
+  eq(f2lCaseById('F2L 14').id, 'F2L 14', 'case lookup by stable ID');
+  eq(f2lCaseById('F2L 0'), null, 'unknown case ID lookup returns null');
+  eq(f2lCaseSummary('F2L 1').label, 'F2L 1', 'case label is the plain ID/name');
+  eq(f2lCaseSummary('F2L 1').group, 'Basic Inserts', 'case group from library');
+  ok(f2lAlgorithmsForCase('F2L 22').length >= 2, 'multiple algorithms exposed for F2L 22');
+  ok(f2lAlgorithmsForCase('F2L 1').some((a) => a.recommended), 'recommended flag on algorithms');
+  eq(f2lAlgorithmsForCase('nope'), [], 'unknown case has no algorithms');
+}
+
+// ------------------------------------------------------------ F2L drills: every case, slot, pre-AUF and rotation
+{
+  const solvedCube = new Cube();
+  const solvedFacelets = solvedCube.toFacelets().join('');
+  let tested = 0;
+  for (const caseId of F2L_CASE_IDS) {
+    for (const slot of ['FR', 'FL', 'BR', 'BL']) {
+      for (const preAuf of ['none', 'U', "U'", 'U2']) {
+        for (const rotateY of ['none', 'y', "y'", 'y2']) {
+          const drill = buildF2LDrill({ caseId, slot, preAuf, rotateY, crossColor: 'white' });
+          tested++;
+          const kEff = (SLOT_ROTATION_K[slot] + ROTATE_Y_TO_K[rotateY]) % 4;
+          eq(drill.kEff, kEff, 'effective rotation k');
+          eq(drill.effectiveSlot, slotAfterYRotation(kEff), 'effective slot from rotation');
+          eq(drill.kSlot ?? SLOT_ROTATION_K[slot], SLOT_ROTATION_K[slot], 'slot rotation component');
+          eq(drill.slot, slot, 'requested slot recorded');
+          eq(drill.preAuf, preAuf, 'requested pre-AUF recorded');
+          eq(drill.rotateY, rotateY, 'requested rotation recorded');
+          eq(drill.crossColor, 'white', 'cross color recorded');
+          eq(drill.caseId, caseId, 'case ID recorded');
+          eq(drill.caseName, `F2L ${drill.caseNumber}`, 'case name recorded');
+
+          // Scramble = inverse of the relabeled algorithm, then pre-AUF.
+          eq(drill.algMoves, relabelMovesForY(parseAlg(drill.baseAlgText), kEff), 'relabeled algorithm moves');
+          const preMoves = preAuf === 'none' ? [] : parseAlg(preAuf);
+          eq(drill.scrambleMoves, [...invertAlg(drill.algMoves), ...preMoves], 'scramble built from inverse alg + pre-AUF');
+          eq(drill.solutionMoves, [...invertAlg(preMoves), ...drill.algMoves], 'solution undoes pre-AUF then runs alg');
+          eq(drill.solutionText, formatAlg(drill.solutionMoves), 'solution text formatted');
+          eq(drill.scrambleText, formatAlg(drill.scrambleMoves), 'scramble text formatted');
+
+          // Drill start: cross stays solved on D, setup is not solved, solution ends fully solved.
+          const start = solvedCube.clone().applyAlg(drill.scrambleMoves);
+          ok(crossEdgesDSolved(start), 'D cross remains solved at drill start');
+          eq([...start.centers].join(''), '012345', 'centers stay home at drill start');
+          ok(!start.isSolved(), 'drill start is not solved');
+          const end = start.clone().applyAlg(drill.solutionMoves);
+          ok(end.isSolved(), 'drill solution ends solved');
+          eq([...end.centers].join(''), '012345', 'centers stay home at drill end');
+          eq(drill.states.length, drill.solutionMoves.length + 1, 'replay states length matches solution');
+          eq(drill.states[0], start.toFacelets().join(''), 'first replay state is the scramble');
+          eq(drill.states[drill.states.length - 1], solvedFacelets, 'last replay state is solved');
+          eq(drill.startFacelets, drill.states[0], 'startFacelets alias');
+
+          // The last move of the relabeled algorithm lands the pair in the effective slot.
+          const model = pairModelFor('yellow', drill.effectiveSlot); // abstract D-cross frame == yellow frame
+          ok(pairSolved(end, model), 'pair solved in effective slot');
+          eq(drill.pairKeys, [`c${4 + drill.effectiveSlotIndex}`, `e${8 + drill.effectiveSlotIndex}`], 'pair facelet keys');
+          eq(drill.maskKeys, [...drill.pairKeys, 'e4', 'e5', 'e6', 'e7'], 'mask keys cover pair + D cross');
+          eq(drill.pairName, pairBadgeFor('white', drill.effectiveSlot, 'library'), 'white cross drill uses library palette badge');
+          eq(drill.palette, 'library', 'white cross uses library palette');
+          eq(Boolean(drill.slotNote), kEff !== 0, 'slot note present exactly when slot is adjusted');
+          eq(Boolean(drill.preAufNote), preAuf !== 'none', 'pre-AUF note present exactly when pre-AUF is set');
+          eq(drill.adjusted, kEff !== 0, 'adjusted flag matches effective rotation');
+        }
+      }
+    }
+  }
+  eq(tested, 41 * 4 * 4 * 4, 'exercised all 2624 case/slot/AUF/rotation combinations');
+
+  // Yellow cross changes the palette + badge names only.
+  const yellowDrill = buildF2LDrill({ caseId: 'F2L 1', slot: 'FR', preAuf: 'none', rotateY: 'none', crossColor: 'yellow' });
+  eq(yellowDrill.pairName, pairBadgeFor('yellow', 'FR', 'standard'), 'yellow cross drill uses standard palette badge');
+  eq(yellowDrill.palette, 'standard', 'yellow cross uses standard palette');
+  eq(yellowDrill.scrambleMoves, buildF2LDrill({ caseId: 'F2L 1', slot: 'FR', preAuf: 'none', rotateY: 'none', crossColor: 'white' }).scrambleMoves, 'cross color does not change the drill moves');
+
+  // Random slot / pre-AUF / rotation resolve to concrete valid values.
+  const rng = makeRng(31337);
+  const seenSlots = new Set();
+  const seenAufs = new Set();
+  const seenRots = new Set();
+  for (let i = 0; i < 40; i++) {
+    const drill = buildF2LDrill({ caseId: F2L_CASE_IDS[i % 41], slot: 'random', preAuf: 'random', rotateY: 'random', rng });
+    seenSlots.add(drill.slot);
+    seenAufs.add(drill.preAuf);
+    seenRots.add(drill.rotateY);
+    ok(['FR', 'FL', 'BR', 'BL'].includes(drill.slot), 'random slot resolves');
+    ok(['none', 'U', "U'", 'U2'].includes(drill.preAuf), 'random pre-AUF resolves');
+    ok(['none', 'y', "y'", 'y2'].includes(drill.rotateY), 'random rotation resolves');
+    const start = solvedCube.clone().applyAlg(drill.scrambleMoves);
+    ok(crossEdgesDSolved(start), 'random drill keeps D cross solved');
+    ok(start.clone().applyAlg(drill.solutionMoves).isSolved(), 'random drill solves');
+  }
+  eq(seenSlots.size, 4, 'random slot reaches all four slots');
+  eq(seenAufs.size, 4, 'random pre-AUF reaches all four AUFs');
+  eq(seenRots.size, 4, 'random rotation reaches all four rotations');
+
+  assert.throws(() => buildF2LDrill({ caseId: 'F2L 99' }), /Unknown F2L case/, 'unknown F2L case throws');
+  const defaults = buildF2LDrill({ caseId: 'F2L 1' });
+  eq([defaults.slot, defaults.preAuf, defaults.rotateY, defaults.crossColor], ['FR', 'none', 'none', 'white'], 'drill defaults: FR, no AUF, no rotation, white cross');
+}
+
+// ------------------------------------------------------------ F2L selection & order
+{
+  const learned = new Set(['F2L 1', 'F2L 2', 'F2L 25']);
+  eq(activeF2LCaseIds({ selectedCaseIds: F2L_CASE_IDS }).length, 41, 'all selected -> 41 active');
+  eq(activeF2LCaseIds({ selectedCaseIds: F2L_CASE_IDS, filter: 'learned', learnedSet: learned }), ['F2L 1', 'F2L 2', 'F2L 25'], 'learned filter');
+  eq(activeF2LCaseIds({ selectedCaseIds: F2L_CASE_IDS, filter: 'toLearn', learnedSet: learned }).length, 38, 'to-learn filter');
+  eq(activeF2LCaseIds({ selectedCaseIds: ['F2L 1', 'F2L 2', 'F2L 3'], filter: 'toLearn', learnedSet: learned }), ['F2L 3'], 'selection narrows filter');
+  const groupIds = activeF2LCaseIds({ selectedCaseIds: F2L_CASE_IDS, group: 'Basic Inserts' });
+  ok(groupIds.length > 0 && groupIds.length < 41, 'group pill narrows pool');
+  ok(groupIds.every((id) => f2lCaseById(id).group === 'Basic Inserts'), 'group pool only has that group');
+  eq(activeF2LCaseIds({ selectedCaseIds: [], filter: 'all' }), [], 'zero selected -> empty pool');
+  eq(activeF2LCaseIds({ selectedCaseIds: F2L_CASE_IDS, filter: 'weakest', learnedSet: learned }).length, 5, 'weakest filter yields 5');
+
+  const stats = {
+    'F2L 3': { attempts: 5, best: 2000, avg: 6000, lastTime: 5000, lastPracticed: 10 },
+    'F2L 7': { attempts: 3, best: 2500, avg: 4000, lastTime: 3500, lastPracticed: 9 },
+    'F2L 9': { attempts: 4, best: 1000, avg: 2500, lastTime: 2000, lastPracticed: 8 },
+    'F2L 2': { attempts: 2, best: 1000, avg: 9000, lastTime: 9000, lastPracticed: 7 }, // sparse but very slow
+  };
+  eq(weakestCaseIds(stats, learned, 'all', 5).slice(0, 3), ['F2L 2', 'F2L 3', 'F2L 7'], 'weakest sorts practiced cases by slowest avg');
+  eq(weakestCaseIds(stats, learned, 'all', 5).length, 5, 'weakest pads to 5 cases');
+  eq(weakestCaseIds(stats, learned, 'all', 5).slice(0, 4), ['F2L 2', 'F2L 3', 'F2L 7', 'F2L 9'], 'weakest ranks all practiced cases by slowest avg');
+  const weakAll = weakestCaseIds(stats, learned, 'all', 5);
+  eq(new Set(weakAll).size, 5, 'weakest returns distinct cases');
+  const weakBasic = weakestCaseIds(stats, learned, 'Basic Inserts', 5);
+  ok(weakBasic.every((id) => f2lCaseById(id).group === 'Basic Inserts'), 'weakest honors group filter');
+  eq(weakestCaseIds(stats, learned, 'all', 0), [], 'weakest limit 0 yields empty');
+
+  const rowsAll = f2lSelectorRows({ selectedCaseIds: F2L_CASE_IDS, learnedSet: learned });
+  eq(rowsAll.length, 41, 'selector shows all 41 rows');
+  eq(rowsAll[0].id, 'F2L 1', 'rows sorted by case number');
+  eq(rowsAll[0].learned, true, 'row learned flag');
+  eq(rowsAll[0].selected, true, 'row selected flag');
+  eq(rowsAll[0].stats.attempts, 0, 'unpractised row stats default');
+  const rowsLearned = f2lSelectorRows({ selectedCaseIds: F2L_CASE_IDS, learnedSet: learned, filter: 'learned' });
+  eq(rowsLearned.map((r) => r.id), ['F2L 1', 'F2L 2', 'F2L 25'], 'selector learned chip');
+  const rowsGroup = f2lSelectorRows({ selectedCaseIds: F2L_CASE_IDS, filter: 'all', group: 'Trapped Edge' });
+  ok(rowsGroup.length > 0 && rowsGroup.every((r) => r.group === 'Trapped Edge'), 'selector group pill');
+  eq(f2lSelectorRows({ selectedCaseIds: ['F2L 3'], filter: 'weakest', learnedSet: learned }).map((r) => r.id), ['F2L 3', 'F2L 4', 'F2L 5', 'F2L 6', 'F2L 7'], 'selector weakest chip shows weakest 5 even when not selected');
+  eq(activeF2LCaseIds({ selectedCaseIds: ['F2L 3'], filter: 'weakest', learnedSet: learned }), ['F2L 3'], 'active pool with weakest chip still respects selection');
+  const rowsWeak = f2lSelectorRows({ selectedCaseIds: F2L_CASE_IDS, filter: 'weakest', learnedSet: learned, caseStats: stats });
+  eq(rowsWeak.length, 5, 'selector weakest chip shows 5 rows');
+
+  // Random pick avoids immediate repeat when more than one case exists.
+  const rng = makeRng(777);
+  for (let i = 0; i < 20; i++) {
+    const id = pickRandomCaseId(['F2L 1', 'F2L 2'], rng, 'F2L 1');
+    eq(id, 'F2L 2', 'random pick avoids last case when possible');
+  }
+  ok(['F2L 1', 'F2L 2', 'F2L 3'].includes(pickRandomCaseId(['F2L 1', 'F2L 2', 'F2L 3'], rng)), 'random pick returns a pool member');
+  eq(pickRandomCaseId(['F2L 1'], rng, 'F2L 1'), 'F2L 1', 'single-case pool may repeat');
+  eq(pickRandomCaseId([], rng), null, 'empty pool returns null');
+  eq(pickRandomCaseId(null, rng), null, 'null pool returns null');
+
+  // Weighted pick favours slower and higher-miss cases once they have enough attempts.
+  const pool = ['F2L 1', 'F2L 2', 'F2L 3'];
+  const weightedStats = {
+    'F2L 1': { attempts: 10, best: 1000, avg: 1000, lastTime: 1000, lastPracticed: 1 },
+    'F2L 2': { attempts: 10, best: 1800, avg: 1800, lastTime: 1800, lastPracticed: 1 },
+    'F2L 3': { attempts: 10, best: 3000, avg: 3000, lastTime: 3000, lastPracticed: 1 },
+  };
+  const wRng = makeRng(888);
+  const counts = new Map(pool.map((id) => [id, 0]));
+  for (let i = 0; i < 3000; i++) {
+    const id = pickWeightedCaseId(pool, weightedStats, wRng);
+    counts.set(id, counts.get(id) + 1);
+  }
+  ok(counts.get('F2L 3') > counts.get('F2L 2') && counts.get('F2L 2') > counts.get('F2L 1'), 'weighted favors slower cases');
+  ok(counts.get('F2L 1') > 100 && counts.get('F2L 3') < 2800, 'weighted still samples all cases');
+  ok(counts.get('F2L 2') > 300, 'mid case gets meaningful share');
+
+  // Cases under 3 attempts remain baseline weight; miss rate boosts weight.
+  const reps = [];
+  for (let i = 0; i < 10; i++) {
+    reps.push({ caseId: 'F2L 1', penalty: 'none' });
+    reps.push({ caseId: 'F2L 2', penalty: 'none' });
+    reps.push({ caseId: 'F2L 3', penalty: i < 8 ? 'DNF' : 'none' });
+  }
+  const missRng = makeRng(999);
+  let misses = 0;
+  for (let i = 0; i < 600; i++) {
+    if (pickWeightedCaseId(pool, { 'F2L 1': { attempts: 10, avg: 1000 }, 'F2L 2': { attempts: 10, avg: 1000 }, 'F2L 3': { attempts: 10, avg: 1000 } }, missRng, reps) === 'F2L 3') misses++;
+  }
+  ok(misses > 260, 'weighted boosts cases with high +2/DNF rate');
+  const under = pickWeightedCaseId(pool, { 'F2L 1': { attempts: 2, avg: 9000 } }, makeRng(5));
+  ok(pool.includes(under), 'weighted handles sparse stats');
+  eq(pickWeightedCaseId([], weightedStats, wRng), null, 'weighted empty pool returns null');
+
+  // Recap deck: each active case once in shuffled order, then reshuffle.
+  const recapPool = ['F2L 1', 'F2L 2', 'F2L 3'];
+  const recRng = makeRng(2024);
+  let state = null;
+  const order = [];
+  for (let i = 0; i < 3; i++) {
+    const step = nextRecapCase(recapPool, state, recRng);
+    order.push(step.caseId);
+    state = step.state;
+    eq(step.position, i + 1, `recap position ${i + 1}`);
+    eq(step.total, 3, 'recap total is pool size');
+    eq(step.reshuffled, i === 0, 'deck reshuffles only at cycle start');
+    eq(step.remaining, 2 - i, 'recap remaining count');
+  }
+  eq([...order].sort(), [...recapPool].sort(), 'recap cycles every active case once');
+  eq(state.done, 3, 'recap done count after full cycle');
+  eq(state.remaining, [], 'recap deck empty after full cycle');
+  const next = nextRecapCase(recapPool, state, recRng);
+  eq(next.position, 1, 'recap cycle restarts at X = 1');
+  eq(next.reshuffled, true, 'recap reshuffles after finishing the deck');
+  eq(next.remaining, 2, 'new deck has Y - 1 remaining');
+  eq(nextRecapCase([], null, recRng), { caseId: null, state: null, position: 0, total: 0, remaining: 0, reshuffled: false }, 'recap empty pool');
+  // Shrinking the active pool drops missing cases from the deck.
+  const shrunk = nextRecapCase(['F2L 2'], { remaining: ['F2L 1', 'F2L 3'], total: 3, done: 1 }, recRng);
+  eq(shrunk.caseId, 'F2L 2', 'recap respects changed pool');
+  eq(shrunk.reshuffled, true, 'recap rebuilds deck when pool changed');
+
+  const deck = shuffleCaseDeck(['F2L 1', 'F2L 2', 'F2L 3', 'F2L 4'], recRng);
+  eq([...deck].sort(), ['F2L 1', 'F2L 2', 'F2L 3', 'F2L 4'], 'shuffle keeps every case exactly once');
+  eq(shuffleCaseDeck(null, recRng), [], 'shuffle null -> empty');
+
+  // pickDrillCaseId dispatch
+  eq(pickDrillCaseId({ order: 'random', pool: ['F2L 1'], rng: recRng }), 'F2L 1', 'pickDrill random');
+  ok(pool.includes(pickDrillCaseId({ order: 'weighted', pool, caseStats: weightedStats, rng: recRng })), 'pickDrill weighted');
+  eq(pickDrillCaseId({ order: 'recap', pool: ['F2L 9'], recapState: null, rng: recRng }), 'F2L 9', 'pickDrill recap');
+  eq(pickDrillCaseId({ order: 'random', pool: [], rng: recRng }), null, 'pickDrill empty pool');
+}
+
+// ------------------------------------------------------------ stats helpers
+{
+  const reps = [];
+  for (let i = 1; i <= 14; i++) reps.push({ timeMs: i * 1000, penalty: 'none' });
+  reps.push({ timeMs: 5000, penalty: '+2' });
+  reps.push({ timeMs: 1000, penalty: 'DNF' });
+  const stats = computeModeStats(reps);
+  eq(stats.count, 16, 'total reps counted');
+  eq(stats.ok, 14, 'OK count');
+  eq(stats.plus2, 1, '+2 count');
+  eq(stats.dnf, 1, 'DNF count');
+  eq(stats.best, bestSingle(reps), 'best matches timer helper');
+  eq(stats.ao5, trimmedAverage(reps, 5), 'ao5 matches timer helper');
+  eq(stats.ao12, trimmedAverage(reps, 12), 'ao12 matches timer helper');
+  eq(stats.sessionAvg, meanOf(reps), 'session avg matches timer helper');
+  eq(stats.bestText, '1.00', 'best formatted');
+  eq(stats.ao5Text, trimmedAverage(reps, 5) === null ? '—' : stats.ao5Text, 'ao5 text present');
+  eq(computeModeStats([]), {
+    count: 0, ok: 0, plus2: 0, dnf: 0, best: null, ao5: null, ao12: null, sessionAvg: null,
+    bestText: '—', ao5Text: '—', ao12Text: '—', sessionAvgText: '—',
+  }, 'empty mode stats are dashes');
+
+  const blindReps = [
+    { blind: true, blindRating: 'clean' },
+    { blind: true, blindRating: 'clean' },
+    { blind: true, blindRating: 'paused' },
+    { blind: true, blindRating: 'missed' },
+    { blind: true, blindRating: '' },
+    { blind: false, blindRating: 'missed' }, // ignored: not a blind rep
+    { blind: true, blindRating: 'clean' },
+  ];
+  eq(computeBlindAccuracy(blindReps), {
+    clean: 3, paused: 1, missed: 1, rated: 5, cleanPct: 60, cleanPctText: '60%',
+  }, 'blind accuracy counts rated blind reps only');
+  eq(computeBlindAccuracy([{ blind: true, blindRating: '' }, { blind: false, blindRating: 'clean' }]), {
+    clean: 0, paused: 0, missed: 0, rated: 0, cleanPct: null, cleanPctText: '—',
+  }, 'unrated blind reps show a dash');
+  eq(computeBlindAccuracy(null).rated, 0, 'null reps handle gracefully');
+
+  const depthReps = [
+    { optimalDepth: 3 }, { optimalDepth: 3 }, { optimalDepth: 5 }, { optimalDepth: 8 },
+    { optimalDepth: 0 }, { optimalDepth: 9 }, { optimalDepth: 'x' }, {},
+  ];
+  eq(computeDepthBreakdown(depthReps), [{ depth: 3, count: 2 }, { depth: 5, count: 1 }, { depth: 8, count: 1 }], 'depth breakdown counts 1-8 ascending');
+
+  const caseStats = recomputeF2LCaseStats([
+    { caseId: 'F2L 5', timeMs: 2000, penalty: 'none', timestamp: 10 },
+    { caseId: 'F2L 5', timeMs: 3000, penalty: '+2', timestamp: 20 },
+    { caseId: 'F2L 1', timeMs: 1000, penalty: 'DNF', timestamp: 30 },
+  ]);
+  eq(caseStats['F2L 5'], { attempts: 2, best: 2000, avg: 3500, lastTime: 5000, lastPracticed: 20 }, 'recomputed case stats');
+  eq(caseStats['F2L 1'], { attempts: 1, best: 0, avg: 0, lastTime: 0, lastPracticed: 0 }, 'DNF-only case stats');
+
+  const table = buildF2LCaseTable(caseStats, new Set(['F2L 5']));
+  eq(table.length, 41, 'case table lists all 41 cases');
+  const row5 = table.find((r) => r.id === 'F2L 5');
+  eq(row5.attempts, 2, 'case table merges stats');
+  eq(row5.avg, 3500, 'case table avg');
+  eq(row5.learned, true, 'case table learned flag');
+  eq(table.find((r) => r.id === 'F2L 1').learned, false, 'case table unlearned flag');
+  eq(table.find((r) => r.id === 'F2L 7').attempts, 0, 'unpractised case has 0 attempts');
+
+  const sortedDesc = sortF2LCaseRows(table, 'avg', 'desc');
+  eq(sortedDesc[0].id, 'F2L 5', 'sort by avg desc puts slowest first');
+  eq(sortF2LCaseRows(table, 'avg', 'asc')[0].id, 'F2L 1', 'sort by avg asc starts with 0-avg case');
+  eq(sortF2LCaseRows(table, 'id', 'desc')[0].id, 'F2L 41', 'sort by id desc');
+  eq(sortF2LCaseRows(table, 'id', 'asc')[0].id, 'F2L 1', 'sort by id asc');
+  eq(sortF2LCaseRows(table, 'attempts', 'desc')[0].id, 'F2L 5', 'sort by attempts desc');
+  const shuffled = sortF2LCaseRows(table, 'name', 'asc');
+  eq(shuffled.length, 41, 'sorting never drops rows');
+  eq(table[0].id, 'F2L 1', 'sorting returns a copy and does not mutate input');
+
+  const rep = makeTrainerRep({ timeMs: 1234, penalty: 'none', scramble: 'R U' });
+  ok(/^rep-/.test(rep.id), 'makeTrainerRep creates ID');
+  ok(typeof rep.timestamp === 'number' && rep.timestamp > 0, 'makeTrainerRep stamps time');
+  eq(rep.timeMs, 1234, 'makeTrainerRep keeps fields');
+  eq(rep.scramble, 'R U', 'makeTrainerRep keeps scramble');
+}
+
+console.log(`trainer tests passed (${checks} checks)`);
+process.exit(0);

@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('cubesolver', {
   savePreferences: (preferences) => ipcRenderer.invoke('preferences:save', preferences),
   loadTimerData: () => ipcRenderer.invoke('timer:load'),
   saveTimerData: (timer) => ipcRenderer.invoke('timer:save', timer),
+  loadTrainerData: () => ipcRenderer.invoke('trainer:load'),
+  saveTrainerData: (trainer) => ipcRenderer.invoke('trainer:save', trainer),
   loadUiState: () => ipcRenderer.invoke('ui:load'),
   saveUiState: (ui) => ipcRenderer.invoke('ui:save', ui),
   flushStorage: () => ipcRenderer.invoke('storage:flush'),

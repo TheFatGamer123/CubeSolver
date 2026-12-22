@@ -1286,10 +1286,12 @@ html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after 
 }
 .app-bg-dim { position: absolute; inset: 0; pointer-events: none; }
 
-#solver-view, #timer-view, #algorithms-view, .footer { position: relative; z-index: 1; }
-body.has-app-background .timer-view { background: transparent; }
+#solver-view, #timer-view, #trainer-view, #algorithms-view, .footer { position: relative; z-index: 1; }
+body.has-app-background .timer-view,
+body.has-app-background .trainer-view { background: transparent; }
 body[data-bg-scope="timer"]:not([data-view="timer"]) .app-background { display: none; }
 body[data-bg-scope="timer"]:not([data-view="timer"]) .timer-view { background: var(--bg); }
+body[data-bg-scope="timer"]:not([data-view="timer"]) .trainer-view { background: var(--bg); }
 
 /* Frosted translucent panels */
 body.panel-translucent .card,
@@ -1297,6 +1299,9 @@ body.panel-translucent .cross-tabs,
 body.panel-translucent .alg-cat,
 body.panel-translucent .case-card,
 body.panel-translucent .timer-preview-panel,
+body.panel-translucent .trainer-cube-panel,
+body.panel-translucent .trainer-selector-row,
+body.panel-translucent .trainer-route,
 body.panel-translucent .timer-solve-tile {
   background-color: color-mix(in srgb, var(--card) calc(var(--panel-opacity, 1) * 100%), transparent);
   -webkit-backdrop-filter: blur(var(--panel-blur, 12px));

@@ -53,9 +53,11 @@ function fresh(relPath, label) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cubesolver-storage-'));
   try {
     const store = createStorage(dir);
-    eq(Object.keys(STORES).sort(), ['libraryProgress', 'preferences', 'settings', 'timer', 'uiState', 'windowState'], 'known store keys');
+    eq(Object.keys(STORES).sort(), ['libraryProgress', 'preferences', 'settings', 'timer', 'trainerData', 'uiState', 'windowState'], 'known store keys');
     eq(STORES.timer.file, 'timer.json', 'timer store uses timer.json');
     eq(STORES.timer.maxBytes, 4 * 1024 * 1024, 'timer store allows a 4 MB solve history');
+    eq(STORES.trainerData.file, 'trainerData.json', 'trainer store uses trainerData.json');
+    eq(STORES.trainerData.maxBytes, 4 * 1024 * 1024, 'trainer store allows a 4 MB history');
     for (const key of Object.keys(STORES)) {
       ok(path.dirname(store.fileFor(key)) === path.resolve(dir), `${key} lives inside the userData directory`);
     }
@@ -89,6 +91,13 @@ function fresh(relPath, label) {
     eq(store.save('timer', { blob: 'x'.repeat(4 * 1024 * 1024) }).ok, false, 'timer store rejects >4 MB payload');
     eq(store.load('timer').data, { version: 1, sessions: [] }, 'rejected oversized timer save leaves previous file');
     eq(store.load('libraryProgress').data.learned.f2l, ['F2L 1', 'F2L 2'], 'timer saves never touch library progress');
+
+    // Trainer data lives in its own file and cannot disturb timer/library stores.
+    eq(store.save('trainerData', { version: 1, settings: {}, modes: {} }), { ok: true }, 'trainer store save succeeds');
+    eq(store.load('trainerData'), { ok: true, exists: true, data: { version: 1, settings: {}, modes: {} } }, 'trainer store round-trips');
+    ok(store.fileFor('trainerData').endsWith('trainerData.json'), 'trainer store writes trainerData.json');
+    eq(store.load('timer').data, { version: 1, sessions: [] }, 'trainer saves never touch timer sessions');
+    eq(store.load('libraryProgress').data.learned.f2l, ['F2L 1', 'F2L 2'], 'trainer saves never touch library progress');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -430,11 +439,13 @@ try {
   ok(!main.includes('require(\'electron-updater\')'), 'electron-updater no longer loaded');
   ok(!main.includes("require('./preferences"), 'main has no legacy preference file store');
   const preload = fs.readFileSync(path.join(root, 'electron', 'preload.cjs'), 'utf8');
-  for (const api of ['loadLibraryProgress', 'saveLibraryProgress', 'loadSettings', 'saveSettings', 'loadPreferences', 'savePreferences', 'loadTimerData', 'saveTimerData', 'loadUiState', 'saveUiState', 'flushStorage', 'checkForUpdates', 'restartAndInstall', 'onUpdateStatus']) {
+  for (const api of ['loadLibraryProgress', 'saveLibraryProgress', 'loadSettings', 'saveSettings', 'loadPreferences', 'savePreferences', 'loadTimerData', 'saveTimerData', 'loadTrainerData', 'saveTrainerData', 'loadUiState', 'saveUiState', 'flushStorage', 'checkForUpdates', 'restartAndInstall', 'onUpdateStatus']) {
     ok(preload.includes(api), `preload exposes ${api}`);
   }
   ok(main.includes("ipcMain.handle('timer:load'"), 'main handles timer:load');
   ok(main.includes("ipcMain.handle('timer:save'"), 'main handles timer:save');
+  ok(main.includes("ipcMain.handle('trainer:load'"), 'main handles trainer:load');
+  ok(main.includes("ipcMain.handle('trainer:save'"), 'main handles trainer:save');
   const gitignore = fs.readFileSync(path.join(root, '.gitignore'), 'utf8');
   ok(/^releases\/$/m.test(gitignore), 'releases/ ignored by git');
   ok(fs.existsSync(path.join(root, '.github', 'workflows', 'release.yml')), 'release workflow exists');

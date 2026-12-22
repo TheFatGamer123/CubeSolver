@@ -27,6 +27,7 @@ import { caseDisplay, renderCaseModal } from './library.js';
 import { createTooltips } from './tooltip.js';
 import { AlgorithmsView } from '../features/algorithms/AlgorithmsView.js';
 import { TimerView } from '../features/timer/TimerView.js';
+import { TrainerView } from '../features/trainer/TrainerView.js';
 import {
   HOLD_BOUNDARY_BEAT_MS, HOLD_ENGAGE_DELAY_MS, MAX_QUEUED_STEPS, holdDurationFor,
   jumpSingleDurationFor, jumpSkipFinalDurationFor, planJump,
@@ -67,7 +68,7 @@ const els = {
   settingsFootSolver: $('settings-foot-solver'), settingsFootLive: $('settings-foot-live'),
   btnSettingsTabReset: $('btn-settings-tab-reset'), btnSettingsDone: $('btn-settings-done'),
   modal: $('modal'), modalBackdrop: $('modal-backdrop'),
-  modeTabs: $('mode-tabs'), solverView: $('solver-view'), algorithmsView: $('algorithms-view'), timerView: $('timer-view'),
+  modeTabs: $('mode-tabs'), solverView: $('solver-view'), algorithmsView: $('algorithms-view'), timerView: $('timer-view'), trainerView: $('trainer-view'),
   modeButtons: [...document.querySelectorAll('#mode-tabs [data-mode]')],
   updateToast: $('update-toast'),
   updateTitle: document.querySelector('#update-toast [data-update-title]'),
@@ -108,6 +109,7 @@ let cubeView = null;
 let tooltips = null;
 let algorithmsView = null;
 let timerView = null;
+let trainerView = null;
 let pendingTimerScramble = null;
 let pendingTimerSolveTimer = 0;
 let playbackToken = 0;
@@ -162,6 +164,7 @@ function applyCubeAppearance({ speedFromCustomization = false } = {}) {
   try { cubeView?.applyCubeCustomization?.(appearance, appearance.accentColor); } catch (err) { console.warn('Cube appearance update failed:', err); }
   algorithmsView?.setAppearance?.(state.customization, appearance.accentColor);
   timerView?.setAppearance?.(state.customization, appearance.accentColor);
+  trainerView?.setAppearance?.(state.customization, appearance.accentColor);
   if (speedFromCustomization) {
     const speed = Number(appearance.playbackSpeed);
     if (Number.isFinite(speed) && speed > 0) {
@@ -183,6 +186,7 @@ function applyPreferences(next, { persist = false } = {}) {
   try { cubeView?.setCubeStyle?.(clean.cubeStyle); } catch (err) { console.warn('Cube style update failed:', err); }
   algorithmsView?.setPreferences?.(clean);
   timerView?.setPreferences?.(clean);
+  trainerView?.setPreferences?.(clean);
   if (persist) {
     savePreferences(clean).then((res) => {
       if (res && res.ok === false) console.warn('Preferences were not saved:', res.error);
@@ -346,6 +350,7 @@ async function flushAllSaves() {
   const jobs = [flushPreferences(), flushSettings(), flushUi()];
   if (algorithmsView && typeof algorithmsView.flush === 'function') jobs.push(algorithmsView.flush());
   if (timerView && typeof timerView.flush === 'function') jobs.push(timerView.flush());
+  if (trainerView && typeof trainerView.flush === 'function') jobs.push(trainerView.flush());
   try { await Promise.allSettled(jobs); } catch { /* each queue handles its own errors */ }
   try { await window.cubesolver?.flushStorage?.(); } catch (err) { console.warn('Storage flush failed:', err); }
 }
@@ -3323,7 +3328,9 @@ function setAppView(view, options = {}) {
     ? 'algorithms'
     : view === 'timer' && timerView
       ? 'timer'
-      : 'solver';
+      : view === 'trainer' && trainerView
+        ? 'trainer'
+        : 'solver';
   if (next === state.view && !options.force) {
     positionModeThumb();
     return;
@@ -3342,6 +3349,7 @@ function setAppView(view, options = {}) {
   if (els.solverView) els.solverView.hidden = next !== 'solver';
   if (els.algorithmsView) els.algorithmsView.hidden = next !== 'algorithms';
   if (els.timerView) els.timerView.hidden = next !== 'timer';
+  if (els.trainerView) els.trainerView.hidden = next !== 'trainer';
 
   if (next !== 'solver' && prev === 'solver') {
     if (isModalOpen()) closeModal();
@@ -3352,14 +3360,21 @@ function setAppView(view, options = {}) {
 
   if (next === 'algorithms') {
     timerView?.hide?.();
+    trainerView?.hide?.();
     algorithmsView?.show?.();
   } else if (next === 'timer') {
     algorithmsView?.hide?.();
+    trainerView?.hide?.();
     timerView?.show?.();
+  } else if (next === 'trainer') {
+    algorithmsView?.hide?.();
+    timerView?.hide?.();
+    trainerView?.show?.();
   } else {
     algorithmsView?.hide?.();
     timerView?.hide?.();
-    if ((prev === 'algorithms' || prev === 'timer') && cubeView && typeof cubeView.resize === 'function') {
+    trainerView?.hide?.();
+    if ((prev === 'algorithms' || prev === 'timer' || prev === 'trainer') && cubeView && typeof cubeView.resize === 'function') {
       requestAnimationFrame(() => { try { cubeView.resize(); } catch (err) { /* ignore */ } });
     }
   }
@@ -3629,6 +3644,9 @@ async function init() {
     accentColor: accent,
     getHighlight: () => state.highlight,
     setHighlight: (on) => setHighlight(Boolean(on)),
+    onLearnedChange: (stage) => {
+      if (!stage || stage === 'f2l') trainerView?.onLearnedChanged?.();
+    },
   });
   timerView = new TimerView(els.timerView, {
     tooltips,
@@ -3636,6 +3654,7 @@ async function init() {
     customization: state.customization,
     accentColor: accent,
     onHoldDelayChange: (delay) => syncHoldDelayFromTimer(delay),
+    onInspectionChange: (on) => trainerView?.onInspectionChanged?.(on),
     generateScramble: async () => {
       try {
         return await requestTnoodleScramble();
@@ -3645,6 +3664,24 @@ async function init() {
       }
     },
     onOpenInSolver: (scramble) => queueScrambleInSolver(scramble),
+  });
+  trainerView = new TrainerView(els.trainerView, {
+    tooltips,
+    preferences: state.preferences,
+    customization: state.customization,
+    accentColor: accent,
+    algorithmsView,
+    getInspection: () => timerView?.getInspection?.() ?? false,
+    setInspection: (on) => timerView?.setInspection?.(on),
+    getAudioAlerts: () => timerView?.getAudioAlerts?.() ?? false,
+    onOpenInSolver: (scramble) => queueScrambleInSolver(scramble),
+    onOpenInFollowAlong: (caseId) => {
+      if (!algorithmsView) return;
+      if (algorithmsView.follow) algorithmsView.closeFollow();
+      algorithmsView.setStage('f2l');
+      algorithmsView.openCase('f2l', caseId);
+      setAppView('algorithms');
+    },
   });
   applyCubeAppearance();
   setAppView('solver', { silent: true });

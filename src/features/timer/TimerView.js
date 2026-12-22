@@ -57,6 +57,7 @@ export class TimerView {
     this.generateScramble = typeof options.generateScramble === 'function' ? options.generateScramble : null;
     this.onOpenInSolver = typeof options.onOpenInSolver === 'function' ? options.onOpenInSolver : null;
     this.onHoldDelayChange = typeof options.onHoldDelayChange === 'function' ? options.onHoldDelayChange : null;
+    this.onInspectionChange = typeof options.onInspectionChange === 'function' ? options.onInspectionChange : null;
     this._pendingAudioAlerts = null;
     this.preferences = sanitizePreferences(options.preferences);
     this.customization = sanitizeCustomization(options.customization || defaultCustomization());
@@ -521,6 +522,26 @@ export class TimerView {
     this._persist();
   }
 
+  /** Read the WCA inspection toggle (shared with the Trainer). */
+  getInspection() {
+    return Boolean(this.store.settings.inspection);
+  }
+
+  /** Change the WCA inspection toggle from outside (Settings or the Trainer). */
+  setInspection(on) {
+    const next = Boolean(on);
+    const changed = this.store.settings.inspection !== next;
+    if (changed) {
+      if (!next && this.engine.state !== S.IDLE && this.engine.state !== S.STOPPED) this._cancelTimer();
+      this.store.settings.inspection = next;
+      this.engine.configure({ inspection: next });
+      if (!this.destroyed) this._syncVisual(performance.now());
+      if (this.hydrated) this._persist();
+    }
+    this.onInspectionChange?.(next);
+    return next;
+  }
+
   /** Read the inspection warning toggle from timer settings. */
   getAudioAlerts() {
     if (this._pendingAudioAlerts !== null && this._pendingAudioAlerts !== undefined) return Boolean(this._pendingAudioAlerts);
@@ -590,6 +611,7 @@ export class TimerView {
       inspection: this.store.settings.inspection,
       holdDelayMs: this.store.settings.holdDelayMs,
     });
+    this.onInspectionChange?.(Boolean(this.store.settings.inspection));
     this._renderAll();
     if (!timerStoreHydrated()) {
       this._saveErrorShown = true;
@@ -1364,6 +1386,7 @@ export class TimerView {
       if (!next && this.engine.state !== S.IDLE && this.engine.state !== S.STOPPED) this._cancelTimer();
       this.store.settings.inspection = next;
       this.engine.configure({ inspection: next });
+      this.onInspectionChange?.(next);
     } else {
       this.store.settings[key] = next;
     }

@@ -82,11 +82,12 @@ export function getCrossPdb(targetFace = 'U') {
   }
   if (targetEdges.length !== 4) throw new Error(`Bad cross color ${targetFace}`);
 
-  const dEdges = [4, 5, 6, 7]; // DR DF DL DB
+  // A cross edge's goal is its home slot on the same layer as targetFace
+  // (U layer 0..3 for white, D layer 4..7 for yellow).
   const goalPositions = targetEdges.map((q) => {
     const other = EDGE_DEFS[q].faces.find((f) => f !== targetFace);
-    const p = dEdges.find((i) => EDGE_DEFS[i].faces.includes(other));
-    if (p === undefined) throw new Error(`No goal for edge ${EDGE_DEFS[q].name}`);
+    const p = EDGE_DEFS.findIndex((e) => e.faces.includes(targetFace) && e.faces.includes(other));
+    if (p < 0) throw new Error(`No goal for edge ${EDGE_DEFS[q].name}`);
     return p;
   });
 

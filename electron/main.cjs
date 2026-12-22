@@ -152,6 +152,11 @@ if (!gotLock) {
       return { ok, exists, timer: data, ...meta };
     });
     ipcMain.handle('timer:save', (_event, timer) => storage.save('timer', timer));
+    ipcMain.handle('trainer:load', () => {
+      const { ok, exists, data, ...meta } = storage.load('trainerData');
+      return { ok, exists, trainer: data, ...meta };
+    });
+    ipcMain.handle('trainer:save', (_event, trainer) => storage.save('trainerData', trainer));
     ipcMain.handle('ui:load', () => {
       const { ok, exists, data, ...meta } = storage.load('uiState');
       return { ok, exists, ui: data, ...meta };

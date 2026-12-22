@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CubeSolver — CFOP Solver, Algorithms, and Timer</title>
-  <meta name="description" content="Offline CFOP workspace: Solver analysis with a 3D walkthrough and timing estimates, Algorithms with explanations for every move, and a speedcubing Timer." />
+  <title>CubeSolver — CFOP Solver, Algorithms, Timer, and Trainer</title>
+  <meta name="description" content="Offline CFOP workspace: Solver analysis with a 3D walkthrough and timing estimates, Algorithms with explanations for every move, a speedcubing Timer, and a Cross & F2L Trainer." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2048%2048'%3E%3Crect%20x='1'%20y='1'%20width='46'%20height='46'%20rx='11'%20fill='%23101519'/%3E%3Crect%20x='1.5'%20y='1.5'%20width='45'%20height='45'%20rx='10.5'%20fill='none'%20stroke='%232a343c'%20stroke-width='1'/%3E%3Crect%20x='7.50'%20y='7.50'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2358da8c'/%3E%3Crect%20x='19.20'%20y='7.50'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2354d889'/%3E%3Crect%20x='30.90'%20y='7.50'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%235bda8d'/%3E%3Crect%20x='7.50'%20y='19.20'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2355d488'/%3E%3Crect%20x='19.20'%20y='19.20'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%232f9465'/%3E%3Crect%20x='30.90'%20y='19.20'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2343a86e'/%3E%3Crect%20x='7.50'%20y='30.90'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2351cf83'/%3E%3Crect%20x='19.20'%20y='30.90'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2355d187'/%3E%3Crect%20x='30.90'%20y='30.90'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2353cd84'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="dist/app.css" />
 </head>
@@ -34,6 +34,7 @@
           <span class="mode-tab-thumb" aria-hidden="true"></span>
           <button id="mode-tab-solver" class="mode-tab is-active" type="button" role="tab" data-mode="solver" aria-selected="true">Solver</button>
           <button id="mode-tab-timer" class="mode-tab" type="button" role="tab" data-mode="timer" aria-selected="false">Timer</button>
+          <button id="mode-tab-trainer" class="mode-tab" type="button" role="tab" data-mode="trainer" aria-selected="false">Trainer</button>
           <button id="mode-tab-algorithms" class="mode-tab" type="button" role="tab" data-mode="algorithms" aria-selected="false">Algorithms</button>
         </nav>
 
@@ -159,6 +160,8 @@
     </div>
 
     <section id="timer-view" class="timer-view" aria-label="Speedcubing timer" hidden></section>
+
+    <section id="trainer-view" class="trainer-view" aria-label="Cross &amp; F2L Trainer" hidden></section>
 
     <section id="algorithms-view" class="algorithms-view" aria-label="CFOP Algorithm Library" hidden></section>
   </div>
