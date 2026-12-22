@@ -1,11 +1,11 @@
 {
   "name": "cubesolver",
   "productName": "CubeSolver",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "main": "electron/main.cjs",
-  "description": "CFOP solve planner + visualizer focused on execution efficiency and learning why each move is played.",
+  "description": "Speedcubing workspace with CFOP solve analysis, a 3D walkthrough, a timer, and an algorithm library.",
   "scripts": {
     "start": "electron .",
     "test": "node test/engine.test.mjs",

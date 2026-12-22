@@ -2,9 +2,6 @@
    Flat charcoal surface, borderless stats, oversized tabular monospace clock.
    Every class is prefixed timer-* so it cannot leak into Solver or Library. */
 
-body[data-view="timer"] #scramble-form,
-body[data-view="timer"] #btn-settings { display: none; }
-
 .timer-view {
   min-height: calc(100vh - var(--topbar-h));
   background: #0F1113;
@@ -35,16 +32,8 @@ body[data-view="timer"] #btn-settings { display: none; }
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   padding-top: 2px;
-}
-
-.timer-scramble-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
 }
 
 .timer-eyebrow {
@@ -58,9 +47,12 @@ body[data-view="timer"] #btn-settings { display: none; }
 .timer-scramble-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 2px;
   flex-wrap: wrap;
+  margin-top: -2px;
 }
+.timer-scramble-actions .timer-text-btn:first-child { margin-left: -9px; }
 
 .timer-text-btn {
   height: 26px;
@@ -136,24 +128,27 @@ body[data-view="timer"] #btn-settings { display: none; }
 }
 .timer-expand-btn {
   position: absolute;
-  right: 7px;
-  bottom: 7px;
+  right: 9px;
+  bottom: 9px;
   z-index: 2;
-  width: 28px;
-  height: 28px;
+  width: 34px;
+  height: 26px;
   padding: 0;
   display: inline-grid;
   place-items: center;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: rgba(15, 17, 19, 0.82);
-  color: var(--muted);
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(15, 17, 19, 0.56);
+  color: var(--text-soft);
   cursor: pointer;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.32);
   transition: color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out),
     background-color var(--t-fast) var(--ease-out);
 }
-.timer-expand-btn:hover { color: var(--text); border-color: var(--border-strong); background: #181C20; }
-.timer-expand-btn svg { width: 14px; height: 14px; display: block; }
+.timer-expand-btn:hover { color: var(--text); border-color: rgba(255, 255, 255, 0.18); background: rgba(24, 28, 32, 0.86); }
+.timer-expand-btn svg { width: 13px; height: 13px; display: block; }
 
 /* ---------------------------------------------------------------- the clock */
 .timer-stage {
@@ -183,21 +178,26 @@ body[data-view="timer"] #btn-settings { display: none; }
   overflow: hidden;
 }
 .timer-clock {
-  font-family: var(--mono);
+  /* Segoe UI has plain, clean zeros (unlike the slashed/dotted monospace
+     numerals) and still supports tabular figures for a steady, jitter-free
+     clock. No glow or shadow keeps the timing stage calm. */
+  font-family: "Segoe UI Variable Display", "Segoe UI", var(--font);
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum" 1;
   font-size: clamp(66px, 12.5vw, 186px);
   font-weight: 600;
   line-height: 0.98;
-  letter-spacing: -0.045em;
+  letter-spacing: -0.04em;
   color: #F3F4F6;
+  text-shadow: none;
   white-space: nowrap;
   padding: 0.04em 0 0.06em;
   transition: color var(--t-fast) var(--ease-out);
 }
 .timer-clock.is-hidden-time {
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: clamp(38px, 6.5vw, 92px);
+  font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--muted);
 }
@@ -223,6 +223,7 @@ body[data-view="timer"] #btn-settings { display: none; }
 
 /* ---------------------------------------------------------- controls below */
 .timer-controls {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -269,6 +270,67 @@ body[data-view="timer"] #btn-settings { display: none; }
 .timer-chip-danger:hover:not(:disabled) { color: var(--bad); border-color: rgba(238, 125, 116, 0.48); background: rgba(238, 125, 116, 0.08); }
 
 .timer-sep { width: 1px; height: 18px; margin: 0 4px; background: var(--border); flex: 0 0 auto; }
+
+.timer-gear-btn {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out),
+    color var(--t-fast) var(--ease-out);
+}
+.timer-gear-btn svg { width: 15px; height: 15px; display: block; }
+.timer-gear-btn:hover:not(:disabled) { color: var(--text); background: rgba(255, 255, 255, 0.045); }
+.timer-gear-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+.timer-gear-btn.is-active {
+  color: #DDFBEB;
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.timer-settings-pop {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  width: max-content;
+  max-width: calc(100vw - 28px);
+  min-width: 228px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--elev);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.35);
+  text-align: left;
+}
+.timer-settings-pop[hidden] { display: none; }
+.timer-settings-pop-title {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+}
+.timer-settings-pop .timer-chip { align-self: flex-start; }
+.timer-settings-pop .timer-hold-wrap {
+  justify-content: space-between;
+  width: 100%;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.timer-settings-pop .timer-hold-select { flex: 1 1 auto; max-width: 118px; }
 
 .timer-hold-wrap {
   display: inline-flex;
@@ -342,13 +404,21 @@ html.reduce-motion .timer-fade { transition: none; }
 }
 
 /* ------------------------------------------------------------ bottom split */
+.timer-session-bar {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
 .timer-bottom {
   display: grid;
-  grid-template-columns: minmax(0, 1.04fr) minmax(340px, 0.96fr);
-  gap: 34px;
+  grid-template-columns: minmax(0, 0.85fr) minmax(360px, 1.15fr);
+  gap: 30px;
   align-items: start;
-  margin-top: auto;
-  padding-top: 22px;
+  margin-top: 0;
+  padding-top: 16px;
   border-top: 1px solid var(--border-soft);
 }
 
@@ -361,7 +431,7 @@ html.reduce-motion .timer-fade { transition: none; }
 }
 
 /* StatsPanel (borderless table) */
-.timer-stats { padding: 2px 0; }
+.timer-stats { width: fit-content; max-width: 100%; padding: 2px 0; }
 .timer-stats-head {
   display: flex;
   align-items: baseline;
@@ -383,7 +453,7 @@ html.reduce-motion .timer-fade { transition: none; }
 }
 .timer-stats-grid {
   display: grid;
-  grid-template-columns: minmax(64px, 1fr) minmax(88px, 1.1fr) minmax(88px, 1.1fr);
+  grid-template-columns: max-content 68px 68px;
   column-gap: 18px;
   row-gap: 8px;
   align-items: baseline;
@@ -421,6 +491,14 @@ html.reduce-motion .timer-fade { transition: none; }
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+.timer-session-label {
+  margin-right: 2px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--muted-2);
 }
 .timer-session-select,
 .timer-session-rename {
@@ -477,13 +555,14 @@ html.reduce-motion .timer-fade { transition: none; }
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #4ADE80;
+  color: var(--accent);
   font-size: 12px;
   font-weight: 650;
   cursor: pointer;
-  transition: color var(--t-fast) var(--ease-out);
+  transition: color var(--t-fast) var(--ease-out), opacity var(--t-fast) var(--ease-out);
 }
-.timer-all-link:hover { color: var(--accent-hi); text-decoration: underline; text-underline-offset: 2px; }
+.timer-all-link:hover:not(:disabled) { color: var(--accent-hi); text-decoration: underline; text-underline-offset: 2px; }
+.timer-all-link:disabled { color: var(--muted-2); opacity: 0.6; cursor: default; }
 
 .timer-history-strip {
   display: flex;

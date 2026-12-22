@@ -36,6 +36,10 @@ export class SolveHistory {
     const list = Array.isArray(solves) ? solves : [];
     const total = list.length;
     const recent = list.slice(-STRIP_SIZE).reverse();
+    if (this.allLink) {
+      this.allLink.disabled = total === 0;
+      this.allLink.setAttribute('aria-disabled', total === 0 ? 'true' : 'false');
+    }
     if (!recent.length) {
       this.stripEl.innerHTML = '<div class="timer-history-empty">No solves yet. Finish a solve or add one manually.</div>';
       return;

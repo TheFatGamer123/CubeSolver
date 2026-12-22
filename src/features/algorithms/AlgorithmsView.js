@@ -102,20 +102,18 @@ export class AlgorithmsView {
             ${tabs}
             <span class="alg-tab-indicator" aria-hidden="true"></span>
           </div>
-          <div class="alg-controls">
-            <div class="alg-search">
-              <svg class="alg-search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m15.6 15.6 4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-              <label class="sr-only" for="alg-search-input">Search cases, numbers or algorithms</label>
-              <input class="alg-search-input" id="alg-search-input" data-search type="search" placeholder="Search name, number or algorithm…" autocomplete="off" spellcheck="false" />
-              <button class="alg-search-clear" type="button" data-clear-search aria-label="Clear search" hidden>×</button>
-            </div>
-            <div class="alg-filters" role="group" aria-label="Filter cases">
-              <button class="alg-filter-btn is-active" type="button" data-filter="all" aria-pressed="true">All</button>
-              <button class="alg-filter-btn" type="button" data-filter="learned" aria-pressed="false">Learned</button>
-              <button class="alg-filter-btn" type="button" data-filter="to-learn" aria-pressed="false">To Learn</button>
-            </div>
-            <span class="alg-count" data-count></span>
+          <div class="alg-search">
+            <svg class="alg-search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m15.6 15.6 4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            <label class="sr-only" for="alg-search-input">Search cases, numbers or algorithms</label>
+            <input class="alg-search-input" id="alg-search-input" data-search type="search" placeholder="Search name, number or algorithm" autocomplete="off" spellcheck="false" />
+            <button class="alg-search-clear" type="button" data-clear-search aria-label="Clear search" hidden>×</button>
           </div>
+          <div class="alg-filters" role="group" aria-label="Filter cases">
+            <button class="alg-filter-btn is-active" type="button" data-filter="all" aria-pressed="true">All</button>
+            <button class="alg-filter-btn" type="button" data-filter="learned" aria-pressed="false">Learned</button>
+            <button class="alg-filter-btn" type="button" data-filter="to-learn" aria-pressed="false">To Learn</button>
+          </div>
+          <span class="alg-count" data-count></span>
         </div>
 
         <div class="alg-cats" id="alg-cats" data-groups></div>
@@ -451,6 +449,7 @@ export class AlgorithmsView {
       const key = `${this.stage}:${group.label}`;
       const collapsed = !forceOpen && this.collapsed.has(key);
       const learnedCount = allCases.filter((c) => learnedSet.has(c.id)).length;
+      const complete = allCases.length > 0 && learnedCount === allCases.length;
       const countLabel = cases.length === allCases.length ? String(allCases.length) : `${cases.length} / ${allCases.length}`;
       const cards = cases.map((c) => CaseCard(this.stage, c, {
         learned: learnedSet.has(c.id),
@@ -462,7 +461,7 @@ export class AlgorithmsView {
           ${CHEVRON}
           <span class="alg-cat-name">${escapeHtml(group.label)}</span>
           <span class="alg-cat-count">${countLabel}</span>
-          <span class="alg-cat-learned">${learnedCount} / ${allCases.length} learned</span>
+          <span class="alg-cat-learned${complete ? ' is-complete' : ''}">${complete ? '<span class="alg-cat-check" aria-hidden="true">✓</span>' : ''}${learnedCount} / ${allCases.length} learned</span>
         </button>
         <div class="alg-cat-body"${collapsed ? ' hidden' : ''}>
           <p class="alg-cat-cue">${escapeHtml(group.cue || '')}</p>

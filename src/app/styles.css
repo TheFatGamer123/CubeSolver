@@ -108,6 +108,11 @@ a { color: var(--accent); }
 .brand-text h1 { margin: 0; font-size: 17.5px; letter-spacing: -0.02em; line-height: 1.15; font-weight: 700; color: #F3F4F6; }
 .brand-text span { display: block; font-size: 10px; color: var(--muted); letter-spacing: 0.005em; margin-top: 1px; white-space: nowrap; }
 
+/* The solver subtitle, scramble bar and solver-only controls stay scoped to Solver. */
+body:not([data-view="solver"]) .brand-text span { display: none; }
+body:not([data-view="solver"]) #scramble-form { display: none; }
+body:not([data-view="solver"]) .settings-btn { margin-left: auto; }
+
 .scramble-form { flex: 1 1 420px; display: flex; gap: 8px; align-items: center; min-width: 0; }
 .scramble-field {
   flex: 1 1 auto; min-width: 0; height: 36px;
@@ -243,7 +248,7 @@ a { color: var(--accent); }
 }
 
 .hl-pill {
-  position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%);
+  position: absolute; left: 12px; top: 12px;
   z-index: 3;
   display: inline-flex; align-items: center; gap: 8px;
   height: 32px; padding: 0 7px 0 12px;
@@ -374,7 +379,6 @@ a { color: var(--accent); }
   background: var(--card);
 }
 .transport-buttons { display: flex; align-items: center; gap: 5px; }
-.transport .t-step { display: none; }
 .t-btn {
   flex: 0 0 auto; width: 26px; height: 26px; padding: 0;
   display: inline-grid; place-items: center;
@@ -390,15 +394,16 @@ a { color: var(--accent); }
 .t-btn:active { transform: scale(0.94); }
 .t-btn:disabled { opacity: 0.34; cursor: not-allowed; }
 .t-btn:disabled:hover { background: var(--card-2); border-color: var(--border); color: var(--text-soft); }
+/* Playback is a neutral control; Solve is the only mint call to action. */
 .t-play {
   width: 32px; height: 32px; margin-right: 3px; border-radius: 10px;
-  background: var(--accent);
-  border-color: rgba(62, 207, 142, 0.6);
-  color: var(--accent-ink);
+  background: var(--elev);
+  border-color: var(--border-strong);
+  color: var(--text);
 }
 .t-play svg { width: 15px; height: 15px; }
-.t-play:hover { background: var(--accent-hi); border-color: var(--accent-hi); color: var(--accent-ink); }
-.t-play:disabled:hover { background: var(--accent); border-color: rgba(62, 207, 142, 0.6); color: var(--accent-ink); }
+.t-play:hover { background: #2A3037; border-color: #3A434C; color: #fff; }
+.t-play:disabled:hover { background: var(--elev); border-color: var(--border-strong); color: var(--text); }
 
 .scrub {
   --fill: 0%;
@@ -427,7 +432,7 @@ a { color: var(--accent); }
   flex: 0 0 auto; font-family: var(--font); font-size: 11.5px; font-weight: 500; color: var(--text-soft);
   font-variant-numeric: tabular-nums; white-space: nowrap; letter-spacing: 0.005em;
 }
-.speed-label { flex: 0 0 auto; display: inline-flex; align-items: center; }
+.speed-label { flex: 0 0 auto; display: inline-flex; align-items: center; margin-left: 6px; }
 .speed-select {
   width: 50px; height: 28px; padding: 0 17px 0 8px; border-radius: 8px;
   border: 1px solid var(--border);
@@ -463,11 +468,11 @@ a { color: var(--accent); }
 }
 .metric-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px 8px; margin-top: 10px; }
 .metric {
-  background: var(--card-2); border: 1px solid var(--border-soft);
+  background: var(--card-2); border: 0;
   border-radius: 9px; padding: 8px 11px 7px; min-width: 0;
-  transition: border-color var(--t-fast) var(--ease-out), background-color var(--t-fast) var(--ease-out);
+  transition: background-color var(--t-fast) var(--ease-out);
 }
-.metric:hover { border-color: var(--border); background: var(--inset); }
+.metric:hover { background: var(--inset); }
 .metric b {
   display: block; font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #F1F4F6; line-height: 1.25;
@@ -544,10 +549,12 @@ a { color: var(--accent); }
 .seg-thumb {
   position: absolute; left: 0; top: 0; z-index: 0;
   border-radius: 8px;
-  background: linear-gradient(180deg, #62DBA6, #3ECF8E);
+  background: #181C20;
+  border: 1px solid var(--border-strong);
   opacity: 0; pointer-events: none;
   will-change: transform;
-  transition: transform var(--t-med) var(--ease-out), opacity var(--t-fast) var(--ease-out);
+  transition: transform var(--t-med) var(--ease-out), width var(--t-med) var(--ease-out),
+    height var(--t-med) var(--ease-out), opacity var(--t-fast) var(--ease-out);
 }
 .cross-tab {
   position: relative; z-index: 1;
@@ -567,14 +574,14 @@ a { color: var(--accent); }
 .cross-tab.is-active {
   background: transparent;
   border-color: transparent;
-  color: var(--accent-ink);
+  color: #F4FFF8;
   font-weight: 700;
   box-shadow: none;
 }
-.cross-tab.is-active .dot.split,
-.cross-tab.is-active .dot.white,
-.cross-tab.is-active .dot.yellow { background: var(--accent-ink); box-shadow: none; }
-.cross-tab.is-active .dot.split { background: linear-gradient(135deg, var(--accent-ink) 0 50%, rgba(4, 38, 26, 0.45) 50% 100%); }
+.cross-tab.is-active[data-tab="auto"] .dot.split {
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(62, 207, 142, 0.5);
+}
 .cross-tab:disabled { opacity: 0.42; cursor: not-allowed; }
 .tab-label { font-variant-numeric: tabular-nums; }
 
@@ -658,7 +665,7 @@ a { color: var(--accent); }
 .sd-stats { display: grid; grid-template-columns: repeat(5, auto); gap: 6px; flex: 0 0 auto; }
 .sd-stats.is-four { grid-template-columns: repeat(4, auto); }
 .sd-stats > div {
-  background: var(--inset); border: 1px solid var(--border-soft); border-radius: 8px;
+  background: var(--inset); border: 0; border-radius: 8px;
   padding: 6px 9px 5px; text-align: left; min-width: 48px;
 }
 .sd-stats b { display: block; font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text); line-height: 1.25; }

@@ -18,6 +18,7 @@ export class SessionControls {
     this._armTimer = 0;
 
     this.container.innerHTML = `<div class="timer-session-controls">
+      <span class="timer-session-label" aria-hidden="true">Session</span>
       <label class="sr-only" for="timer-session-select">Timer session</label>
       <select id="timer-session-select" class="timer-session-select" data-session-select aria-label="Timer session"></select>
       <input class="timer-session-rename" data-session-rename type="text" maxlength="60" placeholder="Session name" aria-label="Session name" hidden />

@@ -7,7 +7,7 @@ import {
 } from '../src/cube/engine.js';
 import {
   displayAlgText, displayFaceCode, displayMove, displayMoveList, displaySlot,
-  displayText, usesZ2Display,
+  displayText, normalizeUsEnglish, usesZ2Display,
 } from '../src/app/display.js';
 
 let checks = 0;
@@ -70,8 +70,8 @@ eq(displayAlgText("D' R2 d R' D R' D' R d' R2 y R' D R", 'yellow'),
 
 const textCases = [
   [
-    'Build the white cross on the U (white centre) face in 5 moves (cost 7.9). Planned during the 15-second inspection, so no recognition time is added. Ends with all four white edges solved around the white centre.',
-    'Build the white cross on the D (white centre) face in 5 moves (cost 7.9). Planned during the 15-second inspection, so no recognition time is added. Ends with all four white edges solved around the white centre.',
+    'Build the white cross on the U (white center) face in 5 moves (cost 7.9). Planned during the 15-second inspection, so no recognition time is added. Ends with all four white edges solved around the white center.',
+    'Build the white cross on the D (white center) face in 5 moves (cost 7.9). Planned during the 15-second inspection, so no recognition time is added. Ends with all four white edges solved around the white center.',
     'cross summary',
   ],
   [
@@ -125,5 +125,18 @@ for (const [input, expected, label] of textCases) {
   eq(displayText(input, 'yellow'), input, `${label} (yellow unchanged)`);
   eq(displayText(displayText(input, 'white'), 'white'), input, `${label} (z2 round-trip)`);
 }
+
+// American English normalization (applied to display copy and solver notes).
+eq(normalizeUsEnglish('colour centre colours centres coloured centred colouring centring'),
+  'color center colors centers colored centered coloring centering', 'US spellings');
+eq(normalizeUsEnglish('Colour centres'), 'Color centers', 'US spellings keep capitalization');
+eq(normalizeUsEnglish('COLOUR CENTRE'), 'COLOR CENTER', 'US spellings keep all caps');
+eq(normalizeUsEnglish('color center, stickerless (colored plastic)'), 'color center, stickerless (colored plastic)',
+  'US spellings leave US text unchanged');
+eq(normalizeUsEnglish(''), '', 'US spellings handle empty text');
+eq(displayText('Cross builds for the white centre; colour-swatch chips.', 'yellow'),
+  'Cross builds for the white center; color-swatch chips.', 'displayText normalizes US spellings for yellow');
+eq(displayText('OLL 21 colour preview on the white centre.', 'white'),
+  'OLL 21 color preview on the white center.', 'displayText normalizes US spellings before z2');
 
 console.log(`display orientation checks: ${checks} ok`);

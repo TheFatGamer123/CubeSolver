@@ -169,7 +169,7 @@ export function renderCaseModal(stage, crossColor = null) {
   }).join('');
   const variantNote = usedInList
     ? ''
-    : 'This line is a variant of the stored algorithms (for example an AUF-rotated or rotation-normalised version).';
+    : 'This line is a variant of the stored algorithms (for example an AUF-rotated or rotation-normalized version).';
 
   return `<div class="modal-card">
     <button class="modal-close" type="button" data-close-modal aria-label="Close">×</button>

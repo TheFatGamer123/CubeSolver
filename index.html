@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CubeSolver — CFOP execution planner</title>
-  <meta name="description" content="Offline CFOP solve analysis: a 3D walkthrough with an execution-time cost model and an explanation for every move." />
+  <title>CubeSolver — CFOP solver, timer, and algorithm library</title>
+  <meta name="description" content="Offline CFOP workspace: solve analysis with a 3D walkthrough and timing estimates, a speedcubing timer, and an algorithm library with explanations for every move." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2048%2048'%3E%3Crect%20x='1'%20y='1'%20width='46'%20height='46'%20rx='11'%20fill='%23101519'/%3E%3Crect%20x='1.5'%20y='1.5'%20width='45'%20height='45'%20rx='10.5'%20fill='none'%20stroke='%232a343c'%20stroke-width='1'/%3E%3Crect%20x='7.50'%20y='7.50'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2358da8c'/%3E%3Crect%20x='19.20'%20y='7.50'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2354d889'/%3E%3Crect%20x='30.90'%20y='7.50'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%235bda8d'/%3E%3Crect%20x='7.50'%20y='19.20'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2355d488'/%3E%3Crect%20x='19.20'%20y='19.20'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%232f9465'/%3E%3Crect%20x='30.90'%20y='19.20'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2343a86e'/%3E%3Crect%20x='7.50'%20y='30.90'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2351cf83'/%3E%3Crect%20x='19.20'%20y='30.90'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2355d187'/%3E%3Crect%20x='30.90'%20y='30.90'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2353cd84'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="dist/app.css" />
 </head>
@@ -26,7 +26,7 @@
           </svg>
           <div class="brand-text">
             <h1>CubeSolver</h1>
-            <span>CFOP execution planner</span>
+            <span>Speedcubing workspace</span>
           </div>
         </div>
 
@@ -50,7 +50,7 @@
           <button id="btn-solve" class="btn btn-primary" type="submit" data-tooltip="Solve the current scramble" aria-label="Solve the current scramble">Solve</button>
         </form>
 
-        <button id="btn-settings" class="btn btn-ghost settings-btn" type="button" data-tooltip="Solver settings" aria-label="Solver settings">
+        <button id="btn-settings" class="btn btn-ghost settings-btn" type="button" data-tooltip="Settings" aria-label="Settings">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Zm9 3.8-.1-1.2 2-1.5-2-3.4-2.3 1a8.7 8.7 0 0 0-2-1.2L16.2 3h-4l-.4 2.5a8.7 8.7 0 0 0-2 1.2l-2.3-1-2 3.4 2 1.5-.1 1.2.1 1.2-2 1.5 2 3.4 2.3-1a8.7 8.7 0 0 0 2 1.2l.4 2.5h4l.4-2.5a8.7 8.7 0 0 0 2-1.2l2.3 1 2-3.4-2-1.5.1-1.2Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" /></svg>
           Settings
         </button>
@@ -64,8 +64,8 @@
           <div class="cube-stage">
             <div id="cube-mount" class="cube-mount"></div>
             <div class="cube-overlay top-right">
-              <button id="btn-flip-view" class="icon-btn glass" type="button" data-tooltip="Flip view (top ↔ bottom)" aria-label="Flip view to the opposite face">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 9.5a8 8 0 0 1 13.6-3.2M19.5 14.5a8 8 0 0 1-13.6 3.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /><path d="M18 2.8v3.8h-3.8M6 21.2v-3.8h3.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+              <button id="btn-flip-view" class="icon-btn glass" type="button" data-tooltip="Flip top ↔ bottom" aria-label="Flip cube top to bottom">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 8.5 12 4l7.5 4.5L12 13z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /><path d="M4.5 15.5 12 20l7.5-4.5L12 11z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /></svg>
               </button>
               <button id="btn-reset-view" class="icon-btn glass" type="button" data-tooltip="Reset camera" data-tooltip-key="R" aria-label="Reset camera view" aria-keyshortcuts="R">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 1 1 2.3 6.3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /><path d="M4 4v6h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
@@ -81,7 +81,7 @@
           </div>
 
           <div id="current-move" class="current-move" aria-live="polite" hidden></div>
-          <div id="cross-badge" hidden></div>
+          <div id="cross-badge" class="cross-badge" hidden></div>
 
           <div class="transport">
             <button id="btn-play" class="t-btn t-play" type="button" data-tooltip="Play / Pause" data-tooltip-key="Space" aria-label="Play" aria-keyshortcuts="Space">
@@ -128,7 +128,7 @@
           <span>Searching cross, F2L and last layer in WebAssembly…</span>
         </div>
 
-        <div id="cross-tabs" class="cross-tabs" role="tablist" aria-label="Cross colour"></div>
+        <div id="cross-tabs" class="cross-tabs" role="tablist" aria-label="Cross color"></div>
 
         <div class="card timeline-card">
           <div class="card-head">
@@ -163,10 +163,10 @@
   </div>
 
   <div id="drawer-backdrop" class="backdrop" hidden></div>
-  <aside id="settings-drawer" class="drawer" aria-label="Solver settings" aria-hidden="true" hidden>
+  <aside id="settings-drawer" class="drawer" aria-label="Settings" aria-hidden="true" hidden>
     <div class="drawer-head">
       <div>
-        <div class="eyebrow">Tune the planner</div>
+        <div class="eyebrow">Preferences</div>
         <h2>Settings</h2>
       </div>
       <button id="btn-settings-close" class="icon-btn" type="button" aria-label="Close settings">×</button>
@@ -176,7 +176,7 @@
       <button id="btn-settings-reset" class="btn btn-ghost" type="button">Reset defaults</button>
       <span class="spacer"></span>
       <button id="btn-settings-cancel" class="btn btn-ghost" type="button">Cancel</button>
-      <button id="btn-settings-apply" class="btn btn-primary" type="submit" form="settings-form">Apply &amp; re-solve</button>
+      <button id="btn-settings-apply" class="btn btn-primary" type="submit" form="settings-form">Apply</button>
     </div>
   </aside>
 

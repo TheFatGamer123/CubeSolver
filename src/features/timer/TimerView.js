@@ -110,8 +110,15 @@ export class TimerView {
     this._onPointerUp = () => this._handlePointerUp();
     this._onPointerCancel = () => this._handlePointerCancel();
     this._onWindowBlur = () => this._handleWindowBlur();
+    this._onDocPointerDown = (e) => {
+      if (!this.settingsOpen) return;
+      if (e.target instanceof Element
+        && (e.target.closest('[data-settings-pop]') || e.target.closest('[data-timer-settings]'))) return;
+      this._closeTimerSettings();
+    };
     document.addEventListener('keydown', this._onKeyDown);
     document.addEventListener('keyup', this._onKeyUp);
+    document.addEventListener('pointerdown', this._onDocPointerDown, true);
     window.addEventListener('pointerup', this._onPointerUp);
     window.addEventListener('pointercancel', this._onPointerCancel);
     window.addEventListener('blur', this._onWindowBlur);
@@ -125,15 +132,13 @@ export class TimerView {
     this.container.innerHTML = `<div class="timer-shell" data-shell>
       <header class="timer-header timer-fade" data-header>
         <div class="timer-scramble-panel">
-          <div class="timer-scramble-top">
-            <span class="timer-eyebrow">Scramble</span>
-            <div class="timer-scramble-actions">
-              <button class="timer-text-btn" data-scramble-copy type="button" data-tooltip="Copy scramble">Copy</button>
-              <button class="timer-text-btn" data-scramble-new type="button" data-tooltip="Generate a new WCA scramble">New scramble</button>
-              <button class="timer-text-btn" data-scramble-prev type="button" data-tooltip="Go back to the previous scramble">Previous scramble</button>
-            </div>
-          </div>
+          <span class="timer-eyebrow">Scramble</span>
           <div class="timer-scramble is-empty" data-scramble aria-live="polite">Generating scramble…</div>
+          <div class="timer-scramble-actions">
+            <button class="timer-text-btn" data-scramble-copy type="button" data-tooltip="Copy scramble">Copy</button>
+            <button class="timer-text-btn" data-scramble-new type="button" data-tooltip="Generate a new WCA scramble">New scramble</button>
+            <button class="timer-text-btn" data-scramble-prev type="button" data-tooltip="Go back to the previous scramble">Previous scramble</button>
+          </div>
         </div>
         <div class="timer-preview-panel">
           <div class="timer-preview-mount" data-preview-mount></div>
@@ -153,16 +158,22 @@ export class TimerView {
       <div class="timer-controls timer-fade" data-controls>
         <button class="timer-chip" data-toggle="inspection" type="button" aria-pressed="false" data-tooltip="WCA 15-second inspection with warnings at 8 s and 12 s"><span class="timer-chip-dot" aria-hidden="true"></span>Inspection</button>
         <button class="timer-chip" data-toggle="hideTime" type="button" aria-pressed="false" data-tooltip="Hide the running clock while solving">Hide time</button>
-        <button class="timer-chip" data-toggle="audioAlerts" type="button" aria-pressed="true" data-tooltip="Play beeps at 8 s and 12 s of inspection">Audio</button>
-        <label class="timer-hold-wrap" data-tooltip="How long Space or the pointer must be held before the timer is ready">Hold
-          <select class="timer-hold-select" data-hold-delay aria-label="Hold delay"></select>
-        </label>
         <span class="timer-sep" aria-hidden="true"></span>
         <button class="timer-chip" data-action="manual" type="button" aria-expanded="false" aria-controls="timer-manual-form" data-tooltip="Enter a solve time by hand (12.34 or 1:05.21)">Manual</button>
-        <span class="timer-sep" aria-hidden="true"></span>
-        <button class="timer-chip timer-chip-plus" data-solve-action="+2" type="button" data-tooltip="Add a +2 penalty to the latest solve">+2</button>
-        <button class="timer-chip timer-chip-dnf" data-solve-action="DNF" type="button" data-tooltip="Mark the latest solve as DNF">DNF</button>
-        <button class="timer-chip timer-chip-danger" data-solve-action="delete" type="button" data-tooltip="Delete the latest solve">Delete</button>
+        <span class="timer-sep timer-solve-sep" data-solve-sep aria-hidden="true" hidden></span>
+        <button class="timer-chip timer-chip-plus" data-solve-action="+2" type="button" data-tooltip="Add a +2 penalty to the latest solve" hidden>+2</button>
+        <button class="timer-chip timer-chip-dnf" data-solve-action="DNF" type="button" data-tooltip="Mark the latest solve as DNF" hidden>DNF</button>
+        <button class="timer-chip timer-chip-danger" data-solve-action="delete" type="button" data-tooltip="Delete the latest solve" hidden>Delete</button>
+        <button class="timer-gear-btn" data-timer-settings type="button" aria-label="Timer settings" aria-haspopup="true" aria-expanded="false" aria-controls="timer-settings-pop" data-tooltip="Timer settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Zm9 3.8-.1-1.2 2-1.5-2-3.4-2.3 1a8.7 8.7 0 0 0-2-1.2L16.2 3h-4l-.4 2.5a8.7 8.7 0 0 0-2 1.2l-2.3-1-2 3.4 2 1.5-.1 1.2.1 1.2-2 1.5 2 3.4 2.3-1a8.7 8.7 0 0 0 2 1.2l.4 2.5h4l.4-2.5a8.7 8.7 0 0 0 2-1.2l2.3 1 2-3.4-2-1.5.1-1.2Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+        </button>
+        <div class="timer-settings-pop" id="timer-settings-pop" data-settings-pop role="group" aria-label="Timer settings" hidden>
+          <div class="timer-settings-pop-title">Timer settings</div>
+          <button class="timer-chip timer-settings-audio" data-toggle="audioAlerts" type="button" aria-pressed="true" data-tooltip="Play beeps at 8 s and 12 s of inspection"><span class="timer-chip-dot" aria-hidden="true"></span>Audio alerts</button>
+          <label class="timer-hold-wrap" data-tooltip="How long Space or the pointer must be held before the timer is ready">Hold
+            <select class="timer-hold-select" data-hold-delay aria-label="Hold delay"></select>
+          </label>
+        </div>
       </div>
 
       <form class="timer-manual-row timer-fade" id="timer-manual-form" data-manual-form autocomplete="off" hidden>
@@ -175,10 +186,11 @@ export class TimerView {
 
       <div class="timer-status" data-status role="status" aria-live="polite"></div>
 
+      <div class="timer-session-bar timer-fade" data-session-mount></div>
+
       <div class="timer-bottom timer-fade" data-bottom>
         <div class="timer-stats-col" data-stats-mount></div>
         <div class="timer-right-col">
-          <div data-session-mount></div>
           <div data-history-mount></div>
         </div>
       </div>
@@ -205,10 +217,15 @@ export class TimerView {
     this.manualError = q('[data-manual-error]');
     this.manualCancel = q('[data-manual-cancel]');
     this.statusEl = q('[data-status]');
+    this.sessionBarEl = q('[data-session-mount]');
     this.plusBtn = q('[data-solve-action="+2"]');
     this.dnfBtn = q('[data-solve-action="DNF"]');
     this.deleteSolveBtn = q('[data-solve-action="delete"]');
-    this.fadeRegions = [this.headerEl, this.controlsEl, this.manualForm, this.bottomEl];
+    this.solveSep = q('[data-solve-sep]');
+    this.gearBtn = q('[data-timer-settings]');
+    this.settingsPop = q('[data-settings-pop]');
+    this.settingsOpen = false;
+    this.fadeRegions = [this.headerEl, this.controlsEl, this.manualForm, this.sessionBarEl, this.bottomEl];
     this.toggleBtns = new Map([
       ['inspection', q('[data-toggle="inspection"]')],
       ['hideTime', q('[data-toggle="hideTime"]')],
@@ -302,6 +319,10 @@ export class TimerView {
       const btn = e.target.closest('button');
       if (!btn || btn.disabled) return;
       blurOnPointer(e, btn);
+      if (btn.dataset.timerSettings !== undefined) {
+        this._toggleTimerSettings();
+        return;
+      }
       const toggle = btn.dataset.toggle;
       if (toggle) {
         this._toggleSetting(toggle);
@@ -362,6 +383,7 @@ export class TimerView {
     this._closeAllOverlays();
     this._closeExpandedPreview();
     this._closeManual();
+    this._closeTimerSettings();
     if (this.engine.state !== S.IDLE) {
       const prev = this.engine.state;
       this.engine.cancel();
@@ -395,6 +417,7 @@ export class TimerView {
 
     document.removeEventListener('keydown', this._onKeyDown);
     document.removeEventListener('keyup', this._onKeyUp);
+    document.removeEventListener('pointerdown', this._onDocPointerDown, true);
     window.removeEventListener('pointerup', this._onPointerUp);
     window.removeEventListener('pointercancel', this._onPointerCancel);
     window.removeEventListener('blur', this._onWindowBlur);
@@ -889,7 +912,7 @@ export class TimerView {
     const sig = opts.join(',');
     if (sig !== this._holdOptionsSig) {
       this._holdOptionsSig = sig;
-      this.holdSelect.innerHTML = opts.map((ms) => `<option value="${ms}">${ms} ms${ms === 300 ? ' (default)' : ''}</option>`).join('');
+      this.holdSelect.innerHTML = opts.map((ms) => `<option value="${ms}">${ms} ms</option>`).join('');
     }
     this.holdSelect.value = String(delay);
   }
@@ -910,6 +933,12 @@ export class TimerView {
     this._syncHoldOptions();
     this.holdSelect.disabled = !hydrated || state === S.RUNNING;
 
+    if (this.gearBtn) {
+      this.gearBtn.disabled = !hydrated;
+      if (!hydrated || active) this._closeTimerSettings();
+      else this.gearBtn.setAttribute('aria-expanded', this.settingsOpen ? 'true' : 'false');
+    }
+
     if (this.manualBtn) {
       this.manualBtn.disabled = !hydrated || active;
       this.manualBtn.classList.toggle('is-active', this.manualOpen);
@@ -918,9 +947,16 @@ export class TimerView {
 
     const session = this._activeSession();
     const newest = session.solves[session.solves.length - 1] || null;
-    const solveDisabled = !hydrated || active || !newest;
+    // Penalty / delete actions only make sense once the session has a solve;
+    // hide them (and their separator) entirely on a fresh empty session.
+    const hasSolve = Boolean(newest);
     const plusOn = Boolean(newest && newest.penalty === '+2');
     const dnfOn = Boolean(newest && newest.penalty === 'DNF');
+    if (this.solveSep) this.solveSep.hidden = !hasSolve;
+    this.plusBtn.hidden = !hasSolve;
+    this.dnfBtn.hidden = !hasSolve;
+    this.deleteSolveBtn.hidden = !hasSolve;
+    const solveDisabled = !hydrated || active || !newest;
     this.plusBtn.disabled = solveDisabled;
     this.dnfBtn.disabled = solveDisabled;
     this.deleteSolveBtn.disabled = solveDisabled;
@@ -1064,6 +1100,12 @@ export class TimerView {
     const key = typeof e.key === 'string' ? e.key : '';
     const lower = key.toLowerCase();
 
+    if (this.settingsOpen && key === 'Escape') {
+      e.preventDefault();
+      this._closeTimerSettings();
+      return;
+    }
+
     if (key === 'Escape') {
       if (e.altKey || e.ctrlKey || e.metaKey) return;
       if (this.engine.state !== S.IDLE && this.engine.state !== S.STOPPED) {
@@ -1171,6 +1213,22 @@ export class TimerView {
   }
 
   // ------------------------------------------------------------- settings UI
+  _toggleTimerSettings(force) {
+    const open = force === undefined ? !this.settingsOpen : Boolean(force);
+    if (open && (!this.hydrated || !this.settingsPop)) return;
+    this.settingsOpen = open && Boolean(this.settingsPop);
+    if (this.settingsPop) this.settingsPop.hidden = !this.settingsOpen;
+    if (this.gearBtn) {
+      this.gearBtn.setAttribute('aria-expanded', this.settingsOpen ? 'true' : 'false');
+      this.gearBtn.classList.toggle('is-active', this.settingsOpen);
+    }
+  }
+
+  _closeTimerSettings() {
+    if (!this.settingsOpen) return;
+    this._toggleTimerSettings(false);
+  }
+
   _toggleSetting(key) {
     if (!this.hydrated) return;
     if (!(key in this.store.settings)) return;

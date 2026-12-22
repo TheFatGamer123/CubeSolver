@@ -268,7 +268,7 @@ try {
   ok(html.includes('data-pref="cubeStyle"'), 'cube style select uses data-pref');
   ok(/<option value="stickered" selected>/.test(html), 'stickered cube style selected');
   ok(!/<option value="stickerless" selected>/.test(html), 'stickerless not selected by default');
-  ok(html.includes('Stickerless (coloured plastic)'), 'stickerless option label');
+  ok(html.includes('Stickerless (colored plastic)'), 'stickerless option label');
   const stickerlessHtml = renderSettingsForm(
     defaultSettings(),
     { ...custom, cubeStyle: 'stickerless' },

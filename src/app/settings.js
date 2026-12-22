@@ -566,7 +566,7 @@ export function renderSettingsForm(s, preferences = null) {
 
   <section class="form-section">
     <h3>Appearance</h3>
-    <p class="section-sub">Algorithm Library hover previews use the same 3D cube, stickers and WCA colour scheme as follow-along. These preferences live separately from the solver settings, so changing them does not alter a solve.</p>
+    <p class="section-sub">Algorithm Library hover previews use the same 3D cube, stickers and WCA color scheme as follow-along. These preferences live separately from the solver settings, so changing them does not alter a solve.</p>
     ${switchField('libraryPreview.enabled', '3D hover preview on OLL / PLL', 'Hover an OLL or PLL card to pop out its setup cube; moving over the card tilts it toward the cursor.', lp.enabled, 'data-pref')}
     <div class="fields" style="margin-top:11px; grid-template-columns:minmax(0, 1fr)">
       <label class="field">
@@ -581,7 +581,7 @@ export function renderSettingsForm(s, preferences = null) {
         <span class="field-label">Cube style</span>
         <select class="select" data-pref="cubeStyle">
           <option value="stickered"${previewPrefs.cubeStyle === 'stickered' ? ' selected' : ''}>Stickered (black body)</option>
-          <option value="stickerless"${previewPrefs.cubeStyle === 'stickerless' ? ' selected' : ''}>Stickerless (coloured plastic)</option>
+          <option value="stickerless"${previewPrefs.cubeStyle === 'stickerless' ? ' selected' : ''}>Stickerless (colored plastic)</option>
         </select>
         <span class="field-hint">Applied to the Solver, follow-along and Timer cube previews.</span>
       </label>

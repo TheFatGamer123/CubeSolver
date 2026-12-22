@@ -25,12 +25,12 @@ const CUBE_COLORS = {
 };
 const CUBIE_SIZE = 1.0;
 const CUBIE_RADIUS = 0.065;
-const STICKER_SIZE = 0.80;
-const STICKER_RADIUS = 0.10;
+const STICKER_SIZE = 0.828;
+const STICKER_RADIUS = 0.095;
 // Stickerless plastic tiles are flush to the cubie face and almost fill it,
 // leaving just a narrow dark seam between neighbouring pieces.
-const STICKERLESS_SIZE = 0.972;
-const STICKERLESS_RADIUS = 0.085;
+const STICKERLESS_SIZE = 0.982;
+const STICKERLESS_RADIUS = 0.082;
 const HALF = CUBIE_SIZE / 2;
 const STICKER_OFFSET = HALF + 0.003;
 const STICKERLESS_OFFSET = HALF + 0.0012;
@@ -162,22 +162,21 @@ export class CubeView {
     this.camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
 
     // Studio rig attached to the camera so visible faces stay evenly lit at
-    // every orbit angle. Positions are camera-space (x right, y up, z toward
-    // the viewer): warm key upper-right, cool fill from the left, a low fill so
-    // lower rows stay readable, and a rim that picks out the silhouette.
+    // every orbit angle, with a gentle top/front/right falloff so adjacent
+    // faces read as separate planes while white stickers stay crisp.
     this.lightRig = new THREE.Group();
     scene.add(this.lightRig);
-    this.lightRig.add(new THREE.HemisphereLight(0xffffff, 0x10151a, 0.95));
-    const key = new THREE.DirectionalLight(0xfff7ec, 1.95);
-    key.position.set(-0.3, 2.0, 11.6);
+    this.lightRig.add(new THREE.HemisphereLight(0xffffff, 0x10151a, 0.78));
+    const key = new THREE.DirectionalLight(0xfff5e8, 1.95);
+    key.position.set(3.8, 6.4, 8.8);
     this.lightRig.add(key);
-    const fill = new THREE.DirectionalLight(0xdde8ff, 0.8);
-    fill.position.set(-7.8, 2.3, 1.9);
+    const fill = new THREE.DirectionalLight(0xdbe8ff, 0.72);
+    fill.position.set(-7.8, 2.0, 3.6);
     this.lightRig.add(fill);
-    const low = new THREE.DirectionalLight(0xe4eeff, 0.42);
-    low.position.set(-1.4, -7.9, 1.0);
+    const low = new THREE.DirectionalLight(0xe4eeff, 0.3);
+    low.position.set(-1.2, -8.2, 1.6);
     this.lightRig.add(low);
-    const rim = new THREE.DirectionalLight(0xffffff, 0.5);
+    const rim = new THREE.DirectionalLight(0xffffff, 0.42);
     rim.position.set(1.3, 0.3, -7.7);
     this.lightRig.add(rim);
 
@@ -486,6 +485,9 @@ export class CubeView {
   resize() {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
+    // Refresh the backing-store scale on resize (and when the window moves to
+    // a different-DPI display) so the cube stays crisp but never wastes pixels.
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     // Keep the cube comfortably framed in narrow/wide containers.

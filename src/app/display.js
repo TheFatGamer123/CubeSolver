@@ -38,6 +38,31 @@ const Z2_MOVE = Object.freeze({
 });
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Solver output and seeded copy occasionally use British spellings; the UI
+// standardizes to American English (colour → color, centre → center) while
+// preserving the original capitalization.
+const US_SPELLING = Object.freeze({
+  colour: 'color',
+  colours: 'colors',
+  coloured: 'colored',
+  colouring: 'coloring',
+  centre: 'center',
+  centres: 'centers',
+  centred: 'centered',
+  centring: 'centering',
+});
+export function normalizeUsEnglish(text) {
+  return String(text ?? '').replace(
+    /\b(?:coloured|colouring|colours?|centred|centring|centres?)\b/gi,
+    (word) => {
+      const dst = US_SPELLING[word.toLowerCase()] || word;
+      if (word === word.toUpperCase()) return dst.toUpperCase();
+      if (word[0] === word[0].toUpperCase()) return dst[0].toUpperCase() + dst.slice(1);
+      return dst;
+    },
+  );
+}
 const MOVE_RE = new RegExp(
   `(?<![A-Za-z0-9'])(${Object.keys(Z2_MOVE)
     .sort((a, b) => b.length - a.length)
@@ -77,7 +102,7 @@ export function displaySlot(slot, crossColor) {
 
 /** Translate solver-frame notation in a description/summary/note for display. */
 export function displayText(text, crossColor) {
-  const raw = String(text ?? '');
+  const raw = normalizeUsEnglish(text);
   if (!usesZ2Display(crossColor) || !raw) return raw;
   let out = raw;
 
@@ -111,7 +136,7 @@ export function displayText(text, crossColor) {
   );
 
   // Move names in notes/summaries ("D' — AUF...", "D': cost", leading move
-  // names and face letters such as "on the U (white centre) face").
+  // names and face letters such as "on the U (white center) face").
   out = out.replace(MOVE_RE, (token) => Z2_MOVE[token]);
   return out;
 }

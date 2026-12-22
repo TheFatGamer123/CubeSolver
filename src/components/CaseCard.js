@@ -21,7 +21,7 @@ export function CaseCard(stage, item, options = {}) {
   // overlays never stack on the same hover.
   const tooltip = options.hoverPreview ? '' : ` data-tooltip="${escapeHtml(tip)}" data-tooltip-placement="top"`;
   return `<button class="case-card${learned ? ' is-learned' : ''}" type="button" data-stage="${escapeHtml(stage)}" data-case-id="${escapeHtml(item.id)}"${tooltip} aria-label="${escapeHtml(aria)}">
-    <span class="case-card-icon" aria-hidden="true">${icon}</span>
+    <span class="case-card-icon case-card-icon-${escapeHtml(stage)}" aria-hidden="true">${icon}</span>
     <span class="case-card-title">${escapeHtml(item.name)}</span>
     ${nickname ? `<span class="case-card-nick">${escapeHtml(nickname)}</span>` : ''}
     ${learned ? '<span class="case-card-dot" aria-hidden="true"></span>' : ''}

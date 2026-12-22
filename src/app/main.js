@@ -116,7 +116,7 @@ let copyResetTimer = 0;
 let drawerTimer = 0;
 let modalTimer = 0;
 let moveStripKey = null;
-const panels = { cross: true, plans: true };
+const panels = { cross: false, plans: false };
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -129,6 +129,16 @@ function setMoveIndex(value) {
 }
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
 const toneOf = (stage) => (stage && TONE_BY_TYPE[stage.type]) || 'cross';
+// A stage with no moves (or labelled Skip) is free: never bill it for solver
+// recognition time (PLL skips would otherwise show 0.01s).
+const isSkipStage = (stage) => Boolean(stage)
+  && ((Number(stage.moveCount) || 0) === 0 || /skip/i.test(stage.label || '') || stage.caseId === 'Skip');
+function stageTimes(stage) {
+  if (!stage || isSkipStage(stage)) return { exec: 0, recog: 0, total: 0 };
+  const exec = Number(stage.execSec) || 0;
+  const recog = Number(stage.recognitionSec) || 0;
+  return { exec, recog, total: exec + recog };
+}
 const prefersReducedMotion = () =>
   Boolean(state.preferences && state.preferences.reduceMotion)
   || Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
@@ -520,23 +530,23 @@ function renderSummary() {
   const el = els.summaryCard;
   const plan = activePlan();
   if (!plan) {
-    el.innerHTML = `<div class="eyebrow">Selected plan</div><div class="summary-title">No solve yet</div>
+    el.innerHTML = `<div class="eyebrow">Plan summary</div><div class="summary-title">No solve yet</div>
       <p class="fineprint">Enter a scramble and press Solve to generate a pure CFOP plan with estimated human timing.</p>`;
     return;
   }
   let title;
   if (state.selection?.type === 'tab') {
     title = state.selection.tab === 'auto'
-      ? `Selected Plan · Best overall · ${plan.crossColor} cross`
-      : `Selected Plan · Best ${plan.crossColor}-cross solve`;
+      ? `Best overall · ${plan.crossColor} cross`
+      : `Best ${plan.crossColor}-cross solve`;
   } else {
-    title = `Selected Plan · Candidate #${(state.selection?.index ?? 0) + 1} · ${plan.crossColor} cross`;
+    title = `Candidate #${(state.selection?.index ?? 0) + 1} · ${plan.crossColor} cross`;
   }
 
   const totals = new Map(GROUP_META.map((g) => [g.key, 0]));
   for (const st of plan.stages || []) {
     const key = TONE_BY_TYPE[st.type] || 'cross';
-    totals.set(key, (totals.get(key) || 0) + (st.execSec || 0) + (st.recognitionSec || 0));
+    totals.set(key, (totals.get(key) || 0) + stageTimes(st).total);
   }
   const grand = GROUP_META.reduce((sum, g) => sum + (totals.get(g.key) || 0), 0);
   const segments = GROUP_META.map((g) => {
@@ -576,7 +586,7 @@ function renderSummary() {
 
   el.innerHTML = `<div class="summary-head">
       <div>
-        <div class="eyebrow">Selected plan</div>
+        <div class="eyebrow">Plan summary</div>
         <div class="summary-title">${esc(title)}</div>
       </div>
       <div>
@@ -665,15 +675,26 @@ function renderTimeline() {
     const end = st.moveStart + st.moveCount;
     const done = visual >= end;
     const active = i === state.selectedStage;
-    const total = (st.execSec || 0) + (st.recognitionSec || 0);
+    const times = stageTimes(st);
+    const skip = isSkipStage(st);
+    const total = times.total;
     const cls = ['stage-chip', `tone-${tone}`, active ? 'is-active' : '', done ? 'is-done' : ''].filter(Boolean).join(' ');
-    const skip = st.moveCount === 0;
+    const kicker = stageKicker(st, p.crossColor);
+    const fullTitle = stageTitle(st, p);
+    // Skip stages often call themselves "PLL skip"; don't print "PLL / PLL skip".
+    const bareTitle = fullTitle.toLowerCase().startsWith(kicker.toLowerCase() + ' ')
+      ? fullTitle.slice(kicker.length + 1).trim()
+      : fullTitle;
+    let skipLabel = /skip/i.test(st.label || '') ? String(st.label).trim() : 'Skip';
+    if (skipLabel.toLowerCase().startsWith(kicker.toLowerCase() + ' ')) {
+      skipLabel = skipLabel.slice(kicker.length + 1).trim() || 'Skip';
+    }
     const meta = skip
-      ? `${/skip/i.test(st.label || '') ? st.label : 'Skip'} · ${fmtSec(total)}`
+      ? `${cap(skipLabel)} · ${fmtSec(total)}`
       : `${st.moveCount} move${st.moveCount === 1 ? '' : 's'} · ${fmtSec(total)}`;
-    const tip = `${stageKicker(st, p.crossColor)} — ${stageTitle(st, p)}`;
+    const tip = `${kicker} — ${/skip/i.test(bareTitle) ? bareTitle : fullTitle}`;
     return `<button class="${cls}" type="button" data-stage="${i}" data-tooltip="Jump to the start of ${esc(tip)}" aria-label="${esc(`${tip} · ${meta}`)}">
-      <span class="chip-kicker">${esc(stageKicker(st, p.crossColor))}</span>
+      <span class="chip-kicker">${esc(kicker)}</span>
       <span class="chip-meta">${esc(meta)}</span>
     </button>`;
   }).join('');
@@ -758,7 +779,8 @@ function crossBreakdownRow(st, i, g, p, evMap) {
   let distHtml = '';
   if (info) {
     const dir = info.d1 < info.d0 ? 'down' : info.d1 > info.d0 ? 'up' : 'same';
-    distHtml = `<span class="xc-dist is-${dir}">${info.d0} → ${info.d1}</span>`;
+    const distTip = `Cross distance: ${info.d0} → ${info.d1} edges left to place`;
+    distHtml = `<span class="xc-dist is-${dir}" data-tooltip="${esc(distTip)}" aria-label="${esc(distTip)}">${info.d0} → ${info.d1}</span>`;
     const setup = info.d1 >= info.d0 || !info.pieces.length;
     const piecesHtml = info.pieces.length
       ? `<span class="xc-pieces">${info.pieces.map(crossPieceChip).join('')}</span>`
@@ -1059,7 +1081,8 @@ function renderStageDetail() {
 
   const st = p.stages[sIdx];
   const tone = toneOf(st);
-  const total = (st.execSec || 0) + (st.recognitionSec || 0);
+  const times = stageTimes(st);
+  const total = times.total;
   const disp = caseDisplay(st);
   const isLL = st.type === 'oll' || st.type === 'pll';
 
@@ -1076,15 +1099,15 @@ function renderStageDetail() {
   const statRows = isLL
     ? [
       ['Moves', String(st.moveCount)],
-      ['Exec', fmtSec(st.execSec)],
-      ['Recog', fmtSec(st.recognitionSec)],
+      ['Exec', fmtSec(times.exec)],
+      ['Recog', fmtSec(times.recog)],
       ['Total', fmtSec(total)],
     ]
     : [
       ['Moves', String(st.moveCount)],
       ['Cost', fmtNum(st.moveCost, 1)],
-      ['Exec', fmtSec(st.execSec)],
-      ['Recog', fmtSec(st.recognitionSec)],
+      ['Exec', fmtSec(times.exec)],
+      ['Recog', fmtSec(times.recog)],
       ['Total', fmtSec(total)],
     ];
   const stats = statRows.map(([label, value]) => `<div><b>${esc(value)}</b><span>${esc(label)}</span></div>`).join('');
@@ -1104,7 +1127,7 @@ function renderStageDetail() {
     } else {
       const rows = [];
       for (let i = 0; i < st.moveCount; i++) rows.push(crossBreakdownRow(st, i, st.moveStart + i, p, evMap));
-      bodyHtml = `<div class="notes-head"><h3>Why each move is played</h3><span class="hint">Click a row to jump</span></div>
+      bodyHtml = `<div class="notes-head"><h3>Why each move is played</h3><span class="hint">Right badge: cross edges left before → after · Click a row to jump</span></div>
         <ol class="notes-list cross-list">${rows.join('')}</ol>`;
     }
   } else {
@@ -1321,7 +1344,7 @@ function renderPlans() {
   const r = state.result;
   const plans = r?.plans || [];
   if (!plans.length) {
-    el.classList.remove('is-collapsed');
+    el.classList.toggle('is-collapsed', panels.plans === false);
     el.innerHTML = `<div class="mini-head"><div class="mini-heading"><div class="eyebrow">Candidates</div><h2 class="mini-title">Other solves found</h2></div></div><div class="empty">No candidate plans to compare yet.</div>`;
     return;
   }
@@ -1370,7 +1393,7 @@ function renderCrossOptions() {
   const el = els.crossOptionsCard;
   const p = activePlan();
   if (!p) {
-    el.classList.remove('is-collapsed');
+    el.classList.toggle('is-collapsed', panels.cross === false);
     el.innerHTML = `<div class="mini-head"><div class="mini-heading"><div class="eyebrow">Cross alternatives</div><h2 class="mini-title">Cross routes</h2></div></div><div class="empty">Cross builds considered by the planner will be listed here.</div>`;
     return;
   }
@@ -1399,7 +1422,7 @@ function renderCrossOptions() {
     </div>
     <div id="cross-body" class="collapse"${open ? '' : ' hidden'}>
       <div class="collapse-inner">
-        <p class="mini-sub">Cross builds found for the ${esc(color)} centre, cheapest first. The planner also weighs what each cross leaves for F2L, so the route chosen for this solve is not always the cheapest cross on its own.</p>
+        <p class="mini-sub">Cross builds found for the ${esc(color)} center, cheapest first. The planner also weighs what each cross leaves for F2L, so the route chosen for this solve is not always the cheapest cross on its own.</p>
         <ol class="mini-list">${rows.join('')}</ol>
       </div>
     </div>`;
@@ -2190,7 +2213,7 @@ function loadSelection(selection) {
   // White-cross plans are displayed in the standard speedcuber z2 frame
   // (yellow top, green front, orange right) so the z2-conjugated move labels
   // read as standard notation and match what turns on screen. Switching cross
-  // colour resets the camera and roll; yellow-cross plans stay white-up with
+  // color resets the camera and roll; yellow-cross plans stay white-up with
   // green facing the viewer.
   cubeView.setCrossColor(p.crossColor);
   cubeView.setFacelets(p.states[0].facelets, currentHighlightKeys());
@@ -2319,7 +2342,7 @@ async function solveScramble(rawText) {
     const res = core.solve(buildRequest(state.settings, scramble));
     if (!res || !res.ok) throw new Error(res?.error || 'The solver could not process that scramble.');
     if (!res.best || !Array.isArray(res.best.stages) || !Array.isArray(res.best.states)) {
-      throw new Error(res.error || 'No complete CFOP solve was found within the search limits. Try a different cross colour or a wider search in Settings.');
+      throw new Error(res.error || 'No complete CFOP solve was found within the search limits. Try a different cross color or a wider search in Settings.');
     }
     state.solving = false;
     setSolvingUI(false);
@@ -2389,6 +2412,9 @@ function bindSettingsEvents() {
       applyPreferences(previewDraft, { persist: true });
     }
     closeSettings();
+    // Applying settings from Timer or Algorithms saves them quietly; only
+    // re-solve when the Solver view is visible (no background solves).
+    if (document.body.dataset.view !== 'solver') return;
     if (String(els.input.value || '').trim()) solveScramble(els.input.value);
     else generateAndSolve();
   });
