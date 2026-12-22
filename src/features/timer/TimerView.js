@@ -897,7 +897,7 @@ export class TimerView {
           <button class="timer-modal-close timer-expand-close" data-expand-close type="button" aria-label="Close cube preview">×</button>
         </div>
         <div class="timer-expand-mount" data-expand-mount></div>
-        <div class="timer-expand-hint">Drag to orbit · scroll to zoom · double-click to reset</div>
+        <div class="timer-expand-hint">Drag to orbit · Scroll to zoom · Double-click to reset</div>
       </div>
     </div>`;
   }
@@ -1048,7 +1048,7 @@ export class TimerView {
 
     if (state === S.RUNNING) {
       if (this.store.settings.hideTime) {
-        text = 'Solving...';
+        text = 'Solving…';
         clockClass += ' is-hidden-time';
       } else {
         text = formatTime(this.engine.elapsed(now), decimals);

@@ -745,7 +745,7 @@ function makeClassList() {
 
   const data = renderSettingsPanel('data', base, null, raw.customization);
   for (const label of ['Check for updates', 'Export theme preset (.json)', 'Import theme preset (.json)',
-    'Open data folder', 'Reset all appearance', 'Solver settings, learned algorithms and timer solves are never touched.']) {
+    'Open data folder', 'Reset appearance &amp; audio', 'Reset appearance &amp; audio settings?', 'Solver settings, learned algorithms, timer solves, and Trainer history are never touched.']) {
     ok(data.includes(label), `data panel has ${label}`);
   }
   ok(data.includes('data-action="confirm-reset-appearance"') && data.includes('data-action="cancel-reset-appearance"'), 'inline reset confirmation present');

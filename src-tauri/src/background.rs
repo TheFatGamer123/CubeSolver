@@ -148,7 +148,7 @@ pub fn copy_background_file(dir: &Path, source_path: Option<&str>) -> CopyBackgr
         None => String::new(),
     };
     if !is_allowed_extension(&ext) {
-        return CopyBackgroundResult::fail("Choose a PNG, JPG, WEBP or GIF image.");
+        return CopyBackgroundResult::fail("Choose a PNG, JPG, WebP or GIF image.");
     }
     let meta = match fs::metadata(source_path) {
         Ok(meta) => meta,

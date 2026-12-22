@@ -1,6 +1,6 @@
 // CFOP Algorithm Library browser.
 //
-// Top stage tabs (F2L / OLL / PLL), compact search + All/Learned/To Learn
+// Top stage tabs (F2L / OLL / PLL), compact search + All/Learned/To learn
 // filter, collapsible groups and a responsive icon grid of static SVG cards.
 // Clicking a card opens FollowAlongView in place of the library. Progress
 // (learned cases + custom algorithms) is saved through core/storage.js.
@@ -116,7 +116,7 @@ export class AlgorithmsView {
           <div class="alg-filters" role="group" aria-label="Filter cases">
             <button class="alg-filter-btn is-active" type="button" data-filter="all" aria-pressed="true">All</button>
             <button class="alg-filter-btn" type="button" data-filter="learned" aria-pressed="false">Learned</button>
-            <button class="alg-filter-btn" type="button" data-filter="to-learn" aria-pressed="false">To Learn</button>
+            <button class="alg-filter-btn" type="button" data-filter="to-learn" aria-pressed="false">To learn</button>
           </div>
           <span class="alg-count" data-count></span>
         </div>

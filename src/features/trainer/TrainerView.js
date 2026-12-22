@@ -59,7 +59,7 @@ const F2L_ORDER_OPTIONS = [['random', 'Random'], ['weighted', 'Weighted'], ['rec
 const F2L_DISPLAY_OPTIONS = [['both', 'Both'], ['3d', '3D preview'], ['scramble', 'Scramble only']];
 const F2L_PRE_AUF_OPTIONS = [['none', 'None'], ['random', 'Random'], ['U', 'U'], ["U'", "U'"], ['U2', 'U2']];
 const F2L_ROTATE_OPTIONS = [['none', 'None'], ['random', 'Random'], ['y', 'y'], ["y'", "y'"], ['y2', 'y2']];
-const F2L_FILTER_OPTIONS = [['all', 'All'], ['learned', 'Learned'], ['toLearn', 'To Learn'], ['weakest', 'Weakest 5']];
+const F2L_FILTER_OPTIONS = [['all', 'All'], ['learned', 'Learned'], ['toLearn', 'To learn'], ['weakest', 'Weakest 5']];
 
 function isEditableTarget(target) {
   if (!target) return false;
@@ -417,7 +417,7 @@ export class TrainerView {
             <div class="trainer-selector-tools-group">
               <button class="trainer-mini-btn" type="button" data-selector-select-shown>Select shown</button>
               <button class="trainer-mini-btn" type="button" data-selector-clear-shown>Clear shown</button>
-              <button class="trainer-mini-btn" type="button" data-selector-slowest>Drill slowest 5</button>
+              <button class="trainer-mini-btn" type="button" data-selector-slowest>Drill weakest 5</button>
             </div>
           </div>
           <div class="trainer-selector-list" data-selector-list></div>
@@ -2182,7 +2182,7 @@ export class TrainerView {
     const unlocked = this._revealUnlocked(entry);
     if (mode === 'cross' || mode === 'crossPlus1') {
       const ms = this.store.settings[mode];
-      bits.push(`<span class="trainer-info-pill">Optimal ${entry.optimalDepth}</span>`);
+      bits.push(`<span class="trainer-info-pill">Optimal ${entry.optimalDepth} ${entry.optimalDepth === 1 ? 'move' : 'moves'}</span>`);
       if (ms.blind) bits.push('<span class="trainer-info-pill">Blind</span>');
       if (mode === 'crossPlus1') {
         if (entry.plan) bits.push(pairBadgeHtml(entry.plan.pairBadge || entry.plan.pairName));
@@ -3021,7 +3021,7 @@ export class TrainerView {
     const bits = [formatTimestamp(rep.timestamp)];
     if (mode === 'cross' || mode === 'crossPlus1') {
       bits.push(`${CROSS_COLOR_LABELS[rep.crossColor] || 'White'} cross`);
-      bits.push(`Depth ${rep.optimalDepth}`);
+      bits.push(`Optimal depth ${rep.optimalDepth}`);
       if (rep.pairName) bits.push(rep.pairName);
       if (rep.blind) {
         bits.push(rep.blindRating ? `Blind · ${RATING_LABELS[rep.blindRating] || rep.blindRating}` : 'Blind');
@@ -3124,7 +3124,7 @@ export class TrainerView {
     }).join('');
     const note = `${table.length} F2L cases · click a column to sort · times in seconds`;
     return `<div class="trainer-case-toolbar"><span class="trainer-case-note">${escapeHtml(note)}</span>`
-      + '<button class="timer-text-btn" type="button" data-action="drill-slowest">Drill slowest 5</button></div>'
+      + '<button class="timer-text-btn" type="button" data-action="drill-slowest">Drill weakest 5</button></div>'
       + `<div class="trainer-case-table-wrap"><table class="trainer-case-table"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`;
   }
 
@@ -3208,7 +3208,7 @@ export class TrainerView {
     const labels = {
       all: `All (${total})`,
       learned: `Learned (${learnedCount})`,
-      toLearn: `To Learn (${total - learnedCount})`,
+      toLearn: `To learn (${total - learnedCount})`,
       weakest: 'Weakest 5',
     };
     this.selectorFiltersEl.innerHTML = F2L_FILTER_OPTIONS.map(([value]) => {
@@ -3558,7 +3558,7 @@ export class TrainerView {
       return;
     }
     this.onLearnedChanged();
-    this._setStatus(next ? `${id} marked as learned.` : `${id} moved back to To Learn.`, 'info', 1500);
+    this._setStatus(next ? `${id} marked as learned.` : `${id} moved back to To learn.`, 'info', 1500);
   }
 
   _openFollowAlong(caseId) {

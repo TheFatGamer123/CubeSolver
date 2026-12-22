@@ -80,11 +80,11 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           cat > release-notes.md <<EOF
-          CubeSolver ${version} is a feature update for the Tauri desktop app:
+          CubeSolver ${version} is a copy and clarity update for the Tauri desktop app:
 
-          - Pinned header: Settings stays aligned beside the window controls in normal, maximized and fullscreen modes across Solver, Timer, Trainer and Algorithms, and scrollable views keep steady scrollbar space.
-          - Fullscreen: press F11 to enter or leave native fullscreen. The top bar, tabs and Settings stay usable, leaving fullscreen returns to your previous maximized or windowed state, and normal window bounds are kept across restarts.
-          - Motion polish: Timer and Trainer fade out their surrounding controls and gently scale the clock during inspection and solves; collapsible sections, algorithm card hover/learned checks and Solver playback highlights now animate smoothly without delaying Space. All motion respects reduced-motion settings.
+          - Settings copy: theme, background, cube preview, playback speed, timer precision and audio hints now cover the Trainer as well as the Timer; cost-model hints, the data-folder list and the appearance reset description match what the app actually does.
+          - Clearer labels and messages: update notifications read correctly when no version number is available, cost breakdowns say "wide/slice moves", Trainer pills show move counts, "Drill weakest 5" matches the Weakest 5 filter, and "Mark as learned" / "To learn" use consistent casing.
+          - Polish: typography and spelling are consistent across the app (ellipses, WebP, serialize, orbit hints), redundant update text was trimmed, and the window description now matches the algorithm library.
           EOF
 
       - name: Build unpacked app

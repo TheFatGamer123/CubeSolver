@@ -263,7 +263,7 @@ function updateStatusLabel(status = state.update) {
       if (state.updatePackaged === false) return devBuildUpdateLabel();
       return `You're up to date${status.version || state.appVersion ? ` (v${status.version || state.appVersion})` : ''}.`;
     case 'error':
-      return status.errorWasManual ? "Couldn't check for updates. Check your connection." : 'Updates are checked automatically on launch.';
+      return status.errorWasManual ? "Couldn't check for updates. Make sure you’re connected to the internet." : 'Updates are checked automatically on launch.';
     case 'unavailable':
       return state.updatePackaged === false
         ? devBuildUpdateLabel()
@@ -287,7 +287,7 @@ function renderUpdateToast() {
   }
   if (u.state === 'downloaded' || applying) state.updateDismissed = false;
   const pct = Math.max(0, Math.min(100, Number(u.percent) || 0));
-  const versionLabel = u.version ? `v${u.version}` : 'A new version';
+  const versionLabel = u.version ? `CubeSolver v${u.version}` : 'A new version of CubeSolver';
   if (els.updateTitle) {
     els.updateTitle.textContent = applying ? 'Applying update'
       : u.state === 'downloaded' ? 'Update ready'
@@ -296,10 +296,10 @@ function renderUpdateToast() {
   if (els.updateText) {
     els.updateText.textContent = applying ? 'Applying update and restarting…'
       : u.state === 'downloaded'
-        ? `CubeSolver ${versionLabel} is ready to install. Restart to finish updating.`
+        ? `${versionLabel} is ready to install. Restart to finish updating.`
         : u.state === 'downloading'
-          ? `CubeSolver ${versionLabel} is downloading in the background — ${Math.round(pct)}%.`
-          : `CubeSolver ${versionLabel} is available. It will download in the background.`;
+          ? `${versionLabel} is downloading in the background — ${Math.round(pct)}%.`
+          : `${versionLabel} is available. It will download in the background.`;
   }
   if (els.updateTrack) {
     els.updateTrack.hidden = u.state === 'available';
@@ -760,7 +760,7 @@ function renderSummary() {
   const tps = plan.tps || planMoveTps(plan) || state.settings.tps;
   const bonus = Number(plan.bonuses) || 0;
   const bonusTxt = bonus !== 0 ? `, ${fmtNum(Math.abs(bonus), 2)} fingertrick-flow bonus` : '';
-  const fine = `${recLine} Execution = move cost ${fmtNum(plan.moveCost, 2)} ÷ ${fmtNum(tps, 1)} TPS. ${plan.awkward ?? 0} awkward-flagged move${plan.awkward === 1 ? '' : 's'}, ${plan.wideSlice ?? 0} wide/slice${bonusTxt}.`;
+  const fine = `${recLine} Execution = move cost ${fmtNum(plan.moveCost, 2)} ÷ ${fmtNum(tps, 1)} TPS. ${plan.awkward ?? 0} awkward-flagged move${plan.awkward === 1 ? '' : 's'}, ${plan.wideSlice ?? 0} wide/slice move${plan.wideSlice === 1 ? '' : 's'}${bonusTxt}.`;
 
   el.innerHTML = `<div class="summary-head">
       <div>

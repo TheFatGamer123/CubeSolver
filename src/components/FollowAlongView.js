@@ -184,7 +184,7 @@ export class FollowAlongView {
           <span class="spacer"></span>
           <button class="btn btn-ghost btn-sm follow-learned" type="button" data-action="learned" aria-pressed="false" data-tooltip="Mark this case as learned">
             <span class="follow-learned-check" aria-hidden="true">${ICONS.check}</span>
-            <span class="follow-learned-label">Mark as Learned</span>
+            <span class="follow-learned-label">Mark as learned</span>
           </button>
         </div>
 
@@ -465,7 +465,7 @@ export class FollowAlongView {
     this.root?.classList.toggle('is-learned', on);
     this.learnedBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
     this.learnedBtn.setAttribute('data-tooltip', on ? 'Learned — click to mark as not learned' : 'Mark this case as learned');
-    this.learnedLabel.textContent = on ? 'Learned' : 'Mark as Learned';
+    this.learnedLabel.textContent = on ? 'Learned' : 'Mark as learned';
   }
 
   _showAddError(message) {

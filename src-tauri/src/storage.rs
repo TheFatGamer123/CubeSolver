@@ -160,7 +160,7 @@ impl Storage {
 
         let json = match serde_json::to_string_pretty(value) {
             Ok(json) => json,
-            Err(err) => return SaveResult::error(format!("Could not serialise data: {err}")),
+            Err(err) => return SaveResult::error(format!("Could not serialize data: {err}")),
         };
         if json.len() > spec.max_bytes {
             return SaveResult::error("Stored data is too large.");

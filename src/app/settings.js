@@ -610,9 +610,9 @@ function renderSolverPanel(s) {
       ${numField('cost.triggerBonus', 'Trigger bonus', s.cost.triggerBonus, { min: 0, max: 1, step: 0.01, hint: 'e.g. R U R\'' })}
       ${numField('cost.sexyBonus', 'Sexy-move bonus', s.cost.sexyBonus, { min: 0, max: 1, step: 0.01, hint: 'R U R\' U\' flow' })}
       ${numField('cost.regripTransition', 'Regrip threshold', s.cost.regripTransition, { min: 0, max: 10, step: 0.05, hint: 'Grip-switch cost counted as a regrip' })}
-      ${numField('cost.backAfterNonNeutral', 'B/b after non-neutral', s.cost.backAfterNonNeutral, { min: 0, max: 10, step: 0.05, hint: 'Extra penalty for F/B then B' })}
-      ${numField('cost.longRunExtra', 'Long-run extra', s.cost.longRunExtra, { min: 0, max: 10, step: 0.01, hint: 'Added after many same-hand turns' })}
-      ${numField('cost.longRunThreshold', 'Long-run threshold', s.cost.longRunThreshold, { min: 1, max: 20, step: 1, unit: 'moves' })}
+      ${numField('cost.backAfterNonNeutral', 'B/b after non-neutral', s.cost.backAfterNonNeutral, { min: 0, max: 10, step: 0.05, hint: 'Extra cost when B or b follows a non-neutral move (R, L, F, B, wide or slice).' })}
+      ${numField('cost.longRunExtra', 'Long-run extra', s.cost.longRunExtra, { min: 0, max: 10, step: 0.01, hint: 'Extra cost per move once a non-neutral run reaches the threshold.' })}
+      ${numField('cost.longRunThreshold', 'Long-run threshold', s.cost.longRunThreshold, { min: 1, max: 20, step: 1, unit: 'moves', hint: 'Consecutive non-neutral moves before the extra applies.' })}
     </div>
     <details class="advanced">
       <summary>Move base weights</summary>
@@ -647,7 +647,7 @@ function renderAppearancePanel(c, previewPrefs) {
   return `
   <section class="form-section">
     <h3>Appearance</h3>
-    <p class="section-sub">Theme, accent and layout apply across Solver, Algorithms, and Timer. Changes preview live and save automatically.</p>
+    <p class="section-sub">Theme, accent and layout apply across Solver, Algorithms, Timer, and Trainer. Changes preview live and save automatically.</p>
     <h4 class="subhead">Theme</h4>
     ${hiddenCust('theme', c.theme)}
     <div class="theme-grid" role="group" aria-label="Theme presets">${themeButtons}</div>
@@ -675,7 +675,7 @@ function renderAppearancePanel(c, previewPrefs) {
       ${selectField('borders', 'Panel borders', c.borders, BORDER_OPTIONS.map((b) => [b, b === 'hairline' ? 'Subtle hairline' : 'Borderless']), { hint: 'Borderless removes panel outlines for a flatter look.' })}
     </div>
     <div style="margin-top:8px">
-      ${switchField('reduceMotion', 'Reduce motion', 'Turn off popout transition, cursor tilt and other UI animation. The system reduced-motion setting is always respected too.', previewPrefs.reduceMotion, 'data-pref')}
+      ${switchField('reduceMotion', 'Reduce motion', 'Turn off popout transitions, cursor tilt and other UI animations. The system reduced-motion setting is always respected too.', previewPrefs.reduceMotion, 'data-pref')}
     </div>
   </section>
 
@@ -698,7 +698,7 @@ function renderAppearancePanel(c, previewPrefs) {
           <option value="stickered"${previewPrefs.cubeStyle === 'stickered' ? ' selected' : ''}>Stickered (black body)</option>
           <option value="stickerless"${previewPrefs.cubeStyle === 'stickerless' ? ' selected' : ''}>Stickerless (colored plastic)</option>
         </select>
-        <span class="field-hint">Applied to the Solver, Algorithms, and Timer cube previews.</span>
+        <span class="field-hint">Applied to the Solver, Algorithms, Timer, and Trainer cube previews.</span>
       </label>
     </div>
   </section>`;
@@ -722,10 +722,10 @@ function renderBackgroundPanel(c) {
   return `
   <section class="form-section">
     <h3>Background</h3>
-    <p class="section-sub">Set the backdrop behind Solver, Algorithms, and Timer. Images and GIFs are copied into your CubeSolver data folder; the settings file stores only the file name.</p>
+    <p class="section-sub">Set the backdrop behind Solver, Algorithms, Timer, and Trainer. Images and GIFs are copied into your CubeSolver data folder; the settings file stores only the file name.</p>
     <div class="fields">
       ${selectField('background.mode', 'Background type', bg.mode, modeOptions, { hint: 'Default uses the active theme’s base color.' })}
-      ${selectField('background.scope', 'Apply background to', bg.scope, [['all', 'All views'], ['timer', 'Timer only']], { hint: 'Timer only keeps the Solver and Algorithms in the theme color.' })}
+      ${selectField('background.scope', 'Apply background to', bg.scope, [['all', 'All views'], ['timer', 'Timer only']], { hint: 'Timer only keeps the Solver, Algorithms, and Trainer in the theme color.' })}
     </div>
   </section>
 
@@ -793,7 +793,7 @@ function renderCubePanel(c) {
   return `
   <section class="form-section">
     <h3>Cube</h3>
-    <p class="section-sub">Control how the 3D cube looks in the Solver, Algorithms, and Timer previews. Changes apply live.</p>
+    <p class="section-sub">Control how the 3D cube looks in the Solver, Algorithms, Timer, and Trainer previews. Changes apply live.</p>
     <h4 class="subhead">Sticker palette</h4>
     <div class="fields fields-3">${faceInputs}</div>
     <div class="chip-row" role="group" aria-label="Sticker palette presets">
@@ -827,7 +827,7 @@ function renderCubePanel(c) {
   <section class="form-section">
     <h4 class="subhead">Playback</h4>
     <div class="fields">
-      ${selectField('cube.playbackSpeed', 'Default playback speed', cube.playbackSpeed, [[0.25, '0.25×'], [0.5, '0.5×'], [0.75, '0.75×'], [1, '1×'], [1.25, '1.25×'], [1.5, '1.5×'], [2, '2×']], { hint: 'Starting speed for Solver playback and follow-along animations.' })}
+      ${selectField('cube.playbackSpeed', 'Default playback speed', cube.playbackSpeed, [[0.25, '0.25×'], [0.5, '0.5×'], [0.75, '0.75×'], [1, '1×'], [1.25, '1.25×'], [1.5, '1.5×'], [2, '2×']], { hint: 'Starting speed for Solver playback, Follow-Along animations and Trainer 3D replays.' })}
     </div>
   </section>`;
 }
@@ -841,11 +841,11 @@ function renderTimerPanel(c) {
     <h3>Timer</h3>
     <p class="section-sub">Tune the clock, hold timing and colors. Changes apply live while the timer is idle.</p>
     <div class="fields">
-      ${selectField('timer.precision', 'Time precision', t.precision, [[2, '2 decimals (12.34)'], [3, '3 decimals (12.345)']], { hint: 'Applies to the clock, solves, history and statistics.' })}
+      ${selectField('timer.precision', 'Time precision', t.precision, [[2, '2 decimals (12.34)'], [3, '3 decimals (12.345)']], { hint: 'Applies to the clock, solves, history and statistics, plus Trainer reps and stats.' })}
       ${rangeField('timer.digitSize', 'Digit size', t.digitSize, { min: 70, max: 140, step: 5, unit: '%', hint: 'Scales the main timer clock.' })}
     </div>
     <div class="fields" style="margin-top:11px">
-      ${rangeField('timer.holdDelayMs', 'Hold delay', t.holdDelayMs, { min: 0, max: 550, step: 10, unit: ' ms', hint: 'How long Space or the pointer must be held before the timer turns ready.' })}
+      ${rangeField('timer.holdDelayMs', 'Hold delay', t.holdDelayMs, { min: 0, max: 550, step: 10, unit: ' ms', hint: 'How long Space or the pointer must be held before the timer is ready.' })}
     </div>
     ${switchCust('timer.zenMode', 'Zen mode', 'Hide the top bar, scramble and panels while the timer is running.', t.zenMode)}
   </section>
@@ -868,13 +868,13 @@ function renderAudioPanel(c) {
   return `
   <section class="form-section">
     <h3>Audio</h3>
-    <p class="section-sub">Timer sounds use short Web Audio beeps and chimes. Sounds only play while the Timer view is active.</p>
+    <p class="section-sub">Timer and Trainer sounds use short Web Audio beeps and chimes. They play during timed runs and when you use the test buttons below.</p>
     <div class="fields">
-      ${rangeField('audio.volume', 'Master volume', c.audio.volume, { min: 0, max: 100, step: 1, unit: '%', hint: 'Controls the loudness of every timer sound.' })}
+      ${rangeField('audio.volume', 'Master volume', c.audio.volume, { min: 0, max: 100, step: 1, unit: '%', hint: 'Controls the loudness of every timer and Trainer sound.' })}
     </div>
-    ${switchAttr('data-audio-alerts', 'Inspection warning beeps (8 s / 12 s)', 'Play beeps during WCA inspection warnings.', true)}
-    ${switchCust('audio.click', 'Subtle timer click', 'A quiet click the moment the timer starts.', c.audio.click)}
-    ${switchCust('audio.pbChime', 'New personal best chime', 'Play a short rising chime when a solve beats your best in the session.', c.audio.pbChime)}
+    ${switchAttr('data-audio-alerts', 'Inspection warning beeps (8 s / 12 s)', 'Play beeps during WCA inspection in Timer and Trainer.', true)}
+    ${switchCust('audio.click', 'Subtle timer click', 'A quiet click the moment a Timer or Trainer run starts.', c.audio.click)}
+    ${switchCust('audio.pbChime', 'New personal best chime', 'Play a short rising chime when a solve or Trainer rep beats your best in the session.', c.audio.pbChime)}
   </section>
 
   <section class="form-section">
@@ -893,7 +893,7 @@ function renderDataPanel() {
   return `
   <section class="form-section">
     <h3>Updates</h3>
-    <p class="section-sub">Installed builds check GitHub Releases automatically on launch and download updates in the background.</p>
+    <p class="section-sub">Installed builds download updates from GitHub Releases in the background.</p>
     <div class="update-check-row">
       <button class="btn btn-ghost btn-sm" type="button" data-action="check-updates">Check for updates</button>
       <span class="update-check-status" data-update-status aria-live="polite">Updates are checked automatically on launch.</span>
@@ -913,18 +913,18 @@ function renderDataPanel() {
 
   <section class="form-section">
     <h4 class="subhead">Data folder</h4>
-    <p class="section-sub">Settings, learned algorithms, timer sessions, backgrounds and updater logs live in your CubeSolver data folder.</p>
+    <p class="section-sub">Settings, learned cases and custom algorithms, timer sessions, Trainer progress, backgrounds and updater logs live in your CubeSolver data folder.</p>
     <button class="btn btn-ghost btn-sm" type="button" data-action="open-data-folder">Open data folder</button>
     <p class="field-hint field-error" data-data-message role="status"></p>
   </section>
 
   <section class="form-section">
-    <h4 class="subhead">Reset appearance</h4>
-    <p class="section-sub">Restore the charcoal theme, default accent, background, cube appearance, timer styling and audio settings. Solver settings, learned algorithms and timer solves are never touched.</p>
-    <button class="btn btn-ghost btn-sm btn-danger" type="button" data-action="reset-appearance">Reset all appearance</button>
+    <h4 class="subhead">Reset appearance &amp; audio</h4>
+    <p class="section-sub">Restore the default theme, accent, fonts, layout, background, cube look, timer styling, audio, and preview settings (including Reduce motion). Solver settings, learned algorithms, timer solves, and Trainer history are never touched.</p>
+    <button class="btn btn-ghost btn-sm btn-danger" type="button" data-action="reset-appearance">Reset appearance &amp; audio</button>
     <div class="confirm-row" data-reset-confirm hidden>
-      <span>Reset all appearance settings?</span>
-      <button class="btn btn-danger btn-sm" type="button" data-action="confirm-reset-appearance">Reset appearance</button>
+      <span>Reset appearance &amp; audio settings?</span>
+      <button class="btn btn-danger btn-sm" type="button" data-action="confirm-reset-appearance">Reset appearance &amp; audio</button>
       <button class="btn btn-ghost btn-sm" type="button" data-action="cancel-reset-appearance">Keep settings</button>
     </div>
   </section>`;
