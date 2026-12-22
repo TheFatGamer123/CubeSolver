@@ -218,7 +218,7 @@ function cleanTimerComment(value) {
 function cleanTimerSettings(raw) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const delay = Number(src.holdDelayMs);
-  const holdDelayMs = Number.isFinite(delay) ? Math.min(2000, Math.max(50, Math.round(delay))) : DEFAULT_TIMER_SETTINGS.holdDelayMs;
+  const holdDelayMs = Number.isFinite(delay) ? Math.min(550, Math.max(0, Math.round(delay))) : DEFAULT_TIMER_SETTINGS.holdDelayMs;
   return {
     inspection: src.inspection === undefined ? DEFAULT_TIMER_SETTINGS.inspection : Boolean(src.inspection),
     holdDelayMs,

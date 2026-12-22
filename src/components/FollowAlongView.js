@@ -16,6 +16,7 @@ import { caseAlgorithms, caseLabel } from '../features/algorithms/data/index.js'
 import { LIBRARY_COLOR_MAP, F2L_TARGET_CUBIE_KEYS, buildAlgorithmStates } from '../features/algorithms/caseState.js';
 import { willMoveCubieIds } from '../app/model.js';
 import { sanitizePreferences } from '../core/preferences.js';
+import { defaultCustomization, cubeAppearanceFor } from '../core/customization.js';
 import { blurOnPointer, clamp, escapeHtml } from '../features/algorithms/util.js';
 
 const LOOP_RESTART_DELAY = 650;
@@ -74,6 +75,10 @@ export class FollowAlongView {
     this.addCustomAlg = typeof options.addCustomAlg === 'function' ? options.addCustomAlg : () => ({ ok: false, error: 'Saving is unavailable.' });
     this.onOrbit = typeof options.onOrbit === 'function' ? options.onOrbit : () => {};
     this.preferences = sanitizePreferences(options.preferences);
+    this.customization = options.customization || defaultCustomization();
+    this.accentColor = options.accentColor || null;
+    this._cubeAppearance = cubeAppearanceFor(this.customization, this.accentColor, { library: true });
+    this.highlightMode = this._cubeAppearance.highlight.mode;
 
     this.destroyed = false;
     this.moves = [];
@@ -107,7 +112,7 @@ export class FollowAlongView {
     this._holdWait = null;
     this.playing = false;
     this.loop = false;
-    this.speed = 1;
+    this.speed = this._cubeAppearance.playbackSpeed || 1;
     this.token = 0;
     this._driverToken = null;
     this._loopWait = null;
@@ -136,6 +141,19 @@ export class FollowAlongView {
     const prev = this.preferences;
     this.preferences = next;
     if (next.cubeStyle !== prev.cubeStyle) this.cubeView?.setCubeStyle?.(next.cubeStyle);
+  }
+
+  /** Apply live cube palette/finish/highlight customization and playback speed. */
+  setAppearance(customization, accentColor = null) {
+    this.customization = customization || defaultCustomization();
+    if (accentColor) this.accentColor = accentColor;
+    this._cubeAppearance = cubeAppearanceFor(this.customization, this.accentColor, { library: true });
+    this.highlightMode = this._cubeAppearance.highlight.mode;
+    const nextSpeed = this._cubeAppearance.playbackSpeed || 1;
+    if (nextSpeed !== this.speed) this.speed = nextSpeed;
+    this.cubeView?.applyCubeCustomization?.(this._cubeAppearance, this._cubeAppearance.accentColor);
+    this._refreshHighlightVisual();
+    this._syncUI();
   }
 
   _subgroupText() {
@@ -315,6 +333,10 @@ export class FollowAlongView {
       this.cubeView = new CubeView(this.cubeMount, {
         colorMap: LIBRARY_COLOR_MAP,
         cubeStyle: this.preferences.cubeStyle,
+        palette: this._cubeAppearance.palette,
+        finish: this._cubeAppearance.finish,
+        highlight: this._cubeAppearance.highlight,
+        accentColor: this._cubeAppearance.accentColor,
         onOrbit: () => {
           this.tooltips?.hideNow?.();
           this.onOrbit();
@@ -507,11 +529,25 @@ export class FollowAlongView {
   }
 
   _highlightKeysAt(index) {
-    return this.highlightEnabled ? (this.stepHighlights[index] || []) : [];
+    if (!this.highlightEnabled || this.highlightMode === 'off') return [];
+    if (this.highlightMode === 'next') return this.moveHighlights[index] || [];
+    return this.stepHighlights[index] || [];
   }
 
   _movingKeysAt(index) {
+    if (this.highlightMode === 'off') return [];
     return this.highlightEnabled ? (this.moveHighlights[index] || []) : [];
+  }
+
+  _refreshHighlightVisual() {
+    let keys;
+    if (this.animTarget != null) {
+      const movingIndex = this.animTarget > this.index ? this.index : this.animTarget;
+      keys = this._movingKeysAt(movingIndex);
+    } else {
+      keys = this._highlightKeysAt(this.index);
+    }
+    this.cubeView?.setHighlight?.(keys);
   }
 
   _syncHighlightPill() {
@@ -531,14 +567,7 @@ export class FollowAlongView {
     this._syncHighlightPill();
     // While a turn is in flight keep only that turn's moving layer live; the
     // landing highlight is resolved from the current toggle by animateMove.
-    let keys;
-    if (this.animTarget != null) {
-      const movingIndex = this.animTarget > this.index ? this.index : this.animTarget;
-      keys = this._movingKeysAt(movingIndex);
-    } else {
-      keys = this._highlightKeysAt(this.index);
-    }
-    this.cubeView?.setHighlight?.(keys);
+    this._refreshHighlightVisual();
   }
 
   // The counter, next-move readout and move strip all follow the last state

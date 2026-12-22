@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CubeSolver — CFOP solver, timer, and algorithm library</title>
-  <meta name="description" content="Offline CFOP workspace: solve analysis with a 3D walkthrough and timing estimates, a speedcubing timer, and an algorithm library with explanations for every move." />
+  <title>CubeSolver — CFOP Solver, Algorithms, and Timer</title>
+  <meta name="description" content="Offline CFOP workspace: Solver analysis with a 3D walkthrough and timing estimates, Algorithms with explanations for every move, and a speedcubing Timer." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2048%2048'%3E%3Crect%20x='1'%20y='1'%20width='46'%20height='46'%20rx='11'%20fill='%23101519'/%3E%3Crect%20x='1.5'%20y='1.5'%20width='45'%20height='45'%20rx='10.5'%20fill='none'%20stroke='%232a343c'%20stroke-width='1'/%3E%3Crect%20x='7.50'%20y='7.50'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2358da8c'/%3E%3Crect%20x='19.20'%20y='7.50'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2354d889'/%3E%3Crect%20x='30.90'%20y='7.50'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%235bda8d'/%3E%3Crect%20x='7.50'%20y='19.20'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2355d488'/%3E%3Crect%20x='19.20'%20y='19.20'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%232f9465'/%3E%3Crect%20x='30.90'%20y='19.20'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2343a86e'/%3E%3Crect%20x='7.50'%20y='30.90'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2351cf83'/%3E%3Crect%20x='19.20'%20y='30.90'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2355d187'/%3E%3Crect%20x='30.90'%20y='30.90'%20width='9.6'%20height='9.6'%20rx='2.6'%20fill='%2353cd84'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="dist/app.css" />
 </head>
@@ -108,6 +108,7 @@
                 <option value="0.5">0.5×</option>
                 <option value="0.75">0.75×</option>
                 <option value="1" selected>1×</option>
+                <option value="1.25">1.25×</option>
                 <option value="1.5">1.5×</option>
                 <option value="2">2×</option>
                 <option value="3">3×</option>
@@ -163,20 +164,34 @@
   </div>
 
   <div id="drawer-backdrop" class="backdrop" hidden></div>
-  <aside id="settings-drawer" class="drawer" aria-label="Settings" aria-hidden="true" hidden>
+  <aside id="settings-drawer" class="drawer" aria-label="Settings and customization" aria-hidden="true" hidden>
     <div class="drawer-head">
       <div>
         <div class="eyebrow">Preferences</div>
-        <h2>Settings</h2>
+        <h2>Settings &amp; Customization</h2>
       </div>
       <button id="btn-settings-close" class="icon-btn" type="button" aria-label="Close settings">×</button>
     </div>
+    <nav id="settings-tabs" class="settings-tabs" role="tablist" aria-label="Settings sections">
+      <button id="settings-tab-solver" class="settings-tab is-active" type="button" role="tab" data-settings-tab="solver" aria-selected="true" aria-controls="settings-panel-solver">Solver</button>
+      <button id="settings-tab-appearance" class="settings-tab" type="button" role="tab" data-settings-tab="appearance" aria-selected="false" aria-controls="settings-panel-appearance" tabindex="-1">Appearance</button>
+      <button id="settings-tab-background" class="settings-tab" type="button" role="tab" data-settings-tab="background" aria-selected="false" aria-controls="settings-panel-background" tabindex="-1">Background</button>
+      <button id="settings-tab-cube" class="settings-tab" type="button" role="tab" data-settings-tab="cube" aria-selected="false" aria-controls="settings-panel-cube" tabindex="-1">Cube</button>
+      <button id="settings-tab-timer" class="settings-tab" type="button" role="tab" data-settings-tab="timer" aria-selected="false" aria-controls="settings-panel-timer" tabindex="-1">Timer</button>
+      <button id="settings-tab-audio" class="settings-tab" type="button" role="tab" data-settings-tab="audio" aria-selected="false" aria-controls="settings-panel-audio" tabindex="-1">Audio</button>
+      <button id="settings-tab-data" class="settings-tab" type="button" role="tab" data-settings-tab="data" aria-selected="false" aria-controls="settings-panel-data" tabindex="-1">Updates &amp; Data</button>
+    </nav>
     <form id="settings-form" class="drawer-body" autocomplete="off"></form>
-    <div class="drawer-foot">
+    <div id="settings-foot-solver" class="drawer-foot">
       <button id="btn-settings-reset" class="btn btn-ghost" type="button">Reset defaults</button>
       <span class="spacer"></span>
       <button id="btn-settings-cancel" class="btn btn-ghost" type="button">Cancel</button>
-      <button id="btn-settings-apply" class="btn btn-primary" type="submit" form="settings-form">Apply</button>
+      <button id="btn-settings-apply" class="btn btn-primary" type="submit" form="settings-form">Apply &amp; re-solve</button>
+    </div>
+    <div id="settings-foot-live" class="drawer-foot" hidden>
+      <button id="btn-settings-tab-reset" class="btn btn-ghost" type="button">Reset tab</button>
+      <span class="spacer"></span>
+      <button id="btn-settings-done" class="btn btn-primary" type="button">Done</button>
     </div>
   </aside>
 

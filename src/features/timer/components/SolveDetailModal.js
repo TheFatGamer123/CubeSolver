@@ -63,10 +63,11 @@ export class SolveDetailModal {
     if (card && typeof card.focus === 'function') card.focus({ preventScroll: true });
   }
 
-  updateSolve(solve, solveNumber = this.solveNumber) {
+  updateSolve(solve, solveNumber = this.solveNumber, decimals = 2) {
     if (!this.isOpen || !solve) return;
     this.solve = solve;
     this.solveNumber = solveNumber;
+    this.decimals = decimals === 3 ? 3 : 2;
     const active = document.activeElement;
     // Re-rendering a penalty change should not steal focus from the note
     // field if the user was typing there; only refresh the penalty buttons and
@@ -91,8 +92,8 @@ export class SolveDetailModal {
       this.host.innerHTML = '';
       return;
     }
-    const result = formatSolveResult(solve);
-    const raw = formatTime(solve.timeMs);
+    const result = formatSolveResult(solve, this.decimals);
+    const raw = formatTime(solve.timeMs, this.decimals);
     const scramble = String(solve.scramble || '').trim();
     const date = formatTimestamp(solve.timestamp);
     const plusActive = solve.penalty === '+2';

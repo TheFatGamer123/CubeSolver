@@ -6,6 +6,11 @@
 // the request echo always agree.
 import { clone, esc, getPath, setPath } from './format.js';
 import { sanitizePreferences, defaultPreferences } from '../core/preferences.js';
+import {
+  defaultCustomization, sanitizeCustomization, normalizeHex, accentColor, highlightColorFor,
+  backgroundUrl, THEME_PRESETS, ACCENT_PRESETS, MONO_FONTS, DENSITY_OPTIONS, BORDER_OPTIONS,
+  GRADIENT_PRESETS, WCA_PALETTE, PALETTE_PRESETS, FACE_KEYS,
+} from '../core/customization.js';
 
 const SETTINGS_KEY = 'cubesolver.settings.v1';
 const UI_KEY = 'cubesolver.ui.v1';
@@ -136,6 +141,10 @@ export function sanitizeSettings(raw) {
       longRunThreshold: num(cost.longRunThreshold, d.cost.longRunThreshold, 1, 20, true),
       regripTransition: num(cost.regripTransition, d.cost.regripTransition, 0, 10),
     },
+    // Appearance, background, cube, timer and audio customization live beside
+    // the solver settings in userData/settings.json. Missing fields fill in
+    // defaults without discarding any saved solver value.
+    customization: sanitizeCustomization(src.customization),
   };
 }
 
@@ -453,11 +462,11 @@ export function buildRequest(settings, scramble) {
 
 const fmtVal = (v) => String(Number(Number(v).toFixed(4)));
 
-function numField(path, label, value, { min, max, step, unit = '', hint = '' } = {}) {
-  return `<label class="field">
+function numField(path, label, value, { min, max, step, unit = '', hint = '', disabled = false, attrs = '' } = {}) {
+  return `<label class="field${disabled ? ' is-disabled' : ''}">
     <span class="field-label">${esc(label)}</span>
     <span class="field-input-wrap">
-      <input type="number" inputmode="decimal" data-path="${esc(path)}" value="${esc(fmtVal(value))}"${min !== undefined ? ` min="${min}"` : ''}${max !== undefined ? ` max="${max}"` : ''}${step !== undefined ? ` step="${step}"` : ''} />
+      <input type="number" inputmode="decimal" data-path="${esc(path)}" value="${esc(fmtVal(value))}"${min !== undefined ? ` min="${min}"` : ''}${max !== undefined ? ` max="${max}"` : ''}${step !== undefined ? ` step="${step}"` : ''}${disabled ? ' disabled' : ''}${attrs ? ` ${attrs}` : ''} />
       ${unit ? `<span class="unit">${esc(unit)}</span>` : ''}
     </span>
     ${hint ? `<span class="field-hint">${esc(hint)}</span>` : ''}
@@ -471,9 +480,62 @@ function switchField(path, title, hint, checked, attr = 'data-path') {
   </label>`;
 }
 
-export function renderSettingsForm(s, preferences = null) {
-  const previewPrefs = preferences ? sanitizePreferences(preferences) : defaultPreferences();
-  const lp = previewPrefs.libraryPreview;
+function switchCust(path, title, hint, checked) {
+  return switchField(path, title, hint, checked, 'data-cust');
+}
+
+function switchAttr(attr, title, hint, checked) {
+  return `<label class="switch-row">
+    <span class="switch-text"><b>${esc(title)}</b><span>${esc(hint)}</span></span>
+    <input class="switch" type="checkbox" ${attr}${checked ? ' checked' : ''} />
+  </label>`;
+}
+
+function hiddenCust(path, value) {
+  return `<input type="hidden" data-cust="${esc(path)}" value="${esc(value)}" />`;
+}
+
+function colorField(path, label, value, hint = '', extra = '') {
+  const hex = normalizeHex(value);
+  return `<label class="field field-color">
+    <span class="field-label">${esc(label)}</span>
+    <span class="color-wrap">
+      <input type="color" class="color-input" data-cust="${esc(path)}" value="${esc(hex)}"${extra ? ` ${extra}` : ''} />
+      <code class="color-hex">${esc(hex)}</code>
+    </span>
+    ${hint ? `<span class="field-hint">${esc(hint)}</span>` : ''}
+  </label>`;
+}
+
+function rangeField(path, label, value, { min, max, step = 1, unit = '', hint = '' } = {}) {
+  const v = Number(value);
+  const decimals = String(step).includes('.') ? Math.min(2, (String(step).split('.')[1] || '').length) : 0;
+  const display = `${Number.isFinite(v) ? v.toFixed(decimals) : '0'}${unit}`;
+  return `<label class="field field-range">
+    <span class="field-label-row"><span class="field-label">${esc(label)}</span><output class="range-out" data-out="${esc(path)}">${esc(display)}</output></span>
+    <input type="range" class="range-input" data-cust="${esc(path)}" data-range-unit="${esc(unit)}" data-range-decimals="${decimals}" min="${min}" max="${max}" step="${step}" value="${esc(String(v))}" aria-label="${esc(label)}" />
+    ${hint ? `<span class="field-hint">${esc(hint)}</span>` : ''}
+  </label>`;
+}
+
+function selectField(path, label, value, options, { hint = '' } = {}) {
+  const opts = options.map(([val, text]) => `<option value="${esc(val)}"${String(val) === String(value) ? ' selected' : ''}>${esc(text)}</option>`).join('');
+  return `<label class="field">
+    <span class="field-label">${esc(label)}</span>
+    <select class="select" data-cust="${esc(path)}">${opts}</select>
+    ${hint ? `<span class="field-hint">${esc(hint)}</span>` : ''}
+  </label>`;
+}
+
+const capitalize = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
+
+// ---------------------------------------------------------------------------
+// Settings tab panels
+// ---------------------------------------------------------------------------
+
+export const SETTINGS_TABS = ['solver', 'appearance', 'background', 'cube', 'timer', 'audio', 'data'];
+
+function renderSolverPanel(s) {
   const preset = detectPreset(s);
   const presetOptions = Object.entries(EFFORT_PRESETS)
     .map(([key, p]) => `<option value="${key}"${key === preset ? ' selected' : ''}>${esc(p.label)}</option>`)
@@ -490,6 +552,8 @@ export function renderSettingsForm(s, preferences = null) {
     ['pairTimeMs', 'Pair search budget', '', 5, 2000, 5, 'ms'],
   ].map(([path, label, hint, min, max, step, unit]) =>
     numField(path, label, s[path], { min, max, step, unit, hint })).join('');
+
+  const recogOff = !s.recog.enabled;
 
   return `
   <section class="form-section">
@@ -520,9 +584,9 @@ export function renderSettingsForm(s, preferences = null) {
     <h3>Recognition &amp; lookahead</h3>
     <p class="section-sub">A human model: time to spot a case, minus how much can be seen while the previous step is still executing.</p>
     ${switchField('recog.enabled', 'Count recognition time', 'Off = execution time only.', s.recog.enabled)}
-    <div class="fields" style="margin-top:11px">
-      ${numField('recog.scale', 'Recognition scale', s.recog.scale, { min: 0, max: 5, step: 0.05, unit: '×', hint: '1 = default human model' })}
-      ${numField('recog.lookaheadOverlap', 'Lookahead overlap', s.recog.lookaheadOverlap, { min: 0, max: 1, step: 0.05, unit: '0–1', hint: 'Max share of recognition hidden by execution' })}
+    <div class="fields${recogOff ? ' is-disabled' : ''}" style="margin-top:11px" data-recog-fields>
+      ${numField('recog.scale', 'Recognition scale', s.recog.scale, { min: 0, max: 5, step: 0.05, unit: '×', hint: '1 = default human model', disabled: recogOff, attrs: 'data-recog-dependent' })}
+      ${numField('recog.lookaheadOverlap', 'Lookahead overlap', s.recog.lookaheadOverlap, { min: 0, max: 1, step: 0.05, unit: '0–1', hint: 'Max share of recognition hidden by execution', disabled: recogOff, attrs: 'data-recog-dependent' })}
     </div>
     <details class="advanced">
       <summary>Advanced recognition constants</summary>
@@ -562,10 +626,61 @@ export function renderSettingsForm(s, preferences = null) {
         ${numField('cost.base.z', 'z rotation', s.cost.base.z, { min: 0, max: 10, step: 0.05, unit: '×' })}
       </div>
     </details>
+  </section>`;
+}
+
+function renderAppearancePanel(c, previewPrefs) {
+  const lp = previewPrefs.libraryPreview;
+  const themeButtons = Object.entries(THEME_PRESETS).map(([key, theme]) => {
+    const v = theme.vars;
+    const active = c.theme === key;
+    return `<button type="button" class="theme-card${active ? ' is-active' : ''}" data-action="pick-theme" data-theme="${key}" aria-pressed="${active ? 'true' : 'false'}">
+      <span class="theme-swatch" style="--sw-bg:${v['--bg']};--sw-card:${v['--card']};--sw-text:${v['--text']};--sw-line:${v['--border']}"><i></i><i></i><i></i></span>
+      <span class="theme-name">${esc(theme.label)}</span>
+    </button>`;
+  }).join('');
+  const accentButtons = Object.entries(ACCENT_PRESETS).map(([key, a]) => {
+    const active = c.accent === key;
+    return `<button type="button" class="accent-swatch${active ? ' is-active' : ''}" data-action="pick-accent" data-accent="${key}" style="--swatch:${a.color}" title="${esc(a.label)}" aria-label="${esc(a.label)}" aria-pressed="${active ? 'true' : 'false'}"></button>`;
+  }).join('');
+
+  return `
+  <section class="form-section">
+    <h3>Appearance</h3>
+    <p class="section-sub">Theme, accent and layout apply across Solver, Algorithms, and Timer. Changes preview live and save automatically.</p>
+    <h4 class="subhead">Theme</h4>
+    ${hiddenCust('theme', c.theme)}
+    <div class="theme-grid" role="group" aria-label="Theme presets">${themeButtons}</div>
   </section>
 
   <section class="form-section">
-    <h3>Appearance</h3>
+    <h4 class="subhead">Accent color</h4>
+    ${hiddenCust('accent', c.accent)}
+    <div class="accent-row" role="group" aria-label="Accent presets">
+      ${accentButtons}
+      <label class="accent-custom" title="Custom accent color">
+        <input type="color" class="color-input" data-cust="customAccent" value="${esc(normalizeHex(c.customAccent))}" aria-label="Custom accent color" />
+        <span>Custom</span>
+        <code class="color-hex">${esc(normalizeHex(c.customAccent))}</code>
+      </label>
+    </div>
+    <p class="field-hint">Used for active tab underlines, ready-state timer text, learned indicators, active move chips and progress counters.</p>
+  </section>
+
+  <section class="form-section">
+    <h4 class="subhead">Typography &amp; layout</h4>
+    <div class="fields">
+      ${selectField('monoFont', 'Monospace font', c.monoFont, Object.entries(MONO_FONTS).map(([k, f]) => [k, f.label]), { hint: 'Scramble text, moves, times and stats. The clock keeps tabular figures.' })}
+      ${selectField('density', 'Interface density', c.density, DENSITY_OPTIONS.map((d) => [d, capitalize(d)]), { hint: 'Controls spacing across panels and lists.' })}
+      ${selectField('borders', 'Panel borders', c.borders, BORDER_OPTIONS.map((b) => [b, b === 'hairline' ? 'Subtle hairline' : 'Borderless']), { hint: 'Borderless removes panel outlines for a flatter look.' })}
+    </div>
+    <div style="margin-top:8px">
+      ${switchField('reduceMotion', 'Reduce motion', 'Turn off popout transition, cursor tilt and other UI animation. The system reduced-motion setting is always respected too.', previewPrefs.reduceMotion, 'data-pref')}
+    </div>
+  </section>
+
+  <section class="form-section">
+    <h4 class="subhead">Cube previews</h4>
     <p class="section-sub">Algorithm Library hover previews use the same 3D cube, stickers and WCA color scheme as follow-along. These preferences live separately from the solver settings, so changing them does not alter a solve.</p>
     ${switchField('libraryPreview.enabled', '3D hover preview on OLL / PLL', 'Hover an OLL or PLL card to pop out its setup cube; moving over the card tilts it toward the cursor.', lp.enabled, 'data-pref')}
     <div class="fields" style="margin-top:11px; grid-template-columns:minmax(0, 1fr)">
@@ -583,12 +698,199 @@ export function renderSettingsForm(s, preferences = null) {
           <option value="stickered"${previewPrefs.cubeStyle === 'stickered' ? ' selected' : ''}>Stickered (black body)</option>
           <option value="stickerless"${previewPrefs.cubeStyle === 'stickerless' ? ' selected' : ''}>Stickerless (colored plastic)</option>
         </select>
-        <span class="field-hint">Applied to the Solver, follow-along and Timer cube previews.</span>
+        <span class="field-hint">Applied to the Solver, Algorithms, and Timer cube previews.</span>
       </label>
     </div>
-    ${switchField('reduceMotion', 'Reduce motion', 'Turn off popout transition, cursor tilt and other UI animation.', previewPrefs.reduceMotion, 'data-pref')}
+  </section>`;
+}
+
+function renderBackgroundPanel(c) {
+  const bg = c.background;
+  const modeOptions = [
+    ['theme', 'Default (theme base color)'],
+    ['solid', 'Solid color'],
+    ['gradient', 'Gradient'],
+    ['image', 'Custom image or GIF'],
+  ];
+  const gradientButtons = Object.entries(GRADIENT_PRESETS).map(([key, g]) => {
+    const active = bg.gradient === key;
+    return `<button type="button" class="gradient-card${active ? ' is-active' : ''}" data-action="pick-gradient" data-gradient="${key}" style="background:${g.css}" title="${esc(g.label)}" aria-label="${esc(g.label)}" aria-pressed="${active ? 'true' : 'false'}"></button>`;
+  }).join('');
+  const imageName = bg.image || '';
+  const imageUrl = imageName ? backgroundUrl(imageName) : '';
+
+  return `
+  <section class="form-section">
+    <h3>Background</h3>
+    <p class="section-sub">Set the backdrop behind Solver, Algorithms, and Timer. Images and GIFs are copied into your CubeSolver data folder; the settings file stores only the file name.</p>
+    <div class="fields">
+      ${selectField('background.mode', 'Background type', bg.mode, modeOptions, { hint: 'Default uses the active theme’s base color.' })}
+      ${selectField('background.scope', 'Apply background to', bg.scope, [['all', 'All views'], ['timer', 'Timer only']], { hint: 'Timer only keeps the Solver and Algorithms in the theme color.' })}
+    </div>
   </section>
 
+  <section class="form-section" data-bg-section="solid"${bg.mode === 'solid' ? '' : ' hidden'}>
+    <h4 class="subhead">Solid color</h4>
+    ${colorField('background.solidColor', 'Background color', bg.solidColor, 'Used while the background type is Solid color.')}
+  </section>
+
+  <section class="form-section" data-bg-section="gradient"${bg.mode === 'gradient' ? '' : ' hidden'}>
+    <h4 class="subhead">Gradient</h4>
+    <div class="gradient-grid" role="group" aria-label="Gradient presets">${gradientButtons}</div>
+    <div class="fields" style="margin-top:10px">
+      ${selectField('background.gradient', 'Gradient preset', bg.gradient, Object.entries(GRADIENT_PRESETS).map(([k, g]) => [k, g.label]))}
+    </div>
+  </section>
+
+  <section class="form-section" data-bg-section="image"${bg.mode === 'image' ? '' : ' hidden'}>
+    <h4 class="subhead">Custom image or GIF</h4>
+    <div class="bg-dropzone${imageName ? ' has-image' : ''}" data-bg-dropzone tabindex="0" role="button" aria-label="Choose or drop a background image or GIF">
+      <div class="bg-thumb" data-bg-thumb${imageName ? '' : ' hidden'}${imageUrl ? ` style="background-image:url('${esc(imageUrl)}')"` : ''}></div>
+      <div class="bg-drop-text">
+        <b data-bg-file-name>${imageName ? esc(imageName) : 'Drop an image or GIF here'}</b>
+        <span>PNG, JPG, WebP or GIF · copied into your data folder</span>
+      </div>
+    </div>
+    <div class="row-actions">
+      <button class="btn btn-ghost btn-sm" type="button" data-action="choose-background">Choose image…</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-action="remove-background"${imageName ? '' : ' disabled'}>Remove image</button>
+    </div>
+    <p class="field-hint field-error" data-bg-error role="alert"></p>
+  </section>
+
+  <section class="form-section">
+    <h4 class="subhead">Background adjustments</h4>
+    <div class="fields">
+      ${rangeField('background.dim', 'Dim', bg.dim, { min: 0, max: 90, step: 1, unit: '%', hint: 'Darkens the background so panels stay readable.' })}
+      ${rangeField('background.blur', 'Blur', bg.blur, { min: 0, max: 24, step: 1, unit: 'px' })}
+      ${rangeField('background.brightness', 'Brightness', bg.brightness, { min: 50, max: 125, step: 1, unit: '%' })}
+      ${selectField('background.fit', 'Image fit', bg.fit, [['cover', 'Cover'], ['contain', 'Contain'], ['tile', 'Tile']])}
+      ${selectField('background.position', 'Image position', bg.position, [['center', 'Center'], ['top', 'Top'], ['bottom', 'Bottom']])}
+    </div>
+  </section>
+
+  <section class="form-section">
+    <h4 class="subhead">Panels</h4>
+    ${switchCust('background.panelTranslucent', 'Frosted translucent panels', 'Let the background show through cards and panels with a soft blur.', bg.panelTranslucent)}
+    <div class="fields${bg.panelTranslucent ? '' : ' is-disabled'}" style="margin-top:10px" data-panel-opts${bg.panelTranslucent ? '' : ' hidden'}>
+      ${rangeField('background.panelOpacity', 'Panel opacity', bg.panelOpacity, { min: 35, max: 100, step: 1, unit: '%' })}
+      ${rangeField('background.panelBlur', 'Panel blur', bg.panelBlur, { min: 0, max: 30, step: 1, unit: 'px' })}
+    </div>
+  </section>`;
+}
+
+function renderCubePanel(c) {
+  const cube = c.cube;
+  const followAccent = cube.highlight.color === 'accent';
+  const hlColor = highlightColorFor(c);
+  const faceLabels = {
+    U: 'Up (U)', D: 'Down (D)', F: 'Front (F)', B: 'Back (B)', L: 'Left (L)', R: 'Right (R)',
+  };
+  const faceInputs = FACE_KEYS.map((f) => colorField(`cube.palette.${f}`, faceLabels[f], cube.palette[f])).join('');
+  const paletteButtons = Object.entries(PALETTE_PRESETS).map(([key, p]) =>
+    `<button type="button" class="preset-chip" data-action="pick-palette" data-palette="${key}">${esc(p.label)}</button>`).join('');
+
+  return `
+  <section class="form-section">
+    <h3>Cube</h3>
+    <p class="section-sub">Control how the 3D cube looks in the Solver, Algorithms, and Timer previews. Changes apply live.</p>
+    <h4 class="subhead">Sticker palette</h4>
+    <div class="fields fields-3">${faceInputs}</div>
+    <div class="chip-row" role="group" aria-label="Sticker palette presets">
+      ${paletteButtons}
+      <button type="button" class="preset-chip" data-action="reset-palette">Reset to WCA</button>
+    </div>
+  </section>
+
+  <section class="form-section">
+    <h4 class="subhead">Finish</h4>
+    <div class="fields">
+      ${rangeField('cube.finish.darkness', 'Plastic and gap darkness', cube.finish.darkness, { min: 0, max: 100, step: 1, unit: '%', hint: 'Darker values deepen the body plastic and sticker gaps.' })}
+    </div>
+    ${switchCust('cube.finish.gloss', 'Glossy finish', 'On adds specular highlights to plastic and stickers. Off gives a matte look.', cube.finish.gloss)}
+  </section>
+
+  <section class="form-section">
+    <h4 class="subhead">Piece highlighting</h4>
+    <label class="switch-row">
+      <span class="switch-text"><b>Follow accent color</b><span>Use the Appearance accent color for moving-piece outlines.</span></span>
+      <input class="switch" type="checkbox" data-highlight-follow-accent${followAccent ? ' checked' : ''} />
+    </label>
+    <div class="fields" style="margin-top:10px">
+      ${colorField('cube.highlight.color', 'Outline color', hlColor, '', followAccent ? 'disabled' : '')}
+      ${selectField('cube.highlight.mode', 'Highlight mode', cube.highlight.mode, [['remaining', 'Remaining alg moves'], ['next', 'Next move only'], ['off', 'Off']], { hint: 'What stays outlined while stepping through a solve or algorithm.' })}
+      ${rangeField('cube.highlight.thickness', 'Outline thickness', cube.highlight.thickness, { min: 0.5, max: 2.5, step: 0.1, unit: '×' })}
+      ${rangeField('cube.highlight.dimLevel', 'Non-moving piece dim', cube.highlight.dimLevel, { min: 5, max: 80, step: 1, unit: '%' })}
+    </div>
+  </section>
+
+  <section class="form-section">
+    <h4 class="subhead">Playback</h4>
+    <div class="fields">
+      ${selectField('cube.playbackSpeed', 'Default playback speed', cube.playbackSpeed, [[0.25, '0.25×'], [0.5, '0.5×'], [0.75, '0.75×'], [1, '1×'], [1.25, '1.25×'], [1.5, '1.5×'], [2, '2×']], { hint: 'Starting speed for Solver playback and follow-along animations.' })}
+    </div>
+  </section>`;
+}
+
+function renderTimerPanel(c) {
+  const t = c.timer;
+  const readyFollow = t.colors.readyFollow;
+  const runningDefault = t.colors.runningDefault;
+  return `
+  <section class="form-section">
+    <h3>Timer</h3>
+    <p class="section-sub">Tune the clock, hold timing and colors. Changes apply live while the timer is idle.</p>
+    <div class="fields">
+      ${selectField('timer.precision', 'Time precision', t.precision, [[2, '2 decimals (12.34)'], [3, '3 decimals (12.345)']], { hint: 'Applies to the clock, solves, history and statistics.' })}
+      ${rangeField('timer.digitSize', 'Digit size', t.digitSize, { min: 70, max: 140, step: 5, unit: '%', hint: 'Scales the main timer clock.' })}
+    </div>
+    <div class="fields" style="margin-top:11px">
+      ${rangeField('timer.holdDelayMs', 'Hold delay', t.holdDelayMs, { min: 0, max: 550, step: 10, unit: ' ms', hint: 'How long Space or the pointer must be held before the timer turns ready.' })}
+    </div>
+    ${switchCust('timer.zenMode', 'Zen mode', 'Hide the top bar, scramble and panels while the timer is running.', t.zenMode)}
+  </section>
+
+  <section class="form-section">
+    <h4 class="subhead">Clock colors</h4>
+    <div class="fields">
+      ${colorField('timer.colors.hold', 'Holding', t.colors.hold, 'Shown while holding before ready.')}
+      ${colorField('timer.colors.ready', 'Ready', t.colors.ready, 'Shown when the timer is ready to start.', readyFollow ? 'disabled' : '')}
+    </div>
+    ${switchCust('timer.colors.readyFollow', 'Ready color follows accent', 'Keep the ready state in sync with the Appearance accent color.', readyFollow)}
+    <div class="fields" style="margin-top:8px">
+      ${colorField('timer.colors.running', 'Running', t.colors.running, 'Shown while the timer is running.', runningDefault ? 'disabled' : '')}
+    </div>
+    ${switchCust('timer.colors.runningDefault', 'Running color uses theme text', 'Use the theme text color while solving instead of a custom color.', runningDefault)}
+  </section>`;
+}
+
+function renderAudioPanel(c) {
+  return `
+  <section class="form-section">
+    <h3>Audio</h3>
+    <p class="section-sub">Timer sounds use short Web Audio beeps and chimes. Sounds only play while the Timer view is active.</p>
+    <div class="fields">
+      ${rangeField('audio.volume', 'Master volume', c.audio.volume, { min: 0, max: 100, step: 1, unit: '%', hint: 'Controls the loudness of every timer sound.' })}
+    </div>
+    ${switchAttr('data-audio-alerts', 'Inspection warning beeps (8 s / 12 s)', 'Play beeps during WCA inspection warnings.', true)}
+    ${switchCust('audio.click', 'Subtle timer click', 'A quiet click the moment the timer starts.', c.audio.click)}
+    ${switchCust('audio.pbChime', 'New personal best chime', 'Play a short rising chime when a solve beats your best in the session.', c.audio.pbChime)}
+  </section>
+
+  <section class="form-section">
+    <h4 class="subhead">Test sounds</h4>
+    <div class="row-actions">
+      <button class="btn btn-ghost btn-sm" type="button" data-action="test-audio" data-sound="warn8">8 s warning</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-action="test-audio" data-sound="warn12">12 s warning</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-action="test-audio" data-sound="click">Timer click</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-action="test-audio" data-sound="pb">PB chime</button>
+    </div>
+    <p class="field-hint">Test buttons play at the current master volume.</p>
+  </section>`;
+}
+
+function renderDataPanel() {
+  return `
   <section class="form-section">
     <h3>Updates</h3>
     <p class="section-sub">Installed builds check GitHub Releases automatically on launch and download updates in the background.</p>
@@ -596,7 +898,84 @@ export function renderSettingsForm(s, preferences = null) {
       <button class="btn btn-ghost btn-sm" type="button" data-action="check-updates">Check for updates</button>
       <span class="update-check-status" data-update-status aria-live="polite">Updates are checked automatically on launch.</span>
     </div>
+    <p class="field-hint" data-app-version>Installed version: —</p>
+  </section>
+
+  <section class="form-section">
+    <h4 class="subhead">Theme presets</h4>
+    <p class="section-sub">Share your theme, accent, background settings, cube palette and timer colors as a JSON file. Local background image files stay on this PC and are left out of exports.</p>
+    <div class="row-actions">
+      <button class="btn btn-ghost btn-sm" type="button" data-action="export-preset">Export theme preset (.json)</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-action="import-preset">Import theme preset (.json)</button>
+    </div>
+    <p class="field-hint" data-preset-message role="status"></p>
+  </section>
+
+  <section class="form-section">
+    <h4 class="subhead">Data folder</h4>
+    <p class="section-sub">Settings, learned algorithms, timer sessions, backgrounds and updater logs live in your CubeSolver data folder.</p>
+    <button class="btn btn-ghost btn-sm" type="button" data-action="open-data-folder">Open data folder</button>
+    <p class="field-hint field-error" data-data-message role="status"></p>
+  </section>
+
+  <section class="form-section">
+    <h4 class="subhead">Reset appearance</h4>
+    <p class="section-sub">Restore the charcoal theme, default accent, background, cube appearance, timer styling and audio settings. Solver settings, learned algorithms and timer solves are never touched.</p>
+    <button class="btn btn-ghost btn-sm btn-danger" type="button" data-action="reset-appearance">Reset all appearance</button>
+    <div class="confirm-row" data-reset-confirm hidden>
+      <span>Reset all appearance settings?</span>
+      <button class="btn btn-danger btn-sm" type="button" data-action="confirm-reset-appearance">Reset appearance</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-action="cancel-reset-appearance">Keep settings</button>
+    </div>
   </section>`;
+}
+
+export function renderSettingsPanel(tab, s, preferences = null, customization = null) {
+  const previewPrefs = preferences ? sanitizePreferences(preferences) : defaultPreferences();
+  const c = sanitizeCustomization(customization || s?.customization || defaultCustomization());
+  const settings = s || defaultSettings();
+  switch (tab) {
+    case 'solver': return renderSolverPanel(settings);
+    case 'appearance': return renderAppearancePanel(c, previewPrefs);
+    case 'background': return renderBackgroundPanel(c);
+    case 'cube': return renderCubePanel(c);
+    case 'timer': return renderTimerPanel(c);
+    case 'audio': return renderAudioPanel(c);
+    case 'data': return renderDataPanel();
+    default: return '';
+  }
+}
+
+export function renderSettingsForm(s, preferences = null, customization = null) {
+  const c = sanitizeCustomization(customization || s?.customization || defaultCustomization());
+  return SETTINGS_TABS.map((tab) => `<section class="settings-panel" id="settings-panel-${tab}" data-settings-panel="${tab}" role="tabpanel" aria-labelledby="settings-tab-${tab}"${tab === 'solver' ? '' : ' hidden'}>${renderSettingsPanel(tab, s, preferences, c)}</section>`).join('\n');
+}
+
+/** Read customization inputs from the drawer form (data-cust controls). */
+export function readCustomizationForm(form, baseCustomization) {
+  const out = sanitizeCustomization(baseCustomization);
+  if (!form || typeof form.querySelectorAll !== 'function') return out;
+  for (const el of form.querySelectorAll('[data-cust]')) {
+    const path = el.dataset.cust;
+    if (!path) continue;
+    if (el.type === 'checkbox') {
+      setPath(out, path, Boolean(el.checked));
+      continue;
+    }
+    if (el.type === 'range' || el.type === 'number') {
+      const n = Number(el.value);
+      if (Number.isFinite(n)) setPath(out, path, n);
+      continue;
+    }
+    setPath(out, path, el.value);
+  }
+  const follow = form.querySelector('[data-highlight-follow-accent]');
+  if (follow && follow.checked) out.cube.highlight.color = 'accent';
+  if (out.accent === 'custom') {
+    const custom = form.querySelector('[data-cust="customAccent"]');
+    if (custom && /^#[0-9a-fA-F]{6}$/.test(custom.value)) out.customAccent = custom.value;
+  }
+  return sanitizeCustomization(out);
 }
 
 export function readPreferencesForm(form, basePreferences) {

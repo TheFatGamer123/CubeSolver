@@ -4,7 +4,7 @@
 
 'use strict';
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('cubesolver', {
   nextScramble: () => ipcRenderer.invoke('tnoodle:next-scramble'),
@@ -20,6 +20,25 @@ contextBridge.exposeInMainWorld('cubesolver', {
   loadUiState: () => ipcRenderer.invoke('ui:load'),
   saveUiState: (ui) => ipcRenderer.invoke('ui:save', ui),
   flushStorage: () => ipcRenderer.invoke('storage:flush'),
+
+  // Backgrounds: only basenames cross the bridge; main copies/deletes files.
+  chooseBackground: (previous) => ipcRenderer.invoke('backgrounds:choose', { previous }),
+  importBackgroundFile: (file, previous) => {
+    let sourcePath = '';
+    try {
+      if (webUtils && typeof webUtils.getPathForFile === 'function') {
+        sourcePath = webUtils.getPathForFile(file) || '';
+      }
+    } catch (err) {
+      sourcePath = '';
+    }
+    if (!sourcePath) return Promise.resolve({ ok: false, error: 'Drop an image file from Explorer, or use Choose image.' });
+    return ipcRenderer.invoke('backgrounds:import', { path: sourcePath, previous });
+  },
+  removeBackground: (name) => ipcRenderer.invoke('backgrounds:remove', name),
+  openDataFolder: () => ipcRenderer.invoke('data:open-folder'),
+  exportThemePreset: (payload) => ipcRenderer.invoke('preset:export', payload),
+  importThemePreset: () => ipcRenderer.invoke('preset:import'),
 
   getUpdateState: () => ipcRenderer.invoke('updater:get-state'),
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),

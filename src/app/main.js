@@ -3,20 +3,26 @@
 import './styles.css';
 import { loadCore } from './wasm.js';
 import { CubeView } from './three-cube.js';
-import { stagePieces } from './model.js';
+import { stagePieces, willMoveCubieIds } from './model.js';
 import {
   displayAlgText, displayFaceCode, displayMove, displayMoveList, displaySlot, displayText,
 } from './display.js';
 import { FACE_ORDER, invertMove } from '../cube/engine.js';
-import { esc, fmtSec, fmtNum, nextPaint } from './format.js';
+import { esc, fmtSec, fmtNum, nextPaint, getPath } from './format.js';
 import {
   buildRequest, loadSettings, saveSettings, loadUi, saveUi,
-  defaultSettings, defaultUiState, renderSettingsForm, readSettingsForm, readPreferencesForm,
-  applyPresetToForm, detectPreset, flushSettings, flushUi,
+  defaultSettings, defaultUiState, renderSettingsForm, renderSettingsPanel, readSettingsForm,
+  readPreferencesForm, readCustomizationForm, applyPresetToForm, detectPreset, flushSettings, flushUi,
+  SETTINGS_TABS,
 } from './settings.js';
 import {
   loadPreferences, savePreferences, defaultPreferences, sanitizePreferences, flushPreferences,
 } from '../core/preferences.js';
+import {
+  defaultCustomization, defaultBackground, sanitizeCustomization, applyCustomization as applyCustomizationDom,
+  accentColor, cubeAppearanceFor, highlightColorFor, buildThemePresetExport, parseThemePresetImport,
+  backgroundUrl, BACKGROUND_EXTENSIONS, WCA_PALETTE, PALETTE_PRESETS, FACE_KEYS, normalizeHex,
+} from '../core/customization.js';
 import { caseDisplay, renderCaseModal } from './library.js';
 import { createTooltips } from './tooltip.js';
 import { AlgorithmsView } from '../features/algorithms/AlgorithmsView.js';
@@ -56,6 +62,10 @@ const els = {
   settingsDrawer: $('settings-drawer'), drawerBackdrop: $('drawer-backdrop'), settingsForm: $('settings-form'),
   btnSettingsClose: $('btn-settings-close'), btnSettingsCancel: $('btn-settings-cancel'),
   btnSettingsReset: $('btn-settings-reset'), btnSettingsApply: $('btn-settings-apply'),
+  settingsTabs: $('settings-tabs'),
+  settingsTabButtons: [...document.querySelectorAll('#settings-tabs [data-settings-tab]')],
+  settingsFootSolver: $('settings-foot-solver'), settingsFootLive: $('settings-foot-live'),
+  btnSettingsTabReset: $('btn-settings-tab-reset'), btnSettingsDone: $('btn-settings-done'),
   modal: $('modal'), modalBackdrop: $('modal-backdrop'),
   modeTabs: $('mode-tabs'), solverView: $('solver-view'), algorithmsView: $('algorithms-view'), timerView: $('timer-view'),
   modeButtons: [...document.querySelectorAll('#mode-tabs [data-mode]')],
@@ -72,6 +82,9 @@ const els = {
 const state = {
   settings: defaultSettings(),
   preferences: defaultPreferences(),
+  customization: defaultCustomization(),
+  settingsTab: 'solver',
+  appVersion: '',
   update: { state: 'idle', version: '', percent: 0, message: '' },
   updatePackaged: null,
   updateDismissed: false,
@@ -143,12 +156,30 @@ const prefersReducedMotion = () =>
   Boolean(state.preferences && state.preferences.reduceMotion)
   || Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 
-/** Keep the app-wide reduced-motion class, the library preview and the
- *  settings drawer in sync with the latest preferences object. */
+/** Push the cube palette/finish/highlight and timer styling to every view. */
+function applyCubeAppearance({ speedFromCustomization = false } = {}) {
+  const appearance = cubeAppearanceFor(state.customization);
+  try { cubeView?.applyCubeCustomization?.(appearance, appearance.accentColor); } catch (err) { console.warn('Cube appearance update failed:', err); }
+  algorithmsView?.setAppearance?.(state.customization, appearance.accentColor);
+  timerView?.setAppearance?.(state.customization, appearance.accentColor);
+  if (speedFromCustomization) {
+    const speed = Number(appearance.playbackSpeed);
+    if (Number.isFinite(speed) && speed > 0) {
+      state.speed = speed;
+      if (els.speedSelect && [...els.speedSelect.options].some((o) => Number(o.value) === speed)) {
+        els.speedSelect.value = String(speed);
+      }
+      saveUi({ speed });
+    }
+  }
+}
+
+/** Keep the app-wide reduced-motion class, theme and views in sync. */
 function applyPreferences(next, { persist = false } = {}) {
   const clean = sanitizePreferences(next);
   state.preferences = clean;
   document.documentElement.classList.toggle('reduce-motion', clean.reduceMotion);
+  applyCustomizationDom(document.documentElement, state.customization, clean);
   try { cubeView?.setCubeStyle?.(clean.cubeStyle); } catch (err) { console.warn('Cube style update failed:', err); }
   algorithmsView?.setPreferences?.(clean);
   timerView?.setPreferences?.(clean);
@@ -157,6 +188,46 @@ function applyPreferences(next, { persist = false } = {}) {
       if (res && res.ok === false) console.warn('Preferences were not saved:', res.error);
     });
   }
+}
+
+let pendingCustomizationSave = false;
+
+/** Apply a customization change live and persist it inside settings.json. */
+function setCustomization(next, { persist = true, prev = state.customization } = {}) {
+  const clean = sanitizeCustomization(next);
+  const prevImage = prev && prev.background ? prev.background.image : '';
+  const speedChanged = Boolean(prev && prev.cube && prev.cube.playbackSpeed !== clean.cube.playbackSpeed);
+  state.customization = clean;
+  state.settings = { ...state.settings, customization: clean };
+  applyCustomizationDom(document.documentElement, clean, state.preferences);
+  applyCubeAppearance({ speedFromCustomization: speedChanged });
+  if (activePlan() && cubeView && typeof cubeView.setHighlight === 'function') {
+    try { cubeView.setHighlight(currentHighlightKeys()); } catch (err) { /* ignore */ }
+  }
+  // Replaced images are swapped by the main process; a cleared image is deleted here.
+  if (prevImage && prevImage !== clean.background.image && !clean.background.image) {
+    try {
+      const p = window.cubesolver?.removeBackground?.(prevImage);
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch (err) { /* ignore */ }
+  }
+  if (persist) {
+    pendingCustomizationSave = false;
+    saveSettings(state.settings).then((res) => {
+      if (res && res.ok === false) console.warn('Customization was not saved:', res.error);
+    });
+  } else {
+    pendingCustomizationSave = true;
+  }
+  return clean;
+}
+
+function persistPendingCustomization() {
+  if (!pendingCustomizationSave) return;
+  pendingCustomizationSave = false;
+  saveSettings(state.settings).then((res) => {
+    if (res && res.ok === false) console.warn('Customization was not saved:', res.error);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -176,7 +247,7 @@ function updateStatusLabel(status = state.update) {
     case 'applying':
       return 'Applying update and restarting…';
     case 'not-available':
-      return `You're up to date${status.version ? ` (v${status.version})` : ''}.`;
+      return `You're up to date${status.version || state.appVersion ? ` (v${status.version || state.appVersion})` : ''}.`;
     case 'error':
       return status.errorWasManual ? "Couldn't check for updates. Check your connection." : 'Updates are checked automatically on launch.';
     case 'unavailable':
@@ -238,6 +309,12 @@ function syncUpdateUi() {
     btn.textContent = state.update.state === 'checking' ? 'Checking…' : 'Check for updates';
   }
   if (statusEl) statusEl.textContent = updateStatusLabel();
+  const versionEl = els.settingsForm?.querySelector('[data-app-version]');
+  if (versionEl) {
+    versionEl.textContent = state.appVersion
+      ? `Installed version: v${state.appVersion}`
+      : 'Installed version: development build';
+  }
 }
 
 function applyUpdateStatus(status) {
@@ -341,17 +418,18 @@ function bindUpdateUi() {
 
 async function initUpdateUi() {
   const bridge = window.cubesolver;
-  if (!bridge || typeof bridge.onUpdateStatus !== 'function') {
+  if (!bridge || typeof bridge.getUpdateState !== 'function') {
     state.updatePackaged = false;
     syncUpdateUi();
     return;
   }
-  bridge.onUpdateStatus((status) => applyUpdateStatus(status));
+  if (typeof bridge.onUpdateStatus === 'function') bridge.onUpdateStatus((status) => applyUpdateStatus(status));
   try {
-    const res = await bridge.getUpdateState?.();
+    const res = await bridge.getUpdateState();
     if (res && res.ok) {
       if (res.packaged === false) state.updatePackaged = false;
       else if (res.packaged === true) state.updatePackaged = true;
+      if (typeof res.version === 'string' && res.version) state.appVersion = res.version;
       if (res.state) applyUpdateStatus(res.state);
     }
   } catch (err) {
@@ -465,8 +543,24 @@ function stageForBoundary(plan, moveIndex) {
 function highlightKeysForStage(stageIdx) {
   const p = activePlan();
   if (!p || !state.highlight) return [];
+  const mode = state.customization?.cube?.highlight?.mode || 'remaining';
+  if (mode === 'off') return [];
   const st = p.stages[clamp(stageIdx, 0, p.stages.length - 1)];
   if (!st) return [];
+  const m = clamp(state.moveIndex, 0, p.moves.length);
+  if (mode === 'next') {
+    if (m >= p.moves.length) return [];
+    return willMoveCubieIds(p.states[m].facelets, [p.moves[m]]);
+  }
+  const stageStart = Number(st.moveStart) || 0;
+  const stageEnd = Math.min(p.moves.length, stageStart + (Number(st.moveCount) || 0));
+  if (m >= stageStart && m < stageEnd) {
+    const remaining = p.moves.slice(m, stageEnd);
+    if (remaining.length) {
+      const keys = willMoveCubieIds(p.states[m].facelets, remaining);
+      if (keys.length) return keys;
+    }
+  }
   return stagePieces(p.crossColor === 'white' ? 0 : 1, st);
 }
 
@@ -2373,10 +2467,455 @@ async function solveScramble(rawText) {
 // ---------------------------------------------------------------------------
 // Settings drawer
 // ---------------------------------------------------------------------------
+function settingsPanelEl(tab) {
+  return els.settingsForm ? els.settingsForm.querySelector(`[data-settings-panel="${tab}"]`) : null;
+}
+
+function formatRangeOutput(el) {
+  const unit = el.dataset.rangeUnit || '';
+  const decimals = Number(el.dataset.rangeDecimals) || 0;
+  const value = Number(el.value);
+  return `${Number.isFinite(value) ? value.toFixed(decimals) : '0'}${unit}`;
+}
+
+function setSettingsMessage(selector, text, isError = false) {
+  const el = els.settingsForm?.querySelector(selector);
+  if (!el) return;
+  el.textContent = text || '';
+  el.classList.toggle('is-error', Boolean(isError));
+}
+
+/** Refresh derived labels, disabled states and active chips after a render. */
+function syncCustomizationControls() {
+  const form = els.settingsForm;
+  if (!form) return;
+  const c = state.customization;
+
+  const themeInput = form.querySelector('input[type="hidden"][data-cust="theme"]');
+  if (themeInput) themeInput.value = c.theme;
+  for (const btn of form.querySelectorAll('[data-action="pick-theme"]')) {
+    const active = btn.dataset.theme === c.theme;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+
+  const accentInput = form.querySelector('input[type="hidden"][data-cust="accent"]');
+  if (accentInput) accentInput.value = c.accent;
+  for (const btn of form.querySelectorAll('[data-action="pick-accent"]')) {
+    const active = btn.dataset.accent === c.accent;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+  const customAccentInput = form.querySelector('[data-cust="customAccent"]');
+  if (customAccentInput) customAccentInput.value = normalizeHex(c.customAccent);
+  const customAccentWrap = form.querySelector('.accent-custom');
+  if (customAccentWrap) {
+    customAccentWrap.classList.toggle('is-active', c.accent === 'custom');
+    const hexCode = customAccentWrap.querySelector('.color-hex');
+    if (hexCode) hexCode.textContent = normalizeHex(c.customAccent);
+  }
+
+  for (const btn of form.querySelectorAll('[data-action="pick-palette"]')) {
+    const preset = PALETTE_PRESETS[btn.dataset.palette];
+    const active = Boolean(preset) && FACE_KEYS.every((f) => normalizeHex(c.cube.palette[f]) === normalizeHex(preset.palette[f]));
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+  for (const face of FACE_KEYS) {
+    const input = form.querySelector(`[data-cust="cube.palette.${face}"]`);
+    if (input && document.activeElement !== input) input.value = normalizeHex(c.cube.palette[face]);
+  }
+  for (const field of form.querySelectorAll('.field-color')) {
+    const input = field.querySelector('input[type="color"]');
+    const code = field.querySelector('.color-hex');
+    if (input && code && document.activeElement !== input) code.textContent = normalizeHex(input.value);
+  }
+
+  const bg = c.background;
+  for (const section of form.querySelectorAll('[data-bg-section]')) {
+    section.hidden = section.dataset.bgSection !== bg.mode;
+  }
+  for (const btn of form.querySelectorAll('[data-action="pick-gradient"]')) {
+    const active = btn.dataset.gradient === bg.gradient;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+  const gradientSelect = form.querySelector('[data-cust="background.gradient"]');
+  if (gradientSelect) gradientSelect.value = bg.gradient;
+
+  const dropzone = form.querySelector('[data-bg-dropzone]');
+  if (dropzone) {
+    const name = bg.image || '';
+    dropzone.classList.toggle('has-image', Boolean(name));
+    const thumb = dropzone.querySelector('[data-bg-thumb]');
+    if (thumb) {
+      thumb.hidden = !name;
+      thumb.style.backgroundImage = name ? `url("${backgroundUrl(name)}")` : '';
+    }
+    const label = dropzone.querySelector('[data-bg-file-name]');
+    if (label) label.textContent = name || 'Drop an image or GIF here';
+    const removeBtn = form.querySelector('[data-action="remove-background"]');
+    if (removeBtn) removeBtn.disabled = !name;
+  }
+  const panelOpts = form.querySelector('[data-panel-opts]');
+  if (panelOpts) panelOpts.hidden = !bg.panelTranslucent;
+
+  const follow = form.querySelector('[data-highlight-follow-accent]');
+  if (follow) follow.checked = c.cube.highlight.color === 'accent';
+  const hlColorInput = form.querySelector('[data-cust="cube.highlight.color"]');
+  if (hlColorInput) {
+    const followAccent = c.cube.highlight.color === 'accent';
+    hlColorInput.disabled = followAccent;
+    if (followAccent) hlColorInput.value = normalizeHex(highlightColorFor(c));
+  }
+
+  const readyInput = form.querySelector('[data-cust="timer.colors.ready"]');
+  if (readyInput) readyInput.disabled = c.timer.colors.readyFollow;
+  const runningInput = form.querySelector('[data-cust="timer.colors.running"]');
+  if (runningInput) runningInput.disabled = c.timer.colors.runningDefault;
+
+  const alerts = form.querySelector('[data-audio-alerts]');
+  if (alerts && timerView && typeof timerView.getAudioAlerts === 'function') {
+    alerts.checked = timerView.getAudioAlerts();
+  }
+
+  for (const el of form.querySelectorAll('input[type="range"][data-cust]')) {
+    if (document.activeElement !== el && c) {
+      const value = getPath(c, el.dataset.cust);
+      if (value !== undefined && value !== null && String(value) !== el.value) el.value = String(value);
+    }
+    const out = form.querySelector(`[data-out="${el.dataset.cust}"]`);
+    if (out) out.textContent = formatRangeOutput(el);
+  }
+  // Keep selects and switches in sync when state changes programmatically
+  // (background import/removal, presets, timer mirrors), not only by clicking.
+  if (c) {
+    for (const el of form.querySelectorAll('select[data-cust]')) {
+      if (document.activeElement === el) continue;
+      const path = el.dataset.cust;
+      if (path === 'background.gradient') continue; // handled above (kept for clarity)
+      const value = getPath(c, path);
+      if (value !== undefined && value !== null && String(value) !== el.value) el.value = String(value);
+    }
+    for (const el of form.querySelectorAll('input[type="checkbox"][data-cust]')) {
+      if (document.activeElement === el) continue;
+      const value = getPath(c, el.dataset.cust);
+      if (value !== undefined && el.checked !== Boolean(value)) el.checked = Boolean(value);
+    }
+  }
+  for (const field of form.querySelectorAll('.field-color')) {
+    const input = field.querySelector('input[type="color"]');
+    const code = field.querySelector('.color-hex');
+    if (input && code) code.textContent = normalizeHex(input.value);
+  }
+
+  // Solver tab: dim Recognition scale and Lookahead overlap when recognition is off.
+  const recogToggle = form.querySelector('[data-path="recog.enabled"]');
+  const recogFields = form.querySelector('[data-recog-fields]');
+  if (recogToggle && recogFields) {
+    const on = recogToggle.checked;
+    recogFields.classList.toggle('is-disabled', !on);
+    for (const input of recogFields.querySelectorAll('[data-recog-dependent]')) input.disabled = !on;
+  }
+  syncUpdateUi();
+}
+
+function setSettingsTab(tab) {
+  const next = SETTINGS_TABS.includes(tab) ? tab : 'solver';
+  state.settingsTab = next;
+  for (const btn of els.settingsTabButtons || []) {
+    const active = btn.dataset.settingsTab === next;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    btn.tabIndex = active ? 0 : -1;
+  }
+  for (const panel of els.settingsForm.querySelectorAll('[data-settings-panel]')) {
+    panel.hidden = panel.dataset.settingsPanel !== next;
+  }
+  if (els.settingsFootSolver) els.settingsFootSolver.hidden = next !== 'solver';
+  if (els.settingsFootLive) els.settingsFootLive.hidden = next === 'solver';
+  if (els.btnSettingsTabReset) els.btnSettingsTabReset.hidden = next === 'data';
+  const activeBtn = (els.settingsTabButtons || []).find((b) => b.dataset.settingsTab === next);
+  if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+    activeBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+  els.settingsForm.scrollTop = 0;
+  syncCustomizationControls();
+}
+
+function rerenderSettingsPanel(tab) {
+  const panel = settingsPanelEl(tab);
+  if (!panel) return;
+  panel.innerHTML = renderSettingsPanel(tab, state.settings, state.preferences, state.customization);
+  syncCustomizationControls();
+}
+
+function rerenderAllSettingsPanels() {
+  if (!els.settingsForm || els.settingsDrawer.hidden) return;
+  els.settingsForm.innerHTML = renderSettingsForm(state.settings, state.preferences, state.customization);
+  setSettingsTab(state.settingsTab);
+}
+
+/** Mirror Timer popover / store hold-delay changes into customization. */
+function syncHoldDelayFromTimer(delay) {
+  const value = Number(delay);
+  if (!Number.isFinite(value)) return;
+  const rounded = Math.min(550, Math.max(0, Math.round(value)));
+  if (state.customization.timer.holdDelayMs === rounded) return;
+  const clean = sanitizeCustomization({
+    ...state.customization,
+    timer: { ...state.customization.timer, holdDelayMs: rounded },
+  });
+  if (clean.timer.holdDelayMs === state.customization.timer.holdDelayMs) return;
+  state.customization = clean;
+  state.settings = { ...state.settings, customization: clean };
+  applyCustomizationDom(document.documentElement, clean, state.preferences);
+  if (els.settingsForm && !els.settingsDrawer.hidden) {
+    const input = els.settingsForm.querySelector('[data-cust="timer.holdDelayMs"]');
+    if (input && document.activeElement !== input) {
+      input.value = String(clean.timer.holdDelayMs);
+      const out = els.settingsForm.querySelector('[data-out="timer.holdDelayMs"]');
+      if (out) out.textContent = formatRangeOutput(input);
+    }
+  }
+  saveSettings(state.settings).then((res) => {
+    if (res && res.ok === false) console.warn('Customization was not saved:', res.error);
+  });
+}
+
+function commitCustomizationFromForm({ persist = true } = {}) {
+  const next = readCustomizationForm(els.settingsForm, state.customization);
+  const clean = setCustomization(next, { persist, prev: state.customization });
+  syncCustomizationControls();
+  return clean;
+}
+
+function applyPaletteToForm(palette) {
+  if (!palette) return;
+  for (const face of FACE_KEYS) {
+    const input = els.settingsForm.querySelector(`[data-cust="cube.palette.${face}"]`);
+    if (input && palette[face]) input.value = normalizeHex(palette[face]);
+  }
+  commitCustomizationFromForm({ persist: true });
+}
+
+function setResetConfirm(open) {
+  const row = els.settingsForm.querySelector('[data-reset-confirm]');
+  const btn = els.settingsForm.querySelector('[data-action="reset-appearance"]');
+  if (row) row.hidden = !open;
+  if (btn) btn.hidden = Boolean(open);
+}
+
+function handleCustomizationControlChange(el, { persist = true } = {}) {
+  const form = els.settingsForm;
+  if (el && el.matches?.('[data-cust="customAccent"]')) {
+    const accentInput = form.querySelector('input[type="hidden"][data-cust="accent"]');
+    if (accentInput) accentInput.value = 'custom';
+  }
+  const next = readCustomizationForm(form, state.customization);
+  const clean = setCustomization(next, { persist, prev: state.customization });
+  syncCustomizationControls();
+  return clean;
+}
+
+function setBackgroundMessage(text, isError = false) {
+  setSettingsMessage('[data-bg-error]', text, isError);
+}
+
+function applyBackgroundResult(name) {
+  setBackgroundMessage('');
+  const next = sanitizeCustomization({
+    ...state.customization,
+    background: { ...state.customization.background, mode: 'image', image: name },
+  });
+  setCustomization(next, { persist: true, prev: state.customization });
+  syncCustomizationControls();
+}
+
+async function chooseBackgroundImage() {
+  const bridge = window.cubesolver;
+  if (!bridge || typeof bridge.chooseBackground !== 'function') {
+    setBackgroundMessage('Custom backgrounds are only available in the desktop app.', true);
+    return;
+  }
+  let res;
+  try {
+    res = await bridge.chooseBackground(state.customization.background.image || '');
+  } catch (err) {
+    res = { ok: false, error: err?.message || String(err) };
+  }
+  if (!res || res.ok === false) {
+    if (!(res && res.canceled)) {
+      setBackgroundMessage((res && res.error) || 'Could not set that background image.', true);
+    }
+    return;
+  }
+  if (res.canceled) return;
+  applyBackgroundResult(res.name);
+}
+
+async function importDroppedBackground(file) {
+  if (!file) return;
+  const ext = String(file.name || '').split('.').pop().toLowerCase();
+  if (!BACKGROUND_EXTENSIONS.includes(ext)) {
+    setBackgroundMessage('Choose a PNG, JPG, WebP or GIF image.', true);
+    return;
+  }
+  const bridge = window.cubesolver;
+  if (!bridge || typeof bridge.importBackgroundFile !== 'function') {
+    setBackgroundMessage('Drop images from Explorer in the CubeSolver desktop app.', true);
+    return;
+  }
+  let res;
+  try {
+    res = await bridge.importBackgroundFile(file, state.customization.background.image || '');
+  } catch (err) {
+    res = { ok: false, error: err?.message || String(err) };
+  }
+  if (!res || res.ok === false) {
+    setBackgroundMessage((res && res.error) || 'Could not import that image.', true);
+    return;
+  }
+  applyBackgroundResult(res.name);
+}
+
+function clearBackgroundImage() {
+  setBackgroundMessage('');
+  const bg = state.customization.background;
+  const next = sanitizeCustomization({
+    ...state.customization,
+    background: {
+      ...bg,
+      image: '',
+      mode: bg.mode === 'image' ? 'theme' : bg.mode,
+    },
+  });
+  setCustomization(next, { persist: true, prev: state.customization });
+  syncCustomizationControls();
+}
+
+function resetSettingsTab(tab = state.settingsTab) {
+  if (!tab || tab === 'solver' || tab === 'data') return;
+  const d = defaultCustomization();
+  const prev = state.customization;
+  let next = state.customization;
+  if (tab === 'appearance') {
+    next = {
+      ...state.customization,
+      theme: d.theme, accent: d.accent, customAccent: d.customAccent,
+      monoFont: d.monoFont, density: d.density, borders: d.borders,
+    };
+    applyPreferences(defaultPreferences(), { persist: true });
+  } else if (tab === 'background') {
+    next = { ...state.customization, background: d.background };
+  } else if (tab === 'cube') {
+    next = { ...state.customization, cube: d.cube };
+  } else if (tab === 'timer') {
+    next = { ...state.customization, timer: d.timer };
+  } else if (tab === 'audio') {
+    next = { ...state.customization, audio: d.audio };
+    try { timerView?.setAudioAlerts?.(true); } catch { /* ignore */ }
+  } else {
+    return;
+  }
+  setCustomization(next, { persist: true, prev });
+  rerenderSettingsPanel(tab);
+}
+
+function resetAllAppearance() {
+  const prev = state.customization;
+  setCustomization(defaultCustomization(), { persist: true, prev });
+  applyPreferences(defaultPreferences(), { persist: true });
+  try { timerView?.setAudioAlerts?.(true); } catch { /* ignore */ }
+  rerenderAllSettingsPanels();
+}
+
+async function exportThemePreset() {
+  const bridge = window.cubesolver;
+  if (!bridge || typeof bridge.exportThemePreset !== 'function') {
+    setSettingsMessage('[data-preset-message]', 'Export is only available in the desktop app.', true);
+    return;
+  }
+  const payload = buildThemePresetExport(state.customization);
+  let res;
+  try {
+    res = await bridge.exportThemePreset(payload);
+  } catch (err) {
+    res = { ok: false, error: err?.message || String(err) };
+  }
+  if (!res || res.ok === false) {
+    setSettingsMessage('[data-preset-message]', (res && res.error) || 'Could not export the theme preset.', true);
+    return;
+  }
+  if (res.canceled) return;
+  let message = res.fileName ? `Saved ${res.fileName}.` : 'Theme preset exported.';
+  if (payload.omittedBackgroundImage) {
+    message += ' The custom background image is local to this PC and was not included.';
+  }
+  setSettingsMessage('[data-preset-message]', message, false);
+}
+
+async function importThemePreset() {
+  const bridge = window.cubesolver;
+  if (!bridge || typeof bridge.importThemePreset !== 'function') {
+    setSettingsMessage('[data-preset-message]', 'Import is only available in the desktop app.', true);
+    return;
+  }
+  let res;
+  try {
+    res = await bridge.importThemePreset();
+  } catch (err) {
+    res = { ok: false, error: err?.message || String(err) };
+  }
+  if (!res || res.ok === false) {
+    setSettingsMessage('[data-preset-message]', (res && res.error) || 'Could not read that theme preset.', true);
+    return;
+  }
+  if (res.canceled) return;
+  const parsed = parseThemePresetImport(res.text);
+  if (!parsed.ok) {
+    setSettingsMessage('[data-preset-message]', parsed.error, true);
+    return;
+  }
+  setCustomization(parsed.customization, { persist: true, prev: state.customization });
+  els.settingsForm.innerHTML = renderSettingsForm(state.settings, state.preferences, state.customization);
+  setSettingsTab(state.settingsTab);
+  let message = 'Theme preset imported.';
+  if (parsed.omittedBackgroundImage) {
+    message += ' The custom background image was not part of the file, so the background switched to the theme color.';
+  }
+  setSettingsMessage('[data-preset-message]', message, false);
+}
+
+async function openDataFolder() {
+  const bridge = window.cubesolver;
+  if (!bridge || typeof bridge.openDataFolder !== 'function') {
+    setSettingsMessage('[data-data-message]', 'The data folder is only available in the desktop app.', true);
+    return;
+  }
+  let res;
+  try {
+    res = await bridge.openDataFolder();
+  } catch (err) {
+    res = { ok: false, error: err?.message || String(err) };
+  }
+  if (!res || res.ok === false) {
+    setSettingsMessage('[data-data-message]', (res && res.error) || 'Could not open the data folder.', true);
+  } else {
+    setSettingsMessage('[data-data-message]', '');
+  }
+}
+
+function testAudioSound(kind) {
+  commitCustomizationFromForm({ persist: true });
+  try { timerView?.testAudio?.(kind); } catch (err) { console.warn('Audio test failed:', err); }
+}
+
 function openSettings() {
   clearTimeout(drawerTimer);
-  els.settingsForm.innerHTML = renderSettingsForm(state.settings, state.preferences);
-  syncUpdateUi();
+  state.customization = sanitizeCustomization(state.settings.customization || state.customization);
+  els.settingsForm.innerHTML = renderSettingsForm(state.settings, state.preferences, state.customization);
+  setSettingsTab(state.settingsTab || 'solver');
   els.drawerBackdrop.hidden = false;
   els.settingsDrawer.hidden = false;
   els.settingsDrawer.classList.remove('is-closing');
@@ -2386,12 +2925,12 @@ function openSettings() {
   els.settingsDrawer.classList.add('is-open');
   els.drawerBackdrop.classList.add('is-open');
   els.settingsDrawer.setAttribute('aria-hidden', 'false');
-  els.settingsForm.scrollTop = 0;
   els.btnSettingsClose.focus({ preventScroll: true });
 }
 
 function closeSettings() {
   if (els.settingsDrawer.hidden || els.settingsDrawer.classList.contains('is-closing')) return;
+  persistPendingCustomization();
   els.settingsDrawer.setAttribute('aria-hidden', 'true');
   els.settingsDrawer.classList.remove('is-open');
   els.drawerBackdrop.classList.remove('is-open');
@@ -2416,15 +2955,27 @@ function isDrawerOpen() {
 }
 
 function bindSettingsEvents() {
+  // Solver tab: "Apply & re-solve" commits solver heuristics only. Other tabs
+  // apply live and persist immediately, so their footer just closes.
   els.settingsForm.addEventListener('submit', (e) => {
     e.preventDefault();
-    const draft = readSettingsForm(els.settingsForm, state.settings);
+    if (state.settingsTab !== 'solver') {
+      commitCustomizationFromForm({ persist: true });
+      closeSettings();
+      return;
+    }
     const previewDraft = readPreferencesForm(els.settingsForm, state.preferences);
-    state.settings = draft;
-    saveSettings(draft);
+    const customizationDraft = readCustomizationForm(els.settingsForm, state.customization);
+    const draft = readSettingsForm(els.settingsForm, state.settings);
+    draft.customization = customizationDraft;
     if (JSON.stringify(previewDraft) !== JSON.stringify(state.preferences)) {
       applyPreferences(previewDraft, { persist: true });
     }
+    if (JSON.stringify(customizationDraft) !== JSON.stringify(state.customization)) {
+      setCustomization(customizationDraft, { persist: true, prev: state.customization });
+    }
+    state.settings = draft;
+    saveSettings(draft);
     closeSettings();
     // Applying settings from Timer or Algorithms saves them quietly; only
     // re-solve when the Solver view is visible (no background solves).
@@ -2432,29 +2983,227 @@ function bindSettingsEvents() {
     if (String(els.input.value || '').trim()) solveScramble(els.input.value);
     else generateAndSolve();
   });
+
+  els.settingsForm.addEventListener('input', (e) => {
+    const t = e.target;
+    if (!t || !t.matches) return;
+    if (t.matches('input[type="range"][data-cust]')) {
+      const out = els.settingsForm.querySelector(`[data-out="${t.dataset.cust}"]`);
+      if (out) out.textContent = formatRangeOutput(t);
+      handleCustomizationControlChange(t, { persist: false });
+      return;
+    }
+    if (t.matches('input[type="color"][data-cust]')) {
+      const field = t.closest('.field-color, .accent-custom');
+      const code = field?.querySelector('.color-hex');
+      if (code) code.textContent = normalizeHex(t.value);
+      handleCustomizationControlChange(t, { persist: false });
+    }
+  });
+
   els.settingsForm.addEventListener('change', (e) => {
     const t = e.target;
+    if (!t) return;
     if (t.id === 'settings-preset') {
       if (t.value !== 'custom') applyPresetToForm(els.settingsForm, t.value);
       return;
     }
-    if (t.matches && t.matches('[data-path]')) {
+    if (t.matches('[data-pref]')) {
+      const next = readPreferencesForm(els.settingsForm, state.preferences);
+      if (JSON.stringify(next) !== JSON.stringify(state.preferences)) {
+        applyPreferences(next, { persist: true });
+      }
+      return;
+    }
+    if (t.matches('[data-audio-alerts]')) {
+      try { timerView?.setAudioAlerts?.(Boolean(t.checked)); } catch (err) { console.warn('Audio alert toggle failed:', err); }
+      return;
+    }
+    if (t.matches('[data-highlight-follow-accent]') || t.matches('[data-cust]')) {
+      const next = readCustomizationForm(els.settingsForm, state.customization);
+      if (t.matches('[data-cust="customAccent"]') || t.matches('[data-highlight-follow-accent]')) {
+        return handleCustomizationControlChange(t, { persist: true });
+      }
+      setCustomization(next, { persist: true, prev: state.customization });
+      syncCustomizationControls();
+      return;
+    }
+    if (t.matches('[data-path]')) {
       const draft = readSettingsForm(els.settingsForm, state.settings);
       const sel = els.settingsForm.querySelector('#settings-preset');
       if (sel) sel.value = detectPreset(draft);
+      syncCustomizationControls();
     }
   });
-  els.btnSettingsReset.addEventListener('click', () => {
-    els.settingsForm.innerHTML = renderSettingsForm(defaultSettings(), defaultPreferences());
-    els.settingsForm.scrollTop = 0;
-    syncUpdateUi();
-  });
+
   els.settingsForm.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-action="check-updates"]');
+    const dropzone = e.target.closest('[data-bg-dropzone]');
+    if (dropzone) {
+      blurOnPointer(e, dropzone);
+      chooseBackgroundImage();
+      return;
+    }
+    const btn = e.target.closest('[data-action]');
     if (!btn) return;
-    blurOnPointer(e, btn);
-    checkForUpdatesManually();
+    const action = btn.dataset.action;
+    if (action === 'check-updates') {
+      blurOnPointer(e, btn);
+      checkForUpdatesManually();
+      return;
+    }
+    if (action === 'pick-theme') {
+      const hidden = els.settingsForm.querySelector('input[type="hidden"][data-cust="theme"]');
+      if (hidden) hidden.value = btn.dataset.theme || 'charcoal';
+      handleCustomizationControlChange(btn, { persist: true });
+      blurOnPointer(e, btn);
+      return;
+    }
+    if (action === 'pick-accent') {
+      const hidden = els.settingsForm.querySelector('input[type="hidden"][data-cust="accent"]');
+      if (hidden) hidden.value = btn.dataset.accent || 'mint';
+      handleCustomizationControlChange(btn, { persist: true });
+      blurOnPointer(e, btn);
+      return;
+    }
+    if (action === 'pick-gradient') {
+      const select = els.settingsForm.querySelector('select[data-cust="background.gradient"]');
+      if (select) select.value = btn.dataset.gradient || 'midnight';
+      handleCustomizationControlChange(btn, { persist: true });
+      blurOnPointer(e, btn);
+      return;
+    }
+    if (action === 'pick-palette') {
+      const preset = PALETTE_PRESETS[btn.dataset.palette];
+      if (preset) applyPaletteToForm(preset.palette);
+      blurOnPointer(e, btn);
+      return;
+    }
+    if (action === 'reset-palette') {
+      applyPaletteToForm(WCA_PALETTE);
+      blurOnPointer(e, btn);
+      return;
+    }
+    if (action === 'choose-background') {
+      blurOnPointer(e, btn);
+      chooseBackgroundImage();
+      return;
+    }
+    if (action === 'remove-background') {
+      blurOnPointer(e, btn);
+      clearBackgroundImage();
+      return;
+    }
+    if (action === 'test-audio') {
+      blurOnPointer(e, btn);
+      testAudioSound(btn.dataset.sound || 'click');
+      return;
+    }
+    if (action === 'export-preset') {
+      blurOnPointer(e, btn);
+      exportThemePreset();
+      return;
+    }
+    if (action === 'import-preset') {
+      blurOnPointer(e, btn);
+      importThemePreset();
+      return;
+    }
+    if (action === 'open-data-folder') {
+      blurOnPointer(e, btn);
+      openDataFolder();
+      return;
+    }
+    if (action === 'reset-appearance') {
+      blurOnPointer(e, btn);
+      setResetConfirm(true);
+      return;
+    }
+    if (action === 'confirm-reset-appearance') {
+      blurOnPointer(e, btn);
+      resetAllAppearance();
+      return;
+    }
+    if (action === 'cancel-reset-appearance') {
+      blurOnPointer(e, btn);
+      setResetConfirm(false);
+    }
   });
+
+  els.settingsForm.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const dropzone = e.target.closest?.('[data-bg-dropzone]');
+    if (dropzone) {
+      e.preventDefault();
+      chooseBackgroundImage();
+    }
+  });
+
+  // Drag and drop an image/GIF from Explorer onto the Background panel.
+  els.settingsForm.addEventListener('dragover', (e) => {
+    const dropzone = e.target.closest?.('[data-bg-dropzone]');
+    if (!dropzone) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    dropzone.classList.add('is-dragover');
+  });
+  els.settingsForm.addEventListener('dragleave', (e) => {
+    const dropzone = e.target.closest?.('[data-bg-dropzone]');
+    if (dropzone) dropzone.classList.remove('is-dragover');
+  });
+  els.settingsForm.addEventListener('drop', (e) => {
+    const dropzone = e.target.closest?.('[data-bg-dropzone]');
+    if (!dropzone) return;
+    e.preventDefault();
+    dropzone.classList.remove('is-dragover');
+    const file = e.dataTransfer?.files?.[0];
+    if (file) importDroppedBackground(file);
+  });
+  // Stop an image dropped outside the drop zone from navigating the window.
+  window.addEventListener('dragover', (e) => {
+    if (isDrawerOpen() && e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+  });
+  window.addEventListener('drop', (e) => {
+    if (isDrawerOpen() && e.dataTransfer?.files?.length) e.preventDefault();
+  });
+
+  els.settingsTabs?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-settings-tab]');
+    if (!btn) return;
+    setSettingsTab(btn.dataset.settingsTab);
+    blurOnPointer(e, btn);
+  });
+  els.settingsTabs?.addEventListener('keydown', (e) => {
+    const current = e.target.closest?.('[data-settings-tab]');
+    if (!current) return;
+    const idx = SETTINGS_TABS.indexOf(current.dataset.settingsTab);
+    let next = -1;
+    if (e.key === 'ArrowRight') next = (idx + 1) % SETTINGS_TABS.length;
+    else if (e.key === 'ArrowLeft') next = (idx - 1 + SETTINGS_TABS.length) % SETTINGS_TABS.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = SETTINGS_TABS.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    setSettingsTab(SETTINGS_TABS[next]);
+    const nextBtn = (els.settingsTabButtons || []).find((b) => b.dataset.settingsTab === SETTINGS_TABS[next]);
+    nextBtn?.focus();
+  });
+  els.settingsDrawer.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSettings();
+    }
+  });
+
+  els.btnSettingsReset.addEventListener('click', () => {
+    // Reset only solver heuristics; appearance, customization and preview
+    // preferences stay untouched.
+    els.settingsForm.innerHTML = renderSettingsForm(defaultSettings(), state.preferences, state.customization);
+    setSettingsTab('solver');
+    els.settingsForm.scrollTop = 0;
+  });
+  els.btnSettingsTabReset?.addEventListener('click', () => resetSettingsTab(state.settingsTab));
+  els.btnSettingsDone?.addEventListener('click', closeSettings);
   els.btnSettingsCancel.addEventListener('click', closeSettings);
   els.btnSettingsClose.addEventListener('click', closeSettings);
   els.drawerBackdrop.addEventListener('click', closeSettings);
@@ -2682,6 +3431,20 @@ function bindEvents() {
     const v = Number(els.speedSelect.value);
     state.speed = Number.isFinite(v) && v > 0 ? v : 1;
     saveUi({ speed: state.speed });
+    // Keep the saved default playback speed in sync with the solver picker.
+    if (state.customization.cube.playbackSpeed !== state.speed) {
+      const next = sanitizeCustomization({
+        ...state.customization,
+        cube: { ...state.customization.cube, playbackSpeed: state.speed },
+      });
+      if (next.cube.playbackSpeed === state.speed) {
+        state.customization = next;
+        state.settings = { ...state.settings, customization: next };
+        const sel = els.settingsForm?.querySelector('select[data-cust="cube.playbackSpeed"]');
+        if (sel) sel.value = String(next.cube.playbackSpeed);
+        saveSettings(state.settings);
+      }
+    }
   });
   els.highlightToggle.addEventListener('change', () => {
     setHighlight(Boolean(els.highlightToggle.checked));
@@ -2842,27 +3605,37 @@ async function init() {
   }
   const [settings, prefs, ui] = hydrated;
   state.settings = settings;
-  state.speed = Number(ui.speed) > 0 ? Number(ui.speed) : 1;
+  state.customization = sanitizeCustomization(settings.customization);
+  const defaultSpeed = Number(state.customization.cube.playbackSpeed);
+  const savedUiSpeed = Number(ui.speed);
+  state.speed = defaultSpeed > 0 ? defaultSpeed : (savedUiSpeed > 0 ? savedUiSpeed : 1);
   state.highlight = ui.highlight !== false;
   if (![...els.speedSelect.options].some((o) => Number(o.value) === state.speed)) {
     state.speed = 1;
   }
   els.speedSelect.value = String(state.speed);
+  saveUi({ speed: state.speed });
   syncHighlightControls();
   applyPreferences(prefs);
 
   bindEvents();
   bindUpdateUi();
   window.addEventListener('pagehide', () => { flushAllSaves(); });
+  const accent = accentColor(state.customization);
   algorithmsView = new AlgorithmsView(els.algorithmsView, {
     tooltips,
     preferences: state.preferences,
+    customization: state.customization,
+    accentColor: accent,
     getHighlight: () => state.highlight,
     setHighlight: (on) => setHighlight(Boolean(on)),
   });
   timerView = new TimerView(els.timerView, {
     tooltips,
     preferences: state.preferences,
+    customization: state.customization,
+    accentColor: accent,
+    onHoldDelayChange: (delay) => syncHoldDelayFromTimer(delay),
     generateScramble: async () => {
       try {
         return await requestTnoodleScramble();
@@ -2873,6 +3646,7 @@ async function init() {
     },
     onOpenInSolver: (scramble) => queueScrambleInSolver(scramble),
   });
+  applyCubeAppearance();
   setAppView('solver', { silent: true });
   syncUpdateUi();
   renderAll();

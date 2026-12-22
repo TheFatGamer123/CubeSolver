@@ -25,7 +25,22 @@ export function sleep(ms) {
 }
 
 export function nextPaint() {
-  return new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    // Hidden or occluded windows never fire animation frames, so fall back to
+    // a timer instead of stalling whatever was waiting for the next paint.
+    if (typeof requestAnimationFrame !== 'function' || document.visibilityState === 'hidden') {
+      setTimeout(done, 0);
+      return;
+    }
+    requestAnimationFrame(() => setTimeout(done, 0));
+    setTimeout(done, 100);
+  });
 }
 
 export function clone(obj) {

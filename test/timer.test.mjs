@@ -9,7 +9,7 @@ import {
   formatMetric, inspectionPenalty, inspectionClock, parseManualTime,
   trimmedAverage, meanOf, bestSingle, bestAverage, computeStats,
 } from '../src/features/timer/timerEngine.js';
-import { createAudioAlerts } from '../src/features/timer/audioAlerts.js';
+import { createAudioAlerts, AUDIO_SOUNDS } from '../src/features/timer/audioAlerts.js';
 import { Cube } from '../src/core/cubeState.js';
 
 let checks = 0;
@@ -85,11 +85,13 @@ function solve(timeMs, penalty = 'none') {
   eq(engine.cancel(), S.STOPPED, 'cancel while stopped stays stopped');
   eq(engine.cancelHold(), S.STOPPED, 'cancelHold while stopped is a no-op');
 
-  // configure clamps hold delay and toggles inspection live.
+  // configure clamps hold delay (0-550 ms) and toggles inspection live.
+  engine.configure({ holdDelayMs: -40 });
+  eq(engine.holdDelayMs, 0, 'hold delay clamps to 0 ms');
   engine.configure({ holdDelayMs: 5 });
-  eq(engine.holdDelayMs, 50, 'hold delay clamps to 50 ms');
+  eq(engine.holdDelayMs, 5, 'short hold delay inside range is kept');
   engine.configure({ holdDelayMs: 99999 });
-  eq(engine.holdDelayMs, 2000, 'hold delay clamps to 2000 ms');
+  eq(engine.holdDelayMs, 550, 'hold delay clamps to 550 ms');
   engine.configure({ holdDelayMs: 'bogus' });
   eq(engine.holdDelayMs, DEFAULT_HOLD_DELAY_MS, 'invalid hold delay falls back to default');
   engine.configure({ holdDelayMs: 350 });
@@ -198,6 +200,15 @@ function solve(timeMs, penalty = 'none') {
   eq(formatTime(NaN), '0.00', 'NaN shows zero');
   eq(formatTime(Infinity), '0.00', 'Infinity shows zero');
   eq(formatTime('12340'), '12.34', 'numeric string accepted');
+  eq(formatTime(12345, 3), '12.345', 'three decimals keep milliseconds');
+  eq(formatTime(5, 3), '0.005', 'three decimals under one centisecond');
+  eq(formatTime(60000, 3), '1:00.000', 'three decimals one minute');
+  eq(formatTime(65210, 3), '1:05.210', 'three decimals minutes and seconds');
+  eq(formatTime(12340, 2), '12.34', 'two decimals truncate milliseconds');
+  eq(formatTime(12340, 9), '12.34', 'invalid decimal count falls back to 2');
+  eq(formatSolveResult({ timeMs: 12345, penalty: 'none' }, 3), '12.345', 'result with three decimals');
+  eq(formatSolveResult({ timeMs: 12345, penalty: '+2' }, 3), '14.345+', 'result +2 with three decimals');
+  eq(formatMetric(12345, 3), '12.345', 'metric with three decimals');
 
   eq(solveEffectiveMs({ timeMs: 12340, penalty: 'none' }), 12340, 'effective none');
   eq(solveEffectiveMs({ timeMs: 12340, penalty: '+2' }), 14340, 'effective +2');
@@ -385,6 +396,58 @@ function solve(timeMs, penalty = 'none') {
   alerts.warn(12);
   alerts.destroy();
   checks++;
+  eq([...AUDIO_SOUNDS], ['warn8', 'warn12', 'click', 'pb'], 'audio sound kinds');
+
+  // With a stub AudioContext, verify volume clamping and each test sound.
+  {
+    const oscs = [];
+    class FakeAudioContext {
+      constructor() { this.state = 'running'; this.currentTime = 0; this.destination = {}; }
+      createOscillator() {
+        return {
+          type: 'sine',
+          frequency: { setValueAtTime() {} },
+          connect() {},
+          start(t) { this.started = t; oscs.push(this); },
+          stop() {},
+        };
+      }
+      createGain() {
+        return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} };
+      }
+      resume() {}
+      close() {}
+    }
+    const prevCtx = Object.getOwnPropertyDescriptor(globalThis, 'AudioContext');
+    Object.defineProperty(globalThis, 'AudioContext', { value: FakeAudioContext, writable: true, configurable: true });
+    try {
+      const a = createAudioAlerts();
+      eq(a.getVolume(), 1, 'audio default volume');
+      a.setVolume(50);
+      near(a.getVolume(), 0.5, 'audio setVolume percent');
+      a.setVolume(500);
+      eq(a.getVolume(), 1, 'audio volume clamps high');
+      a.setVolume(-20);
+      eq(a.getVolume(), 0, 'audio volume clamps low');
+      a.setVolume(100);
+      eq(a.test('warn8'), true, 'test warn8 ok');
+      eq(oscs.length, 2, 'warn8 plays two beeps');
+      eq(a.test('warn12'), true, 'test warn12 ok');
+      eq(oscs.length, 5, 'warn12 plays three beeps');
+      eq(a.test('click'), true, 'test click ok');
+      eq(oscs.length, 6, 'click plays one tick');
+      eq(a.test('pb'), true, 'test pb ok');
+      eq(oscs.length, 8, 'pb chime plays two notes');
+      eq(a.test('bogus'), false, 'unknown sound rejected');
+      eq(oscs.length, 8, 'unknown sound plays nothing');
+      a.setVolume('nope');
+      near(a.getVolume(), 1, 'invalid volume ignored');
+      a.destroy();
+    } finally {
+      if (prevCtx) Object.defineProperty(globalThis, 'AudioContext', prevCtx);
+      else delete globalThis.AudioContext;
+    }
+  }
 }
 
 // ------------------------------------------------------------- timer store
@@ -452,10 +515,12 @@ try {
     eq(m.sanitizeTimerStore(bad), m.emptyTimerStore(), `sanitize ${String(bad)}`);
   }
   const clamped = m.sanitizeTimerStore({
-    settings: { inspection: 1, holdDelayMs: 5, hideTime: 0, audioAlerts: 'yes' },
+    settings: { inspection: 1, holdDelayMs: -12, hideTime: 0, audioAlerts: 'yes' },
   });
-  eq(clamped.settings, { inspection: true, holdDelayMs: 50, hideTime: false, audioAlerts: true }, 'settings coerced and hold delay clamped low');
-  eq(m.sanitizeTimerStore({ settings: { holdDelayMs: 99999 } }).settings.holdDelayMs, 2000, 'hold delay clamped high');
+  eq(clamped.settings, { inspection: true, holdDelayMs: 0, hideTime: false, audioAlerts: true }, 'settings coerced and hold delay clamped low');
+  eq(m.sanitizeTimerStore({ settings: { holdDelayMs: 99999 } }).settings.holdDelayMs, 550, 'hold delay clamped high');
+  eq(m.sanitizeTimerStore({ settings: { holdDelayMs: 5 } }).settings.holdDelayMs, 5, 'short hold delay kept');
+  eq(m.sanitizeTimerStore({ settings: { holdDelayMs: 550 } }).settings.holdDelayMs, 550, 'hold delay 550 kept');
   eq(m.sanitizeTimerStore({ settings: { holdDelayMs: 'fast' } }).settings.holdDelayMs, 300, 'invalid hold delay default');
   eq(m.sanitizeTimerStore({ settings: { holdDelayMs: 333.6 } }).settings.holdDelayMs, 334, 'hold delay rounded');
 

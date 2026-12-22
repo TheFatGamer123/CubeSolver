@@ -44,10 +44,25 @@ const RING_INSET = 0.04;
 const MAX_FRAME_DT_MS = 40;
 const DIM_STICKER_SCALE = 0.32;
 const BLACKOUT_STICKER_COLOR = 0x050607;
-const BODY_BRIGHT = { color: 0x0b0d0f, roughness: 0.68 };
-const BODY_DIM = { color: 0x07090b, roughness: 0.78 };
+const BODY_BRIGHT = { color: 0x3c434b, roughness: 0.68, matteRoughness: 0.9 };
+const BODY_DIM = { roughness: 0.78, matteRoughness: 0.96 };
 const STICKER_BRIGHT_ROUGHNESS = 0.46;
 const STICKER_DIM_ROUGHNESS = 0.66;
+const STICKER_MATTE_ROUGHNESS = 0.86;
+const STICKER_MATTE_DIM_ROUGHNESS = 0.94;
+const RING_INSET_BASE = 0.04;
+const DEFAULT_FINISH_DARKNESS = 70;
+const DEFAULT_HIGHLIGHT_DIM = 32;
+
+function parseHighlightColor(value, fallback = HIGHLIGHT_COLOR) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    try { return new THREE.Color(value); } catch (err) { /* fall through */ }
+  }
+  if (typeof value === 'string' && value.trim()) {
+    try { return new THREE.Color(value.trim()); } catch (err) { /* fall through */ }
+  }
+  return new THREE.Color(fallback);
+}
 // Default speedcuber view: three-quarter from above-right so the top, front
 // and right faces are visible (moves on U/F/R stay in view). Yellow-cross
 // plans show white on top with green in front. White-cross plans are drawn
@@ -117,7 +132,16 @@ export class CubeView {
     this.onOrbit = opts.onOrbit || null;
     this.colorMap = opts.colorMap || CUBE_COLORS;
     this.cubeStyle = opts.cubeStyle === 'stickerless' ? 'stickerless' : 'stickered';
-    this.highlightColor = new THREE.Color(HIGHLIGHT_COLOR);
+    const highlightOpts = opts.highlight && typeof opts.highlight === 'object' ? opts.highlight : {};
+    const initialHighlight = highlightOpts.color === 'accent' ? opts.accentColor : highlightOpts.color;
+    this.highlightColor = parseHighlightColor(initialHighlight, HIGHLIGHT_COLOR);
+    this._ringThickness = Math.max(0.5, Math.min(2.5, Number(highlightOpts.thickness) || 1));
+    this._dimLevel = Math.max(5, Math.min(80, Number(highlightOpts.dimLevel) || DEFAULT_HIGHLIGHT_DIM));
+    const finishOpts = opts.finish && typeof opts.finish === 'object' ? opts.finish : {};
+    this._finishDarkness = Math.max(0, Math.min(100, Number.isFinite(Number(finishOpts.darkness)) ? Number(finishOpts.darkness) : DEFAULT_FINISH_DARKNESS));
+    this._gloss = finishOpts.gloss === undefined ? true : Boolean(finishOpts.gloss);
+    this._accentColor = typeof opts.accentColor === 'string' ? opts.accentColor : null;
+    this._paletteOverride = opts.palette && typeof opts.palette === 'object' ? opts.palette : null;
     // Preview viewer uses the same cube renderer with interaction off, an
     // optional pointer-driven cursor tilt, on-demand activation and framing.
     this.interactive = opts.interactive !== false;
@@ -187,8 +211,7 @@ export class CubeView {
 
     // Shared material palette. Every cubie owns cloned materials so its
     // brightness and accent outline can fade independently.
-    this.bodyColor = new THREE.Color(BODY_BRIGHT.color);
-    this.dimBodyColor = new THREE.Color(BODY_DIM.color);
+    this._refreshFinishColors();
     this.blackoutStickerColor = new THREE.Color(BLACKOUT_STICKER_COLOR);
     // 'dim' is the default soft dim used by the solver and non-F2L library
     // cases; 'blackout' is opt-in (F2L follow-along) and hides everything
@@ -196,7 +219,8 @@ export class CubeView {
     this._blackout = false;
     this.faceColors = {};
     for (const face of FACE_ORDER) {
-      this.faceColors[face] = new THREE.Color(this.colorMap[face] || CUBE_COLORS[face]);
+      const custom = this._paletteOverride && typeof this._paletteOverride[face] === 'string' ? this._paletteOverride[face] : '';
+      this.faceColors[face] = parseHighlightColor(custom, this.colorMap[face] || CUBE_COLORS[face]);
     }
 
     this.cubies = new Map(); // home key -> cubie record with own materials
@@ -240,22 +264,33 @@ export class CubeView {
     if (this._active) this._raf = requestAnimationFrame(this._loop);
   }
 
-  _buildCubies() {
-    const bodyGeo = new RoundedBoxGeometry(CUBIE_SIZE, CUBIE_SIZE, CUBIE_SIZE, 4, CUBIE_RADIUS);
+  _refreshFinishColors() {
+    const darkness = Math.max(0, Math.min(100, Number(this._finishDarkness ?? DEFAULT_FINISH_DARKNESS)));
+    const scale = 1 - darkness / 100;
+    this.bodyColor = new THREE.Color(BODY_BRIGHT.color).multiplyScalar(scale);
+    const dimLevel = Math.max(5, Math.min(80, Number(this._dimLevel ?? DEFAULT_HIGHLIGHT_DIM))) / 100;
+    // Body dim ratio tracks the sticker dim slider (about 0.65 at the default 32%).
+    this.dimBodyColor = this.bodyColor.clone().multiplyScalar(0.5 + dimLevel * 0.45);
+  }
+
+  _ringInset() {
+    const maxInset = Math.min(STICKER_SIZE, STICKERLESS_SIZE) / 2 - 0.12;
+    return Math.max(0.012, Math.min(maxInset, RING_INSET_BASE * this._ringThickness));
+  }
+
+  _makeTileGeos(inset) {
     const ringShapeFor = (size, radius) => {
       // Outline ring: outer edge matches the tile exactly, with a rounded
       // hole leaving a clean accent border on the tile's rim.
       const shape = roundedRectShape(size, radius);
       shape.holes.push(roundedRect(
         new THREE.Path(),
-        size - RING_INSET * 2,
-        Math.max(0.02, radius - RING_INSET),
+        size - inset * 2,
+        Math.max(0.02, radius - inset),
       ));
       return new THREE.ShapeGeometry(shape, 6);
     };
-    // Both tile styles share one cubie body; switching style swaps the tile
-    // geometry and its height above the plastic without rebuilding the cube.
-    this._tileGeos = {
+    return {
       stickered: {
         sticker: new THREE.ShapeGeometry(roundedRectShape(STICKER_SIZE, STICKER_RADIUS), 6),
         ring: ringShapeFor(STICKER_SIZE, STICKER_RADIUS),
@@ -269,6 +304,13 @@ export class CubeView {
         ringOffset: STICKERLESS_RING_OFFSET,
       },
     };
+  }
+
+  _buildCubies() {
+    const bodyGeo = new RoundedBoxGeometry(CUBIE_SIZE, CUBIE_SIZE, CUBIE_SIZE, 4, CUBIE_RADIUS);
+    // Both tile styles share one cubie body; switching style swaps the tile
+    // geometry and its height above the plastic without rebuilding the cube.
+    this._tileGeos = this._makeTileGeos(this._ringInset());
     const metrics = this._tileGeos[this.cubeStyle];
     const zAxis = new THREE.Vector3(0, 0, 1);
 
@@ -286,7 +328,7 @@ export class CubeView {
       group.add(body);
       // One ring material per cubie so its outline can fade independently.
       const ringMat = new THREE.MeshBasicMaterial({
-        color: HIGHLIGHT_COLOR,
+        color: this.highlightColor.clone(),
         toneMapped: false,
         transparent: true,
         opacity: 0,
@@ -300,11 +342,11 @@ export class CubeView {
         const n = new THREE.Vector3(normal[0], normal[1], normal[2]);
         const q = new THREE.Quaternion().setFromUnitVectors(zAxis, n);
         const brightColor = this.faceColors[face].clone();
-        const dimColor = brightColor.clone().multiplyScalar(DIM_STICKER_SCALE);
+        const dimColor = brightColor.clone().multiplyScalar(this._dimLevel / 100);
         const blackoutColor = this.blackoutStickerColor;
         const stickerMat = new THREE.MeshStandardMaterial({
           color: brightColor.clone(),
-          roughness: STICKER_BRIGHT_ROUGHNESS,
+          roughness: this._gloss ? STICKER_BRIGHT_ROUGHNESS : STICKER_MATTE_ROUGHNESS,
           metalness: 0.0,
           emissive: brightColor.clone().multiplyScalar(0.035),
           transparent: false,
@@ -594,7 +636,11 @@ export class CubeView {
     const next = style === 'stickerless' ? 'stickerless' : 'stickered';
     if (this.cubeStyle === next) return;
     this.cubeStyle = next;
-    const metrics = this._tileGeos && this._tileGeos[next];
+    this._applyTileGeometry();
+  }
+
+  _applyTileGeometry() {
+    const metrics = this._tileGeos && this._tileGeos[this.cubeStyle];
     if (!metrics) return;
     for (const c of this.cubies.values()) {
       for (let i = 0; i < c.stickers.length; i++) {
@@ -610,6 +656,117 @@ export class CubeView {
       }
     }
     this._needsRender = true;
+  }
+
+  /** Replace sticker colors (U/D/F/B/L/R hex strings) at runtime. */
+  setFacePalette(palette) {
+    if (!palette || typeof palette !== 'object') return;
+    let changed = false;
+    for (const face of FACE_ORDER) {
+      const raw = palette[face];
+      if (typeof raw !== 'string' || !raw.trim()) continue;
+      let parsed;
+      try {
+        parsed = new THREE.Color(raw.trim());
+      } catch (err) {
+        continue;
+      }
+      if (!this.faceColors[face].equals(parsed)) {
+        this.faceColors[face].copy(parsed);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    for (const c of this.cubies.values()) {
+      for (const s of c.stickers) {
+        s.brightColor.copy(this.faceColors[s.face] || this.blackoutStickerColor);
+        s.dimColor.copy(s.brightColor).multiplyScalar(this._dimLevel / 100);
+      }
+      this._applyCubieHighlight(c);
+    }
+    this._needsRender = true;
+  }
+
+  /** Plastic / gap darkness (0..100) and gloss (true) vs matte (false) finish. */
+  setFinish(finish = {}) {
+    let changed = false;
+    if (finish.darkness !== undefined) {
+      const d = Number(finish.darkness);
+      if (Number.isFinite(d)) {
+        const next = Math.max(0, Math.min(100, d));
+        if (next !== this._finishDarkness) { this._finishDarkness = next; changed = true; }
+      }
+    }
+    if (finish.gloss !== undefined) {
+      const next = Boolean(finish.gloss);
+      if (next !== this._gloss) { this._gloss = next; changed = true; }
+    }
+    if (!changed) return;
+    this._refreshFinishColors();
+    for (const c of this.cubies.values()) this._applyCubieHighlight(c);
+    this._needsRender = true;
+  }
+
+  /** Accent color for the highlight outline (CSS color string or hex number). */
+  setHighlightColor(color) {
+    const next = parseHighlightColor(color, this.highlightColor.getHex());
+    if (next.equals(this.highlightColor)) return;
+    this.highlightColor.copy(next);
+    for (const c of this.cubies.values()) c.ringMat.color.copy(this.highlightColor);
+    this._needsRender = true;
+  }
+
+  /** Outline thickness multiplier (0.5..2.5). Rebuilds shared ring geometry. */
+  setHighlightThickness(thickness) {
+    const n = Number(thickness);
+    if (!Number.isFinite(n)) return;
+    const next = Math.max(0.5, Math.min(2.5, n));
+    if (Math.abs(next - this._ringThickness) < 1e-6) return;
+    this._ringThickness = next;
+    const old = this._tileGeos;
+    this._tileGeos = this._makeTileGeos(this._ringInset());
+    this._applyTileGeometry();
+    if (old) {
+      for (const metrics of Object.values(old)) {
+        metrics.sticker?.dispose();
+        metrics.ring?.dispose();
+      }
+    }
+  }
+
+  /** How much non-highlighted stickers darken (5..80, default 32). */
+  setDimLevel(percent) {
+    const n = Number(percent);
+    if (!Number.isFinite(n)) return;
+    const next = Math.max(5, Math.min(80, n));
+    if (Math.abs(next - this._dimLevel) < 1e-6) return;
+    this._dimLevel = next;
+    this._refreshFinishColors();
+    for (const c of this.cubies.values()) {
+      for (const s of c.stickers) s.dimColor.copy(s.brightColor).multiplyScalar(this._dimLevel / 100);
+      this._applyCubieHighlight(c);
+    }
+    this._needsRender = true;
+  }
+
+  /**
+   * Apply the cube section of the saved customization. `accentColor` resolves
+   * the special 'accent' highlight color (theme accent).
+   */
+  applyCubeCustomization(cube, accentColor = null) {
+    if (accentColor) this._accentColor = accentColor;
+    if (!cube || typeof cube !== 'object') return;
+    if (cube.palette) this.setFacePalette(cube.palette);
+    if (cube.finish) this.setFinish(cube.finish);
+    const hl = cube.highlight;
+    if (hl && typeof hl === 'object') {
+      if (hl.color !== undefined) {
+        const resolved = hl.color === 'accent' ? this._accentColor : hl.color;
+        if (resolved !== null && resolved !== undefined) this.setHighlightColor(resolved);
+      }
+      if (hl.thickness !== undefined) this.setHighlightThickness(hl.thickness);
+      if (hl.dimLevel !== undefined) this.setDimLevel(hl.dimLevel);
+    }
   }
 
   /** Snap all cubies to the given facelet string (no animation). */
@@ -638,13 +795,17 @@ export class CubeView {
 
   _applyCubieHighlight(c) {
     const b = c.curBright;
+    const bodyBrightRough = this._gloss ? BODY_BRIGHT.roughness : BODY_BRIGHT.matteRoughness;
+    const bodyDimRough = this._gloss ? BODY_DIM.roughness : BODY_DIM.matteRoughness;
+    const stickerBrightRough = this._gloss ? STICKER_BRIGHT_ROUGHNESS : STICKER_MATTE_ROUGHNESS;
+    const stickerDimRough = this._gloss ? STICKER_DIM_ROUGHNESS : STICKER_MATTE_DIM_ROUGHNESS;
     c.bodyMat.color.copy(this.dimBodyColor).lerp(this.bodyColor, b);
-    c.bodyMat.roughness = BODY_DIM.roughness + (BODY_BRIGHT.roughness - BODY_DIM.roughness) * b;
+    c.bodyMat.roughness = bodyDimRough + (bodyBrightRough - bodyDimRough) * b;
     for (const s of c.stickers) {
       const dimColor = this._blackout ? s.blackoutColor : s.dimColor;
       s.mat.color.copy(dimColor).lerp(s.brightColor, b);
-      s.mat.emissive.copy(s.brightColor).multiplyScalar(0.035 * b);
-      s.mat.roughness = STICKER_DIM_ROUGHNESS + (STICKER_BRIGHT_ROUGHNESS - STICKER_DIM_ROUGHNESS) * b;
+      s.mat.emissive.copy(s.brightColor).multiplyScalar((this._gloss ? 0.035 : 0.02) * b);
+      s.mat.roughness = stickerDimRough + (stickerBrightRough - stickerDimRough) * b;
     }
     const r = Math.min(1, Math.max(0, c.curRing));
     c.ringMat.opacity = r;

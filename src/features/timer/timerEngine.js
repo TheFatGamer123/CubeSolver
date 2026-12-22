@@ -16,6 +16,8 @@ export const TIMER_STATES = Object.freeze({
 });
 
 export const DEFAULT_HOLD_DELAY_MS = 300;
+export const MIN_HOLD_DELAY_MS = 0;
+export const MAX_HOLD_DELAY_MS = 550;
 export const INSPECTION_MS = 15000;
 export const INSPECTION_DNF_MS = 17000;
 export const INSPECTION_WARNINGS_MS = Object.freeze([8000, 12000]);
@@ -25,7 +27,11 @@ export const MANUAL_MAX_MS = 24 * 60 * 60 * 1000;
 function clampHoldDelay(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return DEFAULT_HOLD_DELAY_MS;
-  return Math.min(2000, Math.max(50, Math.round(n)));
+  return Math.min(MAX_HOLD_DELAY_MS, Math.max(MIN_HOLD_DELAY_MS, Math.round(n)));
+}
+
+function normalizeDecimals(value) {
+  return Number(value) === 3 ? 3 : 2;
 }
 
 function finiteNow(now) {
@@ -247,17 +253,20 @@ export function scrambleFacelets(scramble) {
  * a speedcubing stopwatch readout so a run can never display faster than it
  * really was by rounding up past the next centisecond).
  */
-export function formatTime(ms) {
+export function formatTime(ms, decimals = 2) {
   const n = Number(ms);
   const safe = Number.isFinite(n) && n > 0 ? n : 0;
-  const totalCs = Math.floor(safe / 10 + 1e-6);
-  const cs = totalCs % 100;
-  const totalSec = Math.floor(totalCs / 100);
+  const places = normalizeDecimals(decimals);
+  const unit = places === 3 ? 1 : 10;
+  const perSec = places === 3 ? 1000 : 100;
+  const totalUnits = Math.floor(safe / unit + 1e-6);
+  const frac = totalUnits % perSec;
+  const totalSec = Math.floor(totalUnits / perSec);
   const sec = totalSec % 60;
   const min = Math.floor(totalSec / 60);
-  const csText = String(cs).padStart(2, '0');
-  if (min > 0) return `${min}:${String(sec).padStart(2, '0')}.${csText}`;
-  return `${sec}.${csText}`;
+  const fracText = String(frac).padStart(places, '0');
+  if (min > 0) return `${min}:${String(sec).padStart(2, '0')}.${fracText}`;
+  return `${sec}.${fracText}`;
 }
 
 /** Effective time in ms (with +2 applied) or null for a DNF. */
@@ -270,19 +279,19 @@ export function solveEffectiveMs(solve) {
 }
 
 /** Result string for a solve: `12.34`, `14.34+` (penalised time + marker) or `DNF`. */
-export function formatSolveResult(solve) {
+export function formatSolveResult(solve, decimals = 2) {
   if (!solve || typeof solve !== 'object') return '—';
   if (solve.penalty === 'DNF') return 'DNF';
   const effective = solveEffectiveMs(solve);
   if (effective === null) return '—';
-  return solve.penalty === '+2' ? `${formatTime(effective)}+` : formatTime(effective);
+  return solve.penalty === '+2' ? `${formatTime(effective, decimals)}+` : formatTime(effective, decimals);
 }
 
 /** Display helper for stats values (number, 'DNF' or null/insufficient data). */
-export function formatMetric(value) {
+export function formatMetric(value, decimals = 2) {
   if (value === null || value === undefined) return '—';
   if (value === 'DNF') return 'DNF';
-  if (typeof value === 'number' && Number.isFinite(value)) return formatTime(value);
+  if (typeof value === 'number' && Number.isFinite(value)) return formatTime(value, decimals);
   return '—';
 }
 

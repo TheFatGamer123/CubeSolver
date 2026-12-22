@@ -32,7 +32,7 @@ export class SolveHistory {
     });
   }
 
-  update(solves) {
+  update(solves, decimals = 2) {
     const list = Array.isArray(solves) ? solves : [];
     const total = list.length;
     const recent = list.slice(-STRIP_SIZE).reverse();
@@ -46,7 +46,7 @@ export class SolveHistory {
     }
     this.stripEl.innerHTML = recent.map((solve, i) => {
       const number = total - i;
-      const result = formatSolveResult(solve);
+      const result = formatSolveResult(solve, decimals);
       const classes = ['timer-solve-tile'];
       if (solve.penalty === 'DNF') classes.push('is-dnf');
       if (solve.penalty === '+2') classes.push('is-plus2');

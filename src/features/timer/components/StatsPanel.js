@@ -35,7 +35,7 @@ export class StatsPanel {
     }
   }
 
-  update(solves) {
+  update(solves, decimals = 2) {
     const list = Array.isArray(solves) ? solves : [];
     const stats = computeStats(list);
     this.countEl.textContent = `${stats.count} solve${stats.count === 1 ? '' : 's'}`;
@@ -52,9 +52,9 @@ export class StatsPanel {
       const nowEl = this.cells.get(`${row.key}-now`);
       const bestEl = this.cells.get(`${row.key}-best`);
       if (nowEl) {
-        let text = formatMetric(values.now);
+        let text = formatMetric(values.now, decimals);
         if (row.key === 'single') {
-          text = newest ? formatSolveResult(newest) : '—';
+          text = newest ? formatSolveResult(newest, decimals) : '—';
         }
         nowEl.textContent = text;
         nowEl.classList.toggle('is-dnf', text === 'DNF');
@@ -63,10 +63,10 @@ export class StatsPanel {
         nowEl.title = row.key === 'mean' ? 'Mean of every solve in this session' : `Latest ${row.label} result`;
       }
       if (bestEl) {
-        let text = formatMetric(values.best);
+        let text = formatMetric(values.best, decimals);
         if (row.key === 'single') {
           if (stats.count === 0) text = '—';
-          else if (bestValid) text = formatSolveResult(bestValid);
+          else if (bestValid) text = formatSolveResult(bestValid, decimals);
           else text = 'DNF';
         }
         bestEl.textContent = text;

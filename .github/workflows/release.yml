@@ -34,7 +34,7 @@ jobs:
         run: npm run build
 
       - name: Run tests
-        run: node --test test/engine.test.mjs test/display.test.mjs test/library.test.mjs test/model.test.mjs test/playback.test.mjs test/preferences.test.mjs test/persistence.test.mjs test/timer.test.mjs
+        run: node --test test/engine.test.mjs test/display.test.mjs test/library.test.mjs test/model.test.mjs test/playback.test.mjs test/preferences.test.mjs test/persistence.test.mjs test/timer.test.mjs test/customization.test.mjs test/background.test.mjs test/format.test.mjs
 
       - name: Install Velopack CLI
         shell: pwsh
@@ -77,9 +77,18 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           cat > release-notes.md <<EOF
-          CubeSolver ${version} moves Windows installs and automatic updates to Velopack: faster delta downloads, in-place folder swaps and seamless restarts.
+          CubeSolver ${version} adds a tabbed Settings & Customization drawer:
 
-          Upgrading from an older NSIS build (v0.2.x or v0.3.0): download and run CubeSolver-win-Setup.exe once. Your data in %APPDATA%\CubeSolver is kept. After this one-time switch, later updates install automatically.
+          - Appearance: five color themes (Default Charcoal, OLED Pitch Black, Midnight Slate, Warm Carbon, Light-on-Dark High Contrast), accent colors with a custom hex option, monospace font, interface density, panel borders and reduced motion.
+          - Background: solid colors or gradients, plus custom images and GIFs with dim, blur, brightness, fit, position, scope and frosted-glass panels.
+          - Cube: sticker palette presets, finish darkness and gloss, piece highlighting modes, and playback speed from 0.25x to 2x.
+          - Timer: digit size, 2 or 3 decimal precision, hold/ready/running colors, Zen mode and hold delay.
+          - Audio: master volume, alert toggles and test sounds.
+          - Updates & Data: check for updates, open the data folder, export or import theme presets, and reset appearance.
+
+          Solver settings stay on the Solver tab. Resetting appearance never touches solver weights, learned algorithms or timer solves. Your saved settings, learned cases and timer sessions carry over.
+
+          Windows installs and automatic updates continue to use Velopack for faster delta downloads, in-place folder swaps and seamless restarts. Upgrading from an older NSIS build (v0.2.x or v0.3.0): download and run CubeSolver-win-Setup.exe once. Your data in %APPDATA%\CubeSolver is kept. After this one-time switch, later updates install automatically.
           EOF
 
       - name: Build unpacked app

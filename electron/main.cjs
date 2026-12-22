@@ -6,12 +6,14 @@
 
 'use strict';
 
-const { app, BrowserWindow, Menu, shell, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, shell, ipcMain, protocol, net, dialog } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { VelopackApp, UpdateManager, GithubSource } = require('velopack');
 const { createStorage } = require('./storage.cjs');
 const { TnoodleScrambler } = require('./scramble-service.cjs');
+const { registerBackgroundProtocol, copyBackgroundFile, removeBackgroundFile, BACKGROUND_SCHEME } = require('./background.cjs');
 
 const APP_NAME = 'CubeSolver';
 const APP_ID = 'com.thefatgamer123.cubesolver';
@@ -25,6 +27,13 @@ const UPDATE_REPO_URL = 'https://github.com/TheFatGamer123/CubeSolver';
 
 // Keep the userData folder (settings, window state) stable in dev and packaged runs.
 app.setName(APP_NAME);
+
+// Custom background images are served from a dedicated, file-backed scheme
+// instead of relaxing webSecurity. Must be registered before the app is ready.
+protocol.registerSchemesAsPrivileged([{
+  scheme: BACKGROUND_SCHEME,
+  privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
+}]);
 
 // ---------------------------------------------------------------------------
 // Velopack startup hook (install/update/uninstall handling)
@@ -99,9 +108,12 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
+    const userDataDir = app.getPath('userData');
+    const backgroundsDir = path.join(userDataDir, 'backgrounds');
+    registerBackgroundProtocol(protocol, net, backgroundsDir, pathToFileURL);
     app.setAppUserModelId(APP_ID);
     Menu.setApplicationMenu(null);
-    storage = createStorage(app.getPath('userData'));
+    storage = createStorage(userDataDir);
     logUpdater(`Starting CubeSolver ${app.getVersion()} (packaged=${app.isPackaged}).`);
 
     // Official WCA scrambler: bundled jar + trimmed Java runtime, kept outside
@@ -148,6 +160,107 @@ if (!gotLock) {
     // All saves are synchronous atomic writes, so there is never a main-process
     // write left in flight when the renderer asks to restart for an update.
     ipcMain.handle('storage:flush', () => ({ ok: true }));
+
+    // --------------------------------------------------------- backgrounds
+    // The renderer only ever names a basename; main picks, copies and deletes
+    // files inside userData/backgrounds.
+    const removePrevious = (previous, nextName) => {
+      if (typeof previous === 'string' && previous && previous !== nextName) {
+        removeBackgroundFile(backgroundsDir, previous);
+      }
+    };
+    ipcMain.handle('backgrounds:choose', async (_event, payload = {}) => {
+      try {
+        const picked = await dialog.showOpenDialog(mainWindow, {
+          title: 'Choose background image or GIF',
+          properties: ['openFile'],
+          filters: [{ name: 'Images and GIFs', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
+        });
+        if (picked.canceled || !picked.filePaths || !picked.filePaths[0]) {
+          return { ok: true, canceled: true };
+        }
+        const copied = copyBackgroundFile(backgroundsDir, picked.filePaths[0]);
+        if (!copied.ok) return copied;
+        removePrevious(payload && payload.previous, copied.name);
+        return { ok: true, name: copied.name };
+      } catch (err) {
+        return { ok: false, error: err && err.message ? err.message : String(err) };
+      }
+    });
+    ipcMain.handle('backgrounds:import', (_event, payload = {}) => {
+      try {
+        const sourcePath = typeof payload.path === 'string' ? payload.path : '';
+        const copied = copyBackgroundFile(backgroundsDir, sourcePath);
+        if (!copied.ok) return copied;
+        removePrevious(payload.previous, copied.name);
+        return { ok: true, name: copied.name };
+      } catch (err) {
+        return { ok: false, error: err && err.message ? err.message : String(err) };
+      }
+    });
+    ipcMain.handle('backgrounds:remove', (_event, name) => {
+      try {
+        removeBackgroundFile(backgroundsDir, name);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err && err.message ? err.message : String(err) };
+      }
+    });
+
+    // --------------------------------------------------------- data helpers
+    ipcMain.handle('data:open-folder', async () => {
+      try {
+        const result = await shell.openPath(userDataDir);
+        return result ? { ok: false, error: String(result) } : { ok: true };
+      } catch (err) {
+        return { ok: false, error: err && err.message ? err.message : String(err) };
+      }
+    });
+    ipcMain.handle('preset:export', async (_event, payload) => {
+      try {
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+          return { ok: false, error: 'Nothing to export.' };
+        }
+        const json = JSON.stringify(payload, null, 2);
+        if (Buffer.byteLength(json, 'utf8') > 512 * 1024) {
+          return { ok: false, error: 'Theme preset is too large to export.' };
+        }
+        const picked = await dialog.showSaveDialog(mainWindow, {
+          title: 'Export theme preset',
+          defaultPath: path.join(app.getPath('documents'), 'cubesolver-theme.json'),
+          filters: [{ name: 'JSON', extensions: ['json'] }],
+        });
+        if (picked.canceled || !picked.filePath) return { ok: true, canceled: true };
+        let target = picked.filePath;
+        if (!/\.json$/i.test(target)) target = `${target}.json`;
+        const tmp = `${target}.tmp`;
+        fs.writeFileSync(tmp, json, 'utf8');
+        fs.renameSync(tmp, target);
+        return { ok: true, fileName: path.basename(target) };
+      } catch (err) {
+        return { ok: false, error: err && err.message ? err.message : String(err) };
+      }
+    });
+    ipcMain.handle('preset:import', async () => {
+      try {
+        const picked = await dialog.showOpenDialog(mainWindow, {
+          title: 'Import theme preset',
+          properties: ['openFile'],
+          filters: [{ name: 'JSON', extensions: ['json'] }],
+        });
+        if (picked.canceled || !picked.filePaths || !picked.filePaths[0]) {
+          return { ok: true, canceled: true };
+        }
+        const stat = fs.statSync(picked.filePaths[0]);
+        if (!stat.isFile() || stat.size > 512 * 1024) {
+          return { ok: false, error: 'That theme preset file is too large.' };
+        }
+        const text = fs.readFileSync(picked.filePaths[0], 'utf8');
+        return { ok: true, text };
+      } catch (err) {
+        return { ok: false, error: err && err.message ? err.message : String(err) };
+      }
+    });
     registerUpdaterIpc();
 
     createMainWindow();
@@ -157,7 +270,7 @@ if (!gotLock) {
       if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
     });
   }).catch((err) => {
-    require('electron').dialog.showErrorBox(APP_NAME, `CubeSolver could not start.\n\n${err && err.stack ? err.stack : err}`);
+    dialog.showErrorBox(APP_NAME, `CubeSolver could not start.\n\n${err && err.stack ? err.stack : err}`);
     app.quit();
   });
 
@@ -376,6 +489,7 @@ function registerUpdaterIpc() {
     ok: true,
     state: updaterSnapshot(),
     packaged: app.isPackaged,
+    version: updaterCurrentVersion(),
   }));
 
   ipcMain.handle('updater:check', async () => {

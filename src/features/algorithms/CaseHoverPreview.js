@@ -15,6 +15,7 @@ import { CubeView } from '../../components/CubeViewport3D.js';
 import { LIBRARY_COLOR_MAP, buildAlgorithmStates } from './caseState.js';
 import { LIBRARY_STAGE_BY_KEY, primaryAlgorithm } from './data/index.js';
 import { sanitizePreferences } from '../../core/preferences.js';
+import { defaultCustomization, cubeAppearanceFor } from '../../core/customization.js';
 
 const REVEAL_DELAY_MS = 150;
 const HANDOFF_GRACE_MS = 110;
@@ -34,6 +35,9 @@ export class CaseHoverPreview {
     this._attached = false;
     this._destroyed = false;
     this.preferences = sanitizePreferences(options.preferences);
+    this.customization = options.customization || defaultCustomization();
+    this.accentColor = options.accentColor || null;
+    this._cubeAppearance = cubeAppearanceFor(this.customization, this.accentColor, { library: true });
     this.getCustomAlgs = typeof options.getCustomAlgs === 'function' ? options.getCustomAlgs : () => [];
     this.isLearned = typeof options.isLearned === 'function' ? options.isLearned : () => false;
     this.onCubeError = typeof options.onCubeError === 'function' ? options.onCubeError : null;
@@ -171,6 +175,14 @@ export class CaseHoverPreview {
     }
   }
 
+  /** Apply live cube palette/finish/highlight customization to the preview. */
+  setAppearance(customization, accentColor = null) {
+    this.customization = customization || defaultCustomization();
+    if (accentColor) this.accentColor = accentColor;
+    this._cubeAppearance = cubeAppearanceFor(this.customization, this.accentColor, { library: true });
+    this.cubeView?.applyCubeCustomization?.(this._cubeAppearance, this._cubeAppearance.accentColor);
+  }
+
   _prefersReducedMotion() {
     if (document.documentElement?.classList.contains('reduce-motion')) return true;
     return Boolean(this._motionQuery?.matches);
@@ -290,6 +302,10 @@ export class CaseHoverPreview {
         idleMotion: this.preferences.libraryPreview.motion,
         zoom: 1.32,
         fov: 34,
+        palette: this._cubeAppearance.palette,
+        finish: this._cubeAppearance.finish,
+        highlight: this._cubeAppearance.highlight,
+        accentColor: this._cubeAppearance.accentColor,
       });
       this.cubeView.setDimMode?.('dim');
       this.cubeView.setHighlight?.([], { immediate: true });

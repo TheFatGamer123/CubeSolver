@@ -50,12 +50,16 @@ export class AlgorithmsView {
     this._loadPromise = null;
     this._pendingOps = [];
     this.preferences = sanitizePreferences(options.preferences);
+    this.customization = options.customization || null;
+    this.accentColor = options.accentColor || null;
 
     this._renderShell();
     // One shared preview viewer for the whole library. It creates its WebGL
     // cube lazily on the first OLL/PLL hover and reuses it for every case.
     this.hoverPreview = new CaseHoverPreview({
       preferences: this.preferences,
+      customization: this.customization,
+      accentColor: this.accentColor,
       getCustomAlgs: (stage, id) => this._customAlgs(stage, id),
       isLearned: (stage, id) => this._isLearned(stage, id),
     });
@@ -295,6 +299,14 @@ export class AlgorithmsView {
     if (!this.follow) this._renderGroups();
   }
 
+  /** Apply live cube/theme customization to the library previews and follow-along. */
+  setAppearance(customization, accentColor = null) {
+    this.customization = customization;
+    if (accentColor) this.accentColor = accentColor;
+    this.hoverPreview?.setAppearance?.(this.customization, this.accentColor);
+    this.follow?.setAppearance?.(this.customization, this.accentColor);
+  }
+
   _customAlgs(stage, id) {
     return (this.progress.customAlgs[`${stage}:${id}`] || []).slice();
   }
@@ -520,6 +532,8 @@ export class AlgorithmsView {
       caseKey: `${stage}:${id}`,
       tooltips: this.tooltips,
       preferences: this.preferences,
+      customization: this.customization,
+      accentColor: this.accentColor,
       onBack: () => this.closeFollow(),
       isLearned: () => this._isLearned(stage, id),
       setLearned: (learned) => this.setLearned(stage, id, learned),

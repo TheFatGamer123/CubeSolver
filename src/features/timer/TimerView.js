@@ -4,13 +4,16 @@
 import { CubeView } from '../../app/three-cube.js';
 import { sanitizePreferences } from '../../core/preferences.js';
 import {
+  defaultCustomization, sanitizeCustomization, cubeAppearanceFor,
+} from '../../core/customization.js';
+import {
   loadTimerStore, saveTimerStore, sanitizeTimerStore, emptyTimerStore, flushTimerStore,
   timerStoreHydrated, MAX_TIMER_SESSIONS, MAX_SOLVES_PER_SESSION,
 } from '../../core/storage.js';
 import { generateScramble } from '../../core/cubeState.js';
 import {
   TimerEngine, TIMER_STATES as S, formatTime, formatSolveResult, parseManualTime,
-  scrambleFacelets,
+  scrambleFacelets, solveEffectiveMs, DEFAULT_HOLD_DELAY_MS, MIN_HOLD_DELAY_MS, MAX_HOLD_DELAY_MS,
 } from './timerEngine.js';
 import { createAudioAlerts } from './audioAlerts.js';
 import { escapeHtml, blurOnPointer, makeId, formatTimestamp } from './util.js';
@@ -23,7 +26,7 @@ import './timer.css';
 const MAX_UNDO = 30;
 const MAX_COMMENT_LENGTH = 1000;
 const MAX_TIME_MS = 24 * 60 * 60 * 1000;
-const HOLD_DELAY_OPTIONS = [150, 300, 550];
+const HOLD_DELAY_OPTIONS = [0, 150, 300, 550];
 
 function isEditableTarget(target) {
   if (!target) return false;
@@ -53,7 +56,12 @@ export class TimerView {
     this.tooltips = options.tooltips || null;
     this.generateScramble = typeof options.generateScramble === 'function' ? options.generateScramble : null;
     this.onOpenInSolver = typeof options.onOpenInSolver === 'function' ? options.onOpenInSolver : null;
+    this.onHoldDelayChange = typeof options.onHoldDelayChange === 'function' ? options.onHoldDelayChange : null;
+    this._pendingAudioAlerts = null;
     this.preferences = sanitizePreferences(options.preferences);
+    this.customization = sanitizeCustomization(options.customization || defaultCustomization());
+    this.accentColor = options.accentColor || null;
+    this._cubeAppearance = cubeAppearanceFor(this.customization, this.accentColor);
 
     this.active = false;
     this.destroyed = false;
@@ -65,6 +73,7 @@ export class TimerView {
       holdDelayMs: this.store.settings.holdDelayMs,
     });
     this.audio = createAudioAlerts();
+    this.audio.setVolume(this.customization.audio.volume);
 
     this.lastShownSolveId = null;
     this.undoStack = [];
@@ -401,6 +410,7 @@ export class TimerView {
     try { this.previewCube?.setActive?.(false); } catch { /* ignore */ }
     const activeEl = document.activeElement;
     if (activeEl && this.container.contains(activeEl) && typeof activeEl.blur === 'function') activeEl.blur();
+    document.body.classList.remove('timer-zen-running');
     this.container.hidden = true;
   }
 
@@ -422,6 +432,7 @@ export class TimerView {
     window.removeEventListener('pointercancel', this._onPointerCancel);
     window.removeEventListener('blur', this._onWindowBlur);
 
+    document.body.classList.remove('timer-zen-running');
     this._closeAllOverlays();
     this._closeExpandedPreview();
     this.detailModal?.close();
@@ -446,6 +457,91 @@ export class TimerView {
       try { this.previewCube?.setCubeStyle?.(next.cubeStyle); } catch { /* ignore */ }
       try { this.expandedCube?.setCubeStyle?.(next.cubeStyle); } catch { /* ignore */ }
     }
+    this._applyCubeAppearance();
+  }
+
+  /** Apply live Timer/Audio/Cube customization sections. */
+  setAppearance(customization, accentColor = null) {
+    const prevDecimals = this._timerDecimals();
+    this.customization = sanitizeCustomization(customization || defaultCustomization());
+    if (accentColor) this.accentColor = accentColor;
+    this._cubeAppearance = cubeAppearanceFor(this.customization, this.accentColor);
+    this.audio.setVolume(this.customization.audio.volume);
+    this._applyCubeAppearance();
+    // Keep the Timer store's hold delay aligned with the saved customization.
+    const delay = this.customization.timer.holdDelayMs;
+    if (this.hydrated && this.store.settings.holdDelayMs !== delay) {
+      this.store.settings.holdDelayMs = delay;
+      this.engine.configure({ holdDelayMs: delay });
+      if (!this.destroyed) this._syncControls();
+      this._persist();
+    }
+    if (this.active && !this.destroyed) {
+      this._renderSolveData();
+      this._syncVisual(performance.now());
+    } else if (this._timerDecimals() !== prevDecimals) {
+      this._renderSolveData();
+    }
+  }
+
+  _applyCubeAppearance() {
+    const ap = this._cubeAppearance;
+    for (const view of [this.previewCube, this.expandedCube]) {
+      try { view?.applyCubeCustomization?.(ap, ap.accentColor); } catch { /* ignore */ }
+    }
+  }
+
+  _timerDecimals() {
+    return this.customization?.timer?.precision === 3 ? 3 : 2;
+  }
+
+  _isNewPersonalBest(timeMs, penalty) {
+    if (penalty === 'DNF') return false;
+    const effective = Number(timeMs) + (penalty === '+2' ? 2000 : 0);
+    if (!Number.isFinite(effective)) return false;
+    let best = null;
+    const session = this._activeSession();
+    for (const solve of session.solves) {
+      const value = solveEffectiveMs(solve);
+      if (value === null) continue;
+      if (best === null || value < best) best = value;
+    }
+    return best !== null && effective < best;
+  }
+
+  /** Update the hold delay from outside (Settings > Timer). */
+  setHoldDelayMs(raw) {
+    if (!this.hydrated) return;
+    const value = Number(raw);
+    if (!Number.isFinite(value)) return;
+    const delay = Math.min(MAX_HOLD_DELAY_MS, Math.max(MIN_HOLD_DELAY_MS, Math.round(value)));
+    this.store.settings.holdDelayMs = delay;
+    this.engine.configure({ holdDelayMs: delay });
+    if (!this.destroyed) this._syncControls();
+    this._persist();
+  }
+
+  /** Read the inspection warning toggle from timer settings. */
+  getAudioAlerts() {
+    if (this._pendingAudioAlerts !== null && this._pendingAudioAlerts !== undefined) return Boolean(this._pendingAudioAlerts);
+    return Boolean(this.store.settings.audioAlerts);
+  }
+
+  /** Toggle inspection warning beeps (Settings > Audio and the Timer popover). */
+  setAudioAlerts(on) {
+    const next = Boolean(on);
+    this._pendingAudioAlerts = null;
+    if (!this.store.settings.audioAlerts && next) this.audio.unlock();
+    this.store.settings.audioAlerts = next;
+    if (!this.destroyed) this._syncControls();
+    if (this.hydrated) this._persist();
+  }
+
+  /** Play one of the timer sounds for the Audio tab test buttons. */
+  testAudio(kind) {
+    this.audio.setVolume(this.customization.audio.volume);
+    this.audio.unlock();
+    return this.audio.test(kind);
   }
 
   /** Wait for hydration and every queued/debounced timer save. */
@@ -474,7 +570,22 @@ export class TimerView {
     }
     if (this.destroyed) return;
     this.store = sanitizeTimerStore(loaded);
+    if (this._pendingAudioAlerts !== null && this._pendingAudioAlerts !== undefined) {
+      this.store.settings.audioAlerts = Boolean(this._pendingAudioAlerts);
+      this._pendingAudioAlerts = null;
+    }
     this.hydrated = true;
+    // Reconcile the timer store's hold delay with the saved customization.
+    // An older timer.json value wins only when customization is still default.
+    const custDelay = this.customization.timer.holdDelayMs;
+    if (custDelay !== DEFAULT_HOLD_DELAY_MS) {
+      if (this.store.settings.holdDelayMs !== custDelay) {
+        this.store.settings.holdDelayMs = custDelay;
+        this._persist();
+      }
+    } else if (this.store.settings.holdDelayMs !== DEFAULT_HOLD_DELAY_MS) {
+      this.onHoldDelayChange?.(this.store.settings.holdDelayMs);
+    }
     this.engine.configure({
       inspection: this.store.settings.inspection,
       holdDelayMs: this.store.settings.holdDelayMs,
@@ -681,6 +792,10 @@ export class TimerView {
     try {
       this.previewCube = new CubeView(this.previewMount, {
         cubeStyle: this.preferences.cubeStyle,
+        palette: this._cubeAppearance.palette,
+        finish: this._cubeAppearance.finish,
+        highlight: this._cubeAppearance.highlight,
+        accentColor: this._cubeAppearance.accentColor,
         interactive: false,
         active: true,
         idleMotion: 'none',
@@ -713,6 +828,10 @@ export class TimerView {
     try {
       this.expandedCube = new CubeView(mount, {
         cubeStyle: this.preferences.cubeStyle,
+        palette: this._cubeAppearance.palette,
+        finish: this._cubeAppearance.finish,
+        highlight: this._cubeAppearance.highlight,
+        accentColor: this._cubeAppearance.accentColor,
         interactive: true,
         active: true,
         idleMotion: 'none',
@@ -839,6 +958,9 @@ export class TimerView {
     this.shellEl.classList.toggle('is-inspecting', state === S.INSPECTING);
     this.shellEl.classList.toggle('is-holding', state === S.HOLDING);
     this.shellEl.classList.toggle('is-ready', state === S.READY);
+    const zenEnabled = Boolean(this.customization?.timer?.zenMode);
+    this.shellEl.classList.toggle('is-zen', zenEnabled);
+    document.body.classList.toggle('timer-zen-running', Boolean(zenEnabled && running && this.active));
     for (const region of this.fadeRegions) {
       if (!region) continue;
       region.inert = running;
@@ -854,7 +976,8 @@ export class TimerView {
 
   _renderClock(now = performance.now()) {
     const state = this.engine.state;
-    let text = '0.00';
+    const decimals = this._timerDecimals();
+    let text = formatTime(0, decimals);
     let clockClass = 'timer-clock';
     let penalty = 'none';
     let inspected = false;
@@ -865,7 +988,7 @@ export class TimerView {
         text = 'Solving...';
         clockClass += ' is-hidden-time';
       } else {
-        text = formatTime(this.engine.elapsed(now));
+        text = formatTime(this.engine.elapsed(now), decimals);
       }
     } else if (state === S.INSPECTING || ((state === S.HOLDING || state === S.READY) && this.engine.inspectionStart !== null)) {
       const info = this.engine.inspectionInfo(now);
@@ -878,7 +1001,7 @@ export class TimerView {
     } else if (state === S.IDLE || state === S.STOPPED) {
       const found = this.lastShownSolveId ? this._findSolve(this.lastShownSolveId) : null;
       if (found) {
-        text = formatSolveResult(found.solve);
+        text = formatSolveResult(found.solve, decimals);
         penalty = found.solve.penalty;
       }
     }
@@ -1001,8 +1124,10 @@ export class TimerView {
     const next = this.engine.state;
     this._keyHolding = false;
     this._pointerHolding = false;
-    if (res && res.started) this._afterStateChange(prev, next, now);
-    else if (next !== prev) this._afterStateChange(prev, next, now);
+    if (res && res.started) {
+      if (this.store.settings.audioAlerts && this.customization.audio.click) this.audio.click();
+      this._afterStateChange(prev, next, now);
+    } else if (next !== prev) this._afterStateChange(prev, next, now);
   }
 
   _stopRun() {
@@ -1013,12 +1138,14 @@ export class TimerView {
     if (!result) return;
     this._keyHolding = false;
     this._pointerHolding = false;
+    const isPb = this._isNewPersonalBest(result.timeMs, result.penalty);
     const solve = this._addSolve({
       timeMs: result.timeMs,
       penalty: result.penalty,
       scramble: this.currentScramble,
       comment: '',
     });
+    if (isPb && this.store.settings.audioAlerts && this.customization.audio.pbChime) this.audio.pbChime();
     this.lastShownSolveId = solve.id;
     this._afterStateChange(prev, this.engine.state, now);
     this._renderSolveData();
@@ -1248,11 +1375,12 @@ export class TimerView {
     if (!this.hydrated) return;
     const value = Number(raw);
     if (!Number.isFinite(value)) return;
-    const delay = Math.min(2000, Math.max(50, Math.round(value)));
+    const delay = Math.min(MAX_HOLD_DELAY_MS, Math.max(MIN_HOLD_DELAY_MS, Math.round(value)));
     this.store.settings.holdDelayMs = delay;
     this.engine.configure({ holdDelayMs: delay });
     this._syncControls();
     this._persist();
+    this.onHoldDelayChange?.(delay);
   }
 
   // ------------------------------------------------------------- solve data
@@ -1264,8 +1392,9 @@ export class TimerView {
 
   _renderSolveData({ skipDetail = false } = {}) {
     const active = this._activeSession();
-    this.statsPanel.update(active.solves);
-    this.history.update(active.solves);
+    const decimals = this._timerDecimals();
+    this.statsPanel.update(active.solves, decimals);
+    this.history.update(active.solves, decimals);
     this.sessionControls.update(this.store.sessions, active.id);
     if (!skipDetail) this._refreshDetailModal();
     this._refreshAllSolvesList();
@@ -1376,6 +1505,7 @@ export class TimerView {
     const found = this._findSolve(solveId);
     if (!found) return;
     this.detailSolve = { solveId, number: found.number };
+    this.detailModal.decimals = this._timerDecimals();
     this.detailModal.open(found.solve, found.number);
   }
 
@@ -1394,7 +1524,7 @@ export class TimerView {
       return;
     }
     this.detailSolve.number = found.number;
-    this.detailModal.updateSolve(found.solve, found.number);
+    this.detailModal.updateSolve(found.solve, found.number, this._timerDecimals());
   }
 
   _openInSolver(scramble) {
@@ -1431,9 +1561,10 @@ export class TimerView {
     const oldList = this.allSolvesEl.querySelector('[data-all-list]');
     const scrollTop = oldList ? oldList.scrollTop : 0;
     const total = active.solves.length;
+    const decimals = this._timerDecimals();
     const rows = active.solves.slice().reverse().map((solve, idx) => {
       const number = total - idx;
-      const result = formatSolveResult(solve);
+      const result = formatSolveResult(solve, decimals);
       const classes = ['timer-all-row'];
       if (solve.penalty === 'DNF') classes.push('is-dnf');
       else if (solve.penalty === '+2') classes.push('is-plus2');
