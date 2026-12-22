@@ -13,6 +13,14 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 
 export const isTauriRuntime = typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
 
+let fullscreenController = null;
+
+/** Toggle native window fullscreen (wired to F11 in main.js). No-op in a browser. */
+export function toggleTauriFullscreen() {
+  if (!fullscreenController) return Promise.resolve(null);
+  return fullscreenController.toggle();
+}
+
 const STORE_KEYS = {
   libraryProgress: 'library-progress',
   settings: 'settings',
@@ -135,28 +143,87 @@ export function initTauriShell({ onDropBackgroundPath, isDrawerOpen } = {}) {
   const btnMinimize = document.getElementById('win-minimize');
   const btnMaximize = document.getElementById('win-maximize');
   const btnClose = document.getElementById('win-close');
+  const topbar = document.querySelector('.topbar');
+  const savedDragRegion = topbar ? topbar.getAttribute('data-tauri-drag-region') : null;
+  let windowMaximized = false;
+  let windowFullscreen = false;
+  let syncTicket = 0;
+  let fullscreenBusy = false;
+
+  const syncDragRegion = (fullscreen) => {
+    if (!topbar) return;
+    if (fullscreen) topbar.removeAttribute('data-tauri-drag-region');
+    else if (savedDragRegion !== null) topbar.setAttribute('data-tauri-drag-region', savedDragRegion);
+  };
+
+  const syncCaption = () => {
+    if (!btnMaximize) return;
+    btnMaximize.classList.toggle('is-maximized', windowFullscreen || windowMaximized);
+    const label = windowFullscreen ? 'Exit full screen' : windowMaximized ? 'Restore' : 'Maximize';
+    btnMaximize.setAttribute('aria-label', label);
+    btnMaximize.title = label;
+  };
+
+  const applyWindowState = (maximized, fullscreen) => {
+    windowMaximized = Boolean(maximized);
+    windowFullscreen = Boolean(fullscreen);
+    document.documentElement.classList.toggle('is-fullscreen', windowFullscreen);
+    syncDragRegion(windowFullscreen);
+    syncCaption();
+  };
+
+  const syncWindowState = async () => {
+    const ticket = ++syncTicket;
+    try {
+      const [maximized, fullscreen] = await Promise.all([
+        appWindow.isMaximized(),
+        appWindow.isFullscreen(),
+      ]);
+      if (ticket !== syncTicket) return;
+      applyWindowState(maximized, fullscreen);
+    } catch (err) {
+      /* Best effort: caption buttons still act even if state sync fails. */
+    }
+  };
+
+  const toggleFullscreen = async () => {
+    if (fullscreenBusy) return null;
+    fullscreenBusy = true;
+    try {
+      const current = await appWindow.isFullscreen().catch(() => windowFullscreen);
+      const next = !current;
+      await appWindow.setFullscreen(next);
+      await syncWindowState();
+      return next;
+    } catch (err) {
+      report('toggle full screen', err);
+      return null;
+    } finally {
+      fullscreenBusy = false;
+    }
+  };
+
   btnMinimize?.addEventListener('click', () => {
     appWindow.minimize().catch((err) => report('minimize', err));
   });
-  btnMaximize?.addEventListener('click', () => {
-    appWindow.toggleMaximize().catch((err) => report('toggle maximize', err));
+  btnMaximize?.addEventListener('click', async () => {
+    try {
+      const fullscreen = await appWindow.isFullscreen().catch(() => windowFullscreen);
+      if (fullscreen) await appWindow.setFullscreen(false);
+      else await appWindow.toggleMaximize();
+      await syncWindowState();
+    } catch (err) {
+      report(windowFullscreen ? 'exit full screen' : 'toggle maximize', err);
+    }
   });
   btnClose?.addEventListener('click', () => {
     appWindow.close().catch((err) => report('close', err));
   });
 
-  const setMaximized = (maximized) => {
-    if (!btnMaximize) return;
-    btnMaximize.classList.toggle('is-maximized', Boolean(maximized));
-    const label = maximized ? 'Restore' : 'Maximize';
-    btnMaximize.setAttribute('aria-label', label);
-    btnMaximize.title = label;
-  };
-  const syncMaximized = () => {
-    appWindow.isMaximized().then(setMaximized).catch(() => {});
-  };
-  syncMaximized();
-  appWindow.onResized(() => syncMaximized()).catch((err) => report('resize listener', err));
+  fullscreenController = { toggle: toggleFullscreen };
+  syncWindowState();
+  appWindow.onResized(() => syncWindowState()).catch((err) => report('resize listener', err));
+  appWindow.onFocusChanged(() => syncWindowState()).catch((err) => report('focus listener', err));
 
   // ----------------------------------------------------- native drag-and-drop
   const clearDropHighlight = () => {

@@ -548,10 +548,10 @@ export class AlgorithmsView {
     this.hoverPreview?.hideNow();
     this.tooltips?.hideNow?.();
     this._openedCase = { stage, id };
-    this._savedScroll = window.scrollY || window.pageYOffset || 0;
+    this._savedScroll = this.container.scrollTop || 0;
     this.libEl.hidden = true;
     this.followHost.hidden = false;
-    window.scrollTo(0, 0);
+    this.container.scrollTop = 0;
     this.follow = new FollowAlongView(this.followHost, {
       stage,
       stageLabel: stageData.label,
@@ -590,7 +590,7 @@ export class AlgorithmsView {
     this.tooltips?.hideNow?.();
     this._renderLibrary();
     if (this.active && restore) {
-      window.scrollTo(0, this._savedScroll);
+      this.container.scrollTop = this._savedScroll;
       requestAnimationFrame(() => {
         if (!this.active || this.follow) return;
         this._positionTabIndicator();

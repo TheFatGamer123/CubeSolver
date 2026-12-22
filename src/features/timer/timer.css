@@ -189,6 +189,8 @@
   display: flex;
   justify-content: center;
   overflow: hidden;
+  transform-origin: center center;
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .timer-clock {
   /* Monospace figures with tabular numerals keep the running time steady.
@@ -221,6 +223,15 @@
 .timer-shell.is-running .timer-clock { color: var(--timer-running-color, var(--text)); }
 .timer-shell.is-holding .timer-clock { color: var(--timer-hold-color, var(--warn)); }
 .timer-shell.is-ready .timer-clock { color: var(--timer-ready-color, var(--accent)); }
+/* A barely-there lift while inspection or the solve is active.
+   Scaling the slot (not the clock inside it) keeps the overflow-hidden slot
+   from clipping the digits at their top and bottom edges. */
+.timer-shell.is-inspecting .timer-clock-slot,
+.timer-shell.is-holding .timer-clock-slot,
+.timer-shell.is-ready .timer-clock-slot,
+.timer-shell.is-running .timer-clock-slot {
+  transform: scale(1.03);
+}
 
 .timer-hint {
   margin-top: 16px;
@@ -410,15 +421,24 @@
 
 /* While running, the surrounding chrome whispers away; the stage stays put. */
 .timer-fade {
-  transition: opacity 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  transform: translate3d(0, 0, 0);
+  transition: opacity 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .timer-shell.is-running .timer-fade {
   opacity: 0;
+  transform: translate3d(0, -8px, 0);
   pointer-events: none;
 }
 html.reduce-motion .timer-fade { transition: none; }
+html.reduce-motion .timer-fade,
+html.reduce-motion .timer-clock,
+html.reduce-motion .timer-clock-slot { transform: none !important; }
 @media (prefers-reduced-motion: reduce) {
   .timer-fade { transition: none; }
+  .timer-fade,
+  .timer-clock,
+  .timer-clock-slot { transform: none !important; }
 }
 
 /* ------------------------------------------------------------ bottom split */

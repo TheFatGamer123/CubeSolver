@@ -1,6 +1,6 @@
 // CubeSolver frontend — wires the Rust/WASM solver to the 3D cube viewer,
 // step player, stage explanations, case library, plans and settings.
-import { initTauriShell } from './tauri-bridge.js';
+import { initTauriShell, isTauriRuntime, toggleTauriFullscreen } from './tauri-bridge.js';
 import './styles.css';
 import { loadCore } from './wasm.js';
 import { createScramblePrefetcher } from './scramblePrefetch.js';
@@ -1494,26 +1494,45 @@ function setPanelOpen(kind, open) {
   card.classList.toggle('is-collapsed', !next);
   clearTimeout(body._hideTimer || 0);
   clearTimeout(body._openTimer || 0);
-  const inner = body.querySelector('.collapse-inner');
-  body.classList.remove('is-entering', 'is-leaving', 'is-open');
+  if (body._collapseEnd) {
+    body.removeEventListener('transitionend', body._collapseEnd);
+    body._collapseEnd = null;
+  }
+  const instant = prefersReducedMotion();
   if (next) {
     body.hidden = false;
-    if (inner && !prefersReducedMotion()) {
-      void inner.offsetWidth;
-      body.classList.add('is-entering');
-      body._openTimer = setTimeout(() => {
-        body.classList.remove('is-entering');
-      }, 200);
+    if (instant || body.classList.contains('is-open')) {
+      body.classList.add('is-open');
+      return;
     }
-  } else if (!prefersReducedMotion() && inner) {
-    void inner.offsetWidth;
-    body.classList.add('is-leaving');
-    body._hideTimer = setTimeout(() => {
-      body.hidden = true;
-      body.classList.remove('is-leaving');
-    }, 140);
-  } else {
+    body.classList.remove('is-open');
+    void body.offsetWidth;
+    body.classList.add('is-open');
+  } else if (!body.classList.contains('is-open')) {
     body.hidden = true;
+  } else {
+    body.classList.remove('is-open');
+    if (instant) {
+      body.hidden = true;
+      return;
+    }
+    let finished = false;
+    const finish = () => {
+      if (finished || body.classList.contains('is-open')) return;
+      finished = true;
+      body.hidden = true;
+      if (body._collapseEnd) {
+        body.removeEventListener('transitionend', body._collapseEnd);
+        body._collapseEnd = null;
+      }
+    };
+    const onEnd = (event) => {
+      if (event.target !== body || event.propertyName !== 'grid-template-rows') return;
+      finish();
+    };
+    body._collapseEnd = onEnd;
+    body.addEventListener('transitionend', onEnd);
+    body._hideTimer = setTimeout(finish, 220);
   }
 }
 
@@ -1548,7 +1567,7 @@ function renderPlans() {
       ${collapsibleHead('plans', 'Candidates', 'Other solves found')}
       <span class="count">${plans.length} plan${plans.length === 1 ? '' : 's'}</span>
     </div>
-    <div id="plans-body" class="collapse"${open ? '' : ' hidden'}>
+    <div id="plans-body" class="collapse${open ? ' is-open' : ''}"${open ? '' : ' hidden'}>
       <div class="collapse-inner">
         <p class="mini-sub">Ranked by estimated human time (execution + recognition), not by move count. Pick one to walk through it.</p>
         <ol class="mini-list">${rows}</ol>
@@ -1598,7 +1617,7 @@ function renderCrossOptions() {
       ${collapsibleHead('cross', 'Cross alternatives', `${cap(color)} cross routes`)}
       <span class="count">${opts.length} explored</span>
     </div>
-    <div id="cross-body" class="collapse"${open ? '' : ' hidden'}>
+    <div id="cross-body" class="collapse${open ? ' is-open' : ''}"${open ? '' : ' hidden'}>
       <div class="collapse-inner">
         <p class="mini-sub">Cross builds found for the ${esc(color)} center, cheapest first. The planner also weighs what each cross leaves for F2L, so the route chosen for this solve is not always the cheapest cross on its own.</p>
         <ol class="mini-list">${rows.join('')}</ol>
@@ -3047,12 +3066,6 @@ function openSettings() {
   state.customization = sanitizeCustomization(state.settings.customization || state.customization);
   els.settingsForm.innerHTML = renderSettingsForm(state.settings, state.preferences, state.customization);
   setSettingsTab(state.settingsTab || 'solver');
-  if (els.settingsDrawer.hidden) {
-    // Locking the root scrollbar widens the page by the scrollbar width;
-    // pad the same amount so centered content stays put behind the drawer.
-    const scrollbarWidth = Math.max(0, window.innerWidth - document.documentElement.clientWidth);
-    document.documentElement.style.setProperty('--drawer-scrollbar-width', `${scrollbarWidth}px`);
-  }
   els.drawerBackdrop.hidden = false;
   els.settingsDrawer.hidden = false;
   els.settingsDrawer.classList.remove('is-closing');
@@ -3082,7 +3095,6 @@ function closeSettings() {
     els.drawerBackdrop.hidden = true;
     els.settingsDrawer.classList.remove('is-closing');
     els.drawerBackdrop.classList.remove('is-closing');
-    document.documentElement.style.removeProperty('--drawer-scrollbar-width');
   };
   clearTimeout(drawerTimer);
   if (prefersReducedMotion()) {
@@ -3576,9 +3588,8 @@ function setAppView(view, options = {}) {
         : next === 'trainer' ? els.trainerView
           : els.solverView;
     playViewEnter(activeView);
-  }
-  if (typeof window !== 'undefined' && window.scrollTo && !options.silent) {
-    try { window.scrollTo(0, 0); } catch (err) { /* ignore */ }
+    // Each workspace view is its own scroll pane, so reset the incoming one.
+    if (activeView) activeView.scrollTop = 0;
   }
 }
 
@@ -3734,6 +3745,19 @@ function bindEvents() {
     positionTimelineIndicator(els.timeline.querySelector('.timeline-indicator'));
     updateMoveStrip();
   });
+
+  // F11 toggles native fullscreen in the Tauri build. Capture on window so
+  // Timer/Trainer/Solver key handlers never treat it as a solve key.
+  if (isTauriRuntime) {
+    window.addEventListener('keydown', (e) => {
+      if (e.key !== 'F11' && e.code !== 'F11') return;
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.repeat) return;
+      toggleTauriFullscreen();
+    }, true);
+  }
 
   document.addEventListener('keydown', (e) => {
     if (document.body.dataset.view !== 'solver') return;

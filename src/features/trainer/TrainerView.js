@@ -306,7 +306,11 @@ export class TrainerView {
               <span class="trainer-panel-summary" data-reveal-summary></span>
             </button>
           </div>
-          <div class="trainer-panel-body" id="trainer-panel-reveal" data-panel-body="reveal"></div>
+          <div class="trainer-panel-collapse is-open" data-panel-collapse="reveal" data-open="true">
+            <div class="trainer-panel-clip">
+              <div class="trainer-panel-body" id="trainer-panel-reveal" data-panel-body="reveal"></div>
+            </div>
+          </div>
         </section>
         <section class="trainer-panel" data-panel="history">
           <div class="trainer-panel-head">
@@ -316,7 +320,11 @@ export class TrainerView {
               <span class="trainer-panel-summary" data-history-summary></span>
             </button>
           </div>
-          <div class="trainer-panel-body" id="trainer-panel-history" data-panel-body="history" hidden></div>
+          <div class="trainer-panel-collapse" data-panel-collapse="history" data-open="false" hidden>
+            <div class="trainer-panel-clip">
+              <div class="trainer-panel-body" id="trainer-panel-history" data-panel-body="history"></div>
+            </div>
+          </div>
         </section>
         <section class="trainer-panel" data-panel="breakdown">
           <div class="trainer-panel-head">
@@ -326,7 +334,11 @@ export class TrainerView {
               <span class="trainer-panel-summary" data-breakdown-summary></span>
             </button>
           </div>
-          <div class="trainer-panel-body" id="trainer-panel-breakdown" data-panel-body="breakdown" hidden></div>
+          <div class="trainer-panel-collapse" data-panel-collapse="breakdown" data-open="false" hidden>
+            <div class="trainer-panel-clip">
+              <div class="trainer-panel-body" id="trainer-panel-breakdown" data-panel-body="breakdown"></div>
+            </div>
+          </div>
         </section>
       </div>
     </div>`;
@@ -367,6 +379,11 @@ export class TrainerView {
       reveal: q('[data-panel-body="reveal"]'),
       history: q('[data-panel-body="history"]'),
       breakdown: q('[data-panel-body="breakdown"]'),
+    };
+    this.panelCollapses = {
+      reveal: q('[data-panel-collapse="reveal"]'),
+      history: q('[data-panel-collapse="history"]'),
+      breakdown: q('[data-panel-collapse="breakdown"]'),
     };
     this.panelToggles = {
       reveal: q('[data-panel-toggle="reveal"]'),
@@ -1064,6 +1081,57 @@ export class TrainerView {
     this.store.settings = sanitizeTrainerSettings({ ...this.store.settings, sections });
     this._schedulePersist();
     this._renderPanels();
+  }
+
+  _setPanelCollapse(collapse, open, animate) {
+    const next = open ? 'true' : 'false';
+    if (collapse.dataset.open === next) return;
+    collapse.dataset.open = next;
+    const wasOpen = collapse.classList.contains('is-open');
+    clearTimeout(collapse._hideTimer || 0);
+    clearTimeout(collapse._openTimer || 0);
+    if (collapse._collapseEnd) {
+      collapse.removeEventListener('transitionend', collapse._collapseEnd);
+      collapse._collapseEnd = null;
+    }
+    const instant = !animate || prefersReducedMotion();
+    if (open) {
+      collapse.hidden = false;
+      if (!wasOpen && !instant) {
+        collapse.classList.remove('is-open');
+        void collapse.offsetWidth;
+        collapse.classList.add('is-open');
+      } else {
+        collapse.classList.add('is-open');
+      }
+      return;
+    }
+    if (!wasOpen) {
+      collapse.hidden = true;
+      return;
+    }
+    collapse.classList.remove('is-open');
+    if (instant) {
+      collapse.hidden = true;
+      return;
+    }
+    let finished = false;
+    const finish = () => {
+      if (finished || collapse.classList.contains('is-open')) return;
+      finished = true;
+      collapse.hidden = true;
+      if (collapse._collapseEnd) {
+        collapse.removeEventListener('transitionend', collapse._collapseEnd);
+        collapse._collapseEnd = null;
+      }
+    };
+    const onEnd = (event) => {
+      if (event.target !== collapse || event.propertyName !== 'grid-template-rows') return;
+      finish();
+    };
+    collapse._collapseEnd = onEnd;
+    collapse.addEventListener('transitionend', onEnd);
+    collapse._hideTimer = setTimeout(finish, 220);
   }
 
   // --------------------------------------------------------------- actions
@@ -2767,15 +2835,19 @@ export class TrainerView {
     const mode = this.mode;
     const entry = this._currentEntry();
     const reps = this.store.modes[mode]?.reps || [];
+    const animate = this._panelsReady === true;
     for (const name of ['reveal', 'history', 'breakdown']) {
       const body = this.panelBodies[name];
+      const collapse = this.panelCollapses[name];
       const toggle = this.panelToggles[name];
       const panel = toggle ? toggle.closest('.trainer-panel') : null;
       const open = Boolean(sections[name]) && this.hydrated;
       if (panel) panel.classList.toggle('is-open', open);
       if (toggle) toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-      if (body) body.hidden = !open;
+      if (body) body.hidden = false;
+      if (collapse) this._setPanelCollapse(collapse, open, animate);
     }
+    this._panelsReady = true;
     if (this.breakdownTitleEl) {
       this.breakdownTitleEl.textContent = mode === 'f2l' ? 'Case stats' : 'Depth breakdown';
     }

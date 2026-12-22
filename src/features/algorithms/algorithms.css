@@ -60,7 +60,8 @@
 .alg-progress-fill { display: block; height: 100%; width: 0; border-radius: 99px; background: var(--accent); transition: width var(--t-slow) var(--ease-out); }
 
 .alg-toolbar {
-  position: sticky; top: var(--topbar-h); z-index: 25;
+  /* Sticks to the top of the algorithms scroll pane, directly under the titlebar. */
+  position: sticky; top: 0; z-index: 25;
   display: flex; align-items: center; gap: 10px; flex-wrap: nowrap;
   margin: 0 -4px; padding: 6px 4px 8px;
   background: color-mix(in srgb, var(--bg) 95%, transparent);
@@ -127,7 +128,7 @@
 .alg-cats { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .alg-cats.is-stage-enter { animation: alg-stage-in 180ms cubic-bezier(0.16, 1, 0.3, 1); }
 @keyframes alg-stage-in {
-  from { opacity: 0; transform: translate3d(0, 6px, 0); }
+  from { opacity: 0; transform: translate3d(0, -6px, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 .alg-cat { border: 1px solid var(--border-soft); border-radius: 13px; background: color-mix(in srgb, var(--card) 55%, transparent); overflow: clip; }
@@ -159,11 +160,17 @@
   padding: 12px 10px 11px; border-radius: 12px;
   border: 1px solid var(--border); background: var(--card);
   color: var(--text); text-align: center; cursor: pointer;
-  transition: background-color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out);
+  transition: background-color 140ms ease-out, border-color 140ms ease-out, transform 140ms ease-out, box-shadow 140ms ease-out;
 }
-.case-card:hover { background: var(--elev); border-color: var(--border-strong); transform: translateY(-1px); }
+.case-card:hover {
+  background: var(--elev);
+  border-color: color-mix(in srgb, var(--text) 26%, transparent);
+  transform: translateY(-2px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+}
 .case-card:active { transform: translateY(0) scale(0.985); }
 .case-card.is-learned { border-color: color-mix(in srgb, var(--accent) 26%, transparent); }
+.case-card.is-learned:hover { border-color: color-mix(in srgb, var(--accent) 46%, transparent); }
 .case-card-icon { display: block; width: 84px; height: 84px; max-width: 100%; }
 /* F2L isometric cubes read smaller than the flat OLL/PLL diagrams, so show
    them about 40% larger while keeping the card height aligned. */
@@ -184,6 +191,12 @@
 .case-card-dot {
   position: absolute; top: 8px; right: 8px; width: 7px; height: 7px; border-radius: 50%;
   background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+  animation: case-dot-pop 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes case-dot-pop {
+  0% { transform: scale(0.2); }
+  60% { transform: scale(1.22); }
+  100% { transform: scale(1); }
 }
 
 /* ----------------------------------------------------------- hover preview */
@@ -278,9 +291,14 @@
 @media (prefers-reduced-motion: reduce) {
   .case-hover-preview-card { transform: none; }
   .case-hover-preview-tilt { transform: none !important; }
+  .case-card-dot, .follow-learned-check { animation: none !important; }
+  .case-card:hover { transform: none; }
 }
 html.reduce-motion .case-hover-preview-card { transform: none; }
 html.reduce-motion .case-hover-preview-tilt { transform: none !important; }
+html.reduce-motion .case-card-dot,
+html.reduce-motion .follow-learned-check { animation: none !important; }
+html.reduce-motion .case-card:hover { transform: none; }
 
 .alg-empty {
   display: flex; flex-direction: column; align-items: center; gap: 7px;
@@ -310,10 +328,16 @@ html.reduce-motion .case-hover-preview-tilt { transform: none !important; }
 .follow-learned { gap: 6px; }
 .follow-learned-check { display: inline-grid; place-items: center; width: 14px; height: 14px; }
 .follow-learned-check svg { width: 14px; height: 14px; }
+.follow-learned.is-learned .follow-learned-check { animation: follow-check-pop 200ms cubic-bezier(0.16, 1, 0.3, 1); }
+@keyframes follow-check-pop {
+  0% { transform: scale(0.35); }
+  55% { transform: scale(1.18); }
+  100% { transform: scale(1); }
+}
 .follow-learned.is-learned { color: var(--text); border-color: var(--accent-border); background: var(--accent-soft); }
 
 .follow-grid { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr); gap: 14px; align-items: start; }
-.follow-stage-col { position: sticky; top: calc(var(--topbar-h) + 12px); min-width: 0; }
+.follow-stage-col { position: sticky; top: 12px; min-width: 0; }
 .follow-viewer { overflow: hidden; }
 .follow-cube-stage {
   position: relative; height: clamp(340px, 48vh, 460px); overflow: hidden;

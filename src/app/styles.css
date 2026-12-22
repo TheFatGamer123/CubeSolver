@@ -53,7 +53,17 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 
-html, body { margin: 0; padding: 0; }
+html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; }
+
+/* The window itself never scrolls: keep the titlebar full-width and give each
+   workspace view its own scroll pane below it, so a scrollbar can appear or
+   disappear without changing the layout width of the page. */
+#app {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
 
 body {
   min-height: 100vh;
@@ -93,6 +103,7 @@ a { color: var(--accent); }
    custom caption buttons sit at the top right. */
 .topbar {
   position: sticky; top: 0; z-index: 40;
+  flex: 0 0 auto;
   background: var(--bg-top);
   /* Draw the divider inside the 48px titlebar with an inset shadow instead of
      a border. With a 1px border the topbar is 49px tall, so views sized with
@@ -110,13 +121,21 @@ a { color: var(--accent); }
   app-region: no-drag;
 }
 .topbar-inner {
-  max-width: 1560px; margin: 0 auto;
   min-height: var(--topbar-h);
-  padding: 6px 16px;
+  padding: 6px 16px 6px max(16px, calc((100% - 1528px) / 2));
   display: flex; align-items: center; gap: 12px;
 }
-/* Reserve room for the three 46px caption buttons in the Tauri window. */
-html.is-tauri .topbar-inner { padding-right: 154px; }
+/* Keep Settings aligned with the centred content column's left edge while
+   pinning it beside the three 46px caption buttons on every tab. */
+html.is-tauri .topbar-inner { padding-right: 150px; }
+/* In native fullscreen the titlebar no longer drags or resizes the window;
+   keep the strip interactive for tabs, Settings and the caption buttons. */
+html.is-fullscreen .topbar,
+html.is-fullscreen .topbar * {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+html.is-fullscreen body { border-radius: 0; }
 
 /* Custom window controls (Tauri frameless window on Windows). Hidden in the
    browser build; the bridge adds .is-tauri to <html> when running in Tauri. */
@@ -152,7 +171,6 @@ html.is-tauri .window-controls {
 
 /* The scramble bar and solver-only controls stay scoped to Solver. */
 body:not([data-view="solver"]) #scramble-form { display: none; }
-body:not([data-view="solver"]) .settings-btn { margin-left: auto; }
 
 .scramble-form { flex: 1 1 420px; display: flex; gap: 8px; align-items: center; min-width: 0; }
 .scramble-field {
@@ -218,7 +236,7 @@ body:not([data-view="solver"]) .settings-btn { margin-left: auto; }
 .btn-ghost { background: var(--card); }
 .btn-ghost:hover { background: var(--elev); }
 .btn-sm { height: 32px; padding: 0 12px; font-size: 12px; border-radius: 9px; }
-.settings-btn { flex: 0 0 auto; padding: 0 14px 0 11px; gap: 8px; }
+.settings-btn { margin-left: auto; flex: 0 0 auto; padding: 0 14px 0 11px; gap: 8px; }
 
 .icon-btn {
   display: inline-grid; place-items: center;
@@ -737,7 +755,7 @@ body:not([data-view="solver"]) .settings-btn { margin-left: auto; }
   border-radius: 8px; border: 1px solid transparent; border-left: 2px solid transparent;
   background: transparent; color: inherit; text-align: left; cursor: pointer;
   transition: background-color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out),
-    opacity var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out);
+    box-shadow var(--t-fast) var(--ease-out), opacity var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out);
 }
 .note-row:hover { background: var(--elev); }
 .note-row:active { transform: scale(0.995); }
@@ -760,6 +778,7 @@ body:not([data-view="solver"]) .settings-btn { margin-left: auto; }
   background: color-mix(in srgb, var(--accent) 9%, transparent);
   border-color: color-mix(in srgb, var(--accent) 16%, transparent);
   border-left-color: var(--accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 8%, transparent);
 }
 .note-row.is-current .note-text, .note-row.is-next .note-text { color: var(--text); }
 .note-row.is-current .note-move, .note-row.is-next .note-move { background: #2B333A; color: var(--text); }
@@ -839,7 +858,8 @@ body:not([data-view="solver"]) .settings-btn { margin-left: auto; }
   background: var(--elev); border: 1px solid var(--border); border-radius: 8px;
   color: var(--text); cursor: pointer; font-family: var(--mono);
   transition: background-color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out),
-    color var(--t-fast) var(--ease-out), opacity var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out);
+    box-shadow var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out),
+    opacity var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out);
 }
 .alg-flow.is-f2l .alg-token { min-height: 46px; }
 .alg-token:hover { background: var(--elev); border-color: var(--border-strong); color: var(--text); }
@@ -856,7 +876,10 @@ body:not([data-view="solver"]) .settings-btn { margin-left: auto; }
 .alg-token[data-step="auf"] .alg-cap { color: var(--muted); }
 .alg-token.is-done { opacity: 0.5; }
 .alg-token.is-done:hover { opacity: 0.82; }
-.alg-token.is-next { border-color: var(--accent-line); background: var(--accent-soft); color: var(--text); }
+.alg-token.is-next {
+  border-color: var(--accent-line); background: var(--accent-soft); color: var(--text);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 8%, transparent);
+}
 .alg-token.is-next .alg-cap { color: var(--text); }
 .alg-token.is-current,
 .alg-token.is-current:hover {
@@ -944,17 +967,14 @@ body:not([data-view="solver"]) .settings-btn { margin-left: auto; }
 .mini-toggle:hover .chev { background: var(--elev); color: var(--text); }
 .mini-toggle[aria-expanded="false"] .chev { transform: rotate(-90deg); }
 .mini-head .count { font-size: 10.5px; color: var(--muted); white-space: nowrap; padding-top: 2px; }
-.collapse-inner { padding-top: 8px; }
-.collapse.is-entering .collapse-inner { animation: collapse-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both; }
-.collapse.is-leaving .collapse-inner { animation: collapse-out 140ms cubic-bezier(0.4, 0, 1, 1) both; }
-@keyframes collapse-in {
-  from { opacity: 0; transform: translate3d(0, -6px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+.collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
-@keyframes collapse-out {
-  from { opacity: 1; transform: translate3d(0, 0, 0); }
-  to { opacity: 0; transform: translate3d(0, -5px, 0); }
-}
+.collapse.is-open { grid-template-rows: 1fr; }
+.collapse-inner { min-height: 0; overflow: hidden; }
+.collapse-inner > .mini-sub { padding-top: 8px; }
 .mini-sub { margin: 0; font-size: 11px; line-height: 1.55; color: var(--muted); }
 .mini-list { list-style: none; margin: 9px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 316px; overflow-y: auto; padding-right: 2px; }
 
@@ -1007,14 +1027,6 @@ body:not([data-view="solver"]) .settings-btn { margin-left: auto; }
 .footer-credit a:hover { text-decoration: underline; }
 
 /* ------------------------------------------------------------------ drawer */
-/* Lock the page scrollbar while the drawer is open so the full-height panel
-   sits flush against the window's right edge instead of stopping at the gutter.
-   Reserve the removed scrollbar width so the page behind the drawer never
-   shifts sideways when the lock turns on. */
-html:has(#settings-drawer:not([hidden])) {
-  overflow: hidden;
-  padding-right: var(--drawer-scrollbar-width, 0px);
-}
 .backdrop {
   position: fixed; inset: 0; z-index: 70;
   background: rgba(5, 7, 9, 0.68);
@@ -1356,7 +1368,24 @@ html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after 
 }
 .app-bg-dim { position: absolute; inset: 0; pointer-events: none; }
 
-#solver-view, #timer-view, #trainer-view, #algorithms-view, .footer { position: relative; z-index: 1; }
+#solver-view, #timer-view, #trainer-view, #algorithms-view {
+  position: relative; z-index: 1;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  /* Reserve the scrollbar lane so content never shifts when a scrollbar is
+     added or removed. Below 1580px the view aligns with the titlebar's left
+     edge; from 1580px up, reserving both edges keeps centred content aligned
+     with the titlebar's max-width column. */
+  scrollbar-gutter: stable;
+}
+@media (min-width: 1580px) {
+  #solver-view, #timer-view, #trainer-view, #algorithms-view {
+    scrollbar-gutter: stable both-edges;
+  }
+}
+.footer { position: relative; z-index: 1; }
 body.has-app-background .timer-view,
 body.has-app-background .trainer-view { background: transparent; }
 body[data-bg-scope="timer"]:not([data-view="timer"]) .app-background { display: none; }
