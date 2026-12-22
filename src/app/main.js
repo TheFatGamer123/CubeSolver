@@ -3505,7 +3505,7 @@ function positionSettingsTabThumb({ animate = true } = {}) {
   }
 }
 
-// Subtle fade + 8px lift when a top-level view or panel becomes visible.
+// Subtle fade + 6px settle when a top-level view becomes visible.
 function playViewEnter(el) {
   if (!el || prefersReducedMotion()) return;
   el.classList.remove('view-panel-enter');

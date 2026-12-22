@@ -572,7 +572,14 @@ body:not([data-view="solver"]) .settings-btn { margin-left: auto; }
   from { opacity: 0; transform: translate3d(0, 6px, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
-.view-panel-enter { animation: panel-in 180ms cubic-bezier(0.16, 1, 0.3, 1); }
+/* Views can fill the viewport exactly, so tab switches must enter from
+   slightly above: translating a full-height view downward extends the page's
+   scrollable overflow and flashes a scrollbar until the animation settles. */
+@keyframes view-panel-in {
+  from { opacity: 0; transform: translate3d(0, -6px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+.view-panel-enter { animation: view-panel-in 180ms cubic-bezier(0.16, 1, 0.3, 1); }
 @keyframes panel-out {
   from { opacity: 1; transform: translate3d(0, 0, 0); }
   to { opacity: 0; transform: translate3d(0, -6px, 0); }

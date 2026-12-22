@@ -80,10 +80,11 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           cat > release-notes.md <<EOF
-          CubeSolver ${version} is a scrollbar and titlebar polish release for the Tauri desktop app:
+          CubeSolver ${version} is a tab-switching flicker fix for the Tauri desktop app:
 
-          - No unnecessary scrollbars: the Timer, Trainer and Algorithm follow-along views now fit the window exactly, so a scrollbar only appears when content actually needs scrolling (such as the full Algorithm Library, long Settings pages or open lists).
-          - Titlebar alignment: the top bar divider now sits inside the 48px header, so the window controls and full-height views line up exactly.
+          - Smoother tab switching: switching between Solver, Timer, Trainer and Algorithms no longer flashes a page scrollbar or shifts the layout while the view entrance animation settles.
+          - Animation direction: full-height views now settle in from a few pixels above instead of sliding up from below, so the animation cannot extend the page past the window edge.
+          - Scrollbars stay where they are needed: the Algorithm Library, Settings and long lists keep scrolling as before, and the titlebar/drawer alignment fixes remain intact.
           EOF
 
       - name: Build unpacked app
