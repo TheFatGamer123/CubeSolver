@@ -69,14 +69,40 @@ pub async fn next_scramble(scrambler: State<'_, Arc<TnoodleScrambler>>) -> Resul
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn load_store(key: String, storage: State<'_, Storage>) -> Value {
+pub async fn load_store(key: String, storage: State<'_, Storage>) -> Result<Value, String> {
+    let storage = storage.inner().clone();
     let field = store_field(&key);
-    load_response(storage.load(&key), field)
+    Ok(
+        match tauri::async_runtime::spawn_blocking(move || storage.load(&key)).await {
+            Ok(result) => load_response(result, field),
+            Err(err) => load_response(
+                LoadResult {
+                    ok: false,
+                    exists: false,
+                    data: None,
+                    recovered: None,
+                    backup: None,
+                    error: Some(err.to_string()),
+                },
+                field,
+            ),
+        },
+    )
 }
 
 #[tauri::command]
-pub fn save_store(key: String, data: Value, storage: State<'_, Storage>) -> SaveResult {
-    storage.save(&key, &data)
+pub async fn save_store(
+    key: String,
+    data: Value,
+    storage: State<'_, Storage>,
+) -> Result<SaveResult, String> {
+    let storage = storage.inner().clone();
+    Ok(
+        match tauri::async_runtime::spawn_blocking(move || storage.save(&key, &data)).await {
+            Ok(result) => result,
+            Err(err) => SaveResult { ok: false, error: Some(err.to_string()) },
+        },
+    )
 }
 
 #[tauri::command]
@@ -135,13 +161,17 @@ pub async fn choose_background(
         Err(err) => return Ok(json!({ "ok": false, "error": err.to_string() })),
     };
     let source = source_path.to_string_lossy().to_string();
-    let copied = background::copy_background_file(&backgrounds_dir, Some(&source));
-    if !copied.ok {
-        return Ok(copy_error_response(copied));
-    }
-    let name = copied.name.unwrap_or_default();
-    remove_previous(&backgrounds_dir, previous, &name);
-    Ok(json!({ "ok": true, "name": name }))
+    let copied = tauri::async_runtime::spawn_blocking(move || {
+        let copied = background::copy_background_file(&backgrounds_dir, Some(&source));
+        if !copied.ok {
+            return copy_error_response(copied);
+        }
+        let name = copied.name.unwrap_or_default();
+        remove_previous(&backgrounds_dir, previous, &name);
+        json!({ "ok": true, "name": name })
+    })
+    .await;
+    Ok(copied.unwrap_or_else(|err| json!({ "ok": false, "error": err.to_string() })))
 }
 
 #[tauri::command]
@@ -165,10 +195,21 @@ pub async fn import_background_path(
 }
 
 #[tauri::command]
-pub fn remove_background(name: String, storage: State<'_, Storage>) -> Value {
+pub async fn remove_background(
+    name: String,
+    storage: State<'_, Storage>,
+) -> Result<Value, String> {
     let backgrounds_dir = paths::backgrounds_dir(storage.dir());
-    background::remove_background_file(&backgrounds_dir, &name);
-    json!({ "ok": true })
+    Ok(
+        match tauri::async_runtime::spawn_blocking(move || {
+            background::remove_background_file(&backgrounds_dir, &name);
+        })
+        .await
+        {
+            Ok(()) => json!({ "ok": true }),
+            Err(err) => json!({ "ok": false, "error": err.to_string() }),
+        },
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -236,18 +277,25 @@ pub async fn export_theme_preset(app: AppHandle, payload: Option<Value>) -> Resu
     let mut tmp_os = target.clone().into_os_string();
     tmp_os.push(".tmp");
     let tmp = PathBuf::from(tmp_os);
-
-    let write_result = fs::write(&tmp, json_text.as_bytes()).and_then(|_| fs::rename(&tmp, &target));
-    if let Err(err) = write_result {
-        let _ = fs::remove_file(&tmp);
-        return Ok(json!({ "ok": false, "error": err.to_string() }));
-    }
     let file_name = target
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("")
         .to_string();
-    Ok(json!({ "ok": true, "fileName": file_name }))
+
+    let write_result = tauri::async_runtime::spawn_blocking(move || {
+        let result = fs::write(&tmp, json_text.as_bytes()).and_then(|_| fs::rename(&tmp, &target));
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result
+    })
+    .await;
+    match write_result {
+        Ok(Ok(())) => Ok(json!({ "ok": true, "fileName": file_name })),
+        Ok(Err(err)) => Ok(json!({ "ok": false, "error": err.to_string() })),
+        Err(err) => Ok(json!({ "ok": false, "error": err.to_string() })),
+    }
 }
 
 #[tauri::command]
@@ -275,17 +323,21 @@ pub async fn import_theme_preset(app: AppHandle) -> Result<Value, String> {
         Ok(path) => path,
         Err(err) => return Ok(json!({ "ok": false, "error": err.to_string() })),
     };
-    let meta = match fs::metadata(&path) {
-        Ok(meta) => meta,
-        Err(err) => return Ok(json!({ "ok": false, "error": err.to_string() })),
-    };
-    if !meta.is_file() || meta.len() > MAX_PRESET_BYTES as u64 {
-        return Ok(json!({ "ok": false, "error": "That theme preset file is too large." }));
-    }
-    Ok(match fs::read(&path) {
-        Ok(bytes) => json!({ "ok": true, "text": String::from_utf8_lossy(&bytes).into_owned() }),
-        Err(err) => json!({ "ok": false, "error": err.to_string() }),
+    let result = tauri::async_runtime::spawn_blocking(move || -> Value {
+        let meta = match fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(err) => return json!({ "ok": false, "error": err.to_string() }),
+        };
+        if !meta.is_file() || meta.len() > MAX_PRESET_BYTES as u64 {
+            return json!({ "ok": false, "error": "That theme preset file is too large." });
+        }
+        match fs::read(&path) {
+            Ok(bytes) => json!({ "ok": true, "text": String::from_utf8_lossy(&bytes).into_owned() }),
+            Err(err) => json!({ "ok": false, "error": err.to_string() }),
+        }
     })
+    .await;
+    Ok(result.unwrap_or_else(|err| json!({ "ok": false, "error": err.to_string() })))
 }
 
 // ---------------------------------------------------------------------------
@@ -312,13 +364,16 @@ pub async fn check_for_updates(updater: State<'_, Arc<Updater>>) -> Result<Value
 }
 
 #[tauri::command]
-pub fn restart_and_install(
+pub async fn restart_and_install(
     app: AppHandle,
     updater: State<'_, Arc<Updater>>,
     scrambler: State<'_, Arc<TnoodleScrambler>>,
     tracker: State<'_, Arc<WindowTracker>>,
-) -> Value {
-    match updater.begin_apply() {
+) -> Result<Value, String> {
+    let updater = Arc::clone(updater.inner());
+    let scrambler = Arc::clone(scrambler.inner());
+    let tracker = Arc::clone(tracker.inner());
+    let result = tauri::async_runtime::spawn_blocking(move || match updater.begin_apply() {
         BeginApply::Unavailable => json!({ "ok": false, "unavailable": true }),
         BeginApply::NoPending => json!({ "ok": false, "error": "No update is ready to install." }),
         BeginApply::AlreadyApplying => json!({ "ok": true }),
@@ -335,7 +390,9 @@ pub fn restart_and_install(
                 Err(error) => json!({ "ok": false, "error": error }),
             }
         }
-    }
+    })
+    .await;
+    Ok(result.unwrap_or_else(|err| json!({ "ok": false, "error": err.to_string() })))
 }
 
 // ---------------------------------------------------------------------------
