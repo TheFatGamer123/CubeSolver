@@ -80,11 +80,10 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           cat > release-notes.md <<EOF
-          CubeSolver ${version} is a performance and polish release for the Tauri desktop app:
+          CubeSolver ${version} is a scrollbar and titlebar polish release for the Tauri desktop app:
 
-          - Faster solves and scrambles: the solver warms its lookup tables in the background, TNoodle starts with a quicker JVM configuration, and the Timer keeps one scramble prefetched for instant New scramble responses.
-          - Settings drawer: opening it no longer shifts the page behind it when the active tab has a scrollbar.
-          - Cleaner docs: the GitHub README has been streamlined with duplicate and outdated notes removed.
+          - No unnecessary scrollbars: the Timer, Trainer and Algorithm follow-along views now fit the window exactly, so a scrollbar only appears when content actually needs scrolling (such as the full Algorithm Library, long Settings pages or open lists).
+          - Titlebar alignment: the top bar divider now sits inside the 48px header, so the window controls and full-height views line up exactly.
           EOF
 
       - name: Build unpacked app
