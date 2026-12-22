@@ -3,6 +3,8 @@ dist/
 release/
 releases/
 rust/target/
+src-tauri/target/
+src-tauri/gen/
 
 # Environment / local secret files
 .env

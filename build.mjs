@@ -8,7 +8,9 @@
 //   (cargo build --release --target wasm32-unknown-unknown).
 // - The wasm is embedded as base64 in the JS bundle so index.html works
 //   straight from file:// (classic script, no fetch, no ES modules).
-// - Output: dist/app.js + dist/app.css.
+// - Output: dist/app.js + dist/app.css, plus dist/web/ (the same files with an
+//   index.html whose asset paths are relative) which Tauri embeds as its
+//   frontendDist.
 import { build } from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -38,8 +40,28 @@ await build({
   logLevel: 'info',
 });
 
-const js = fs.statSync(path.join(root, 'dist', 'app.js')).size;
+const jsPath = path.join(root, 'dist', 'app.js');
 const cssPath = path.join(root, 'dist', 'app.css');
+const js = fs.statSync(jsPath).size;
 const css = fs.existsSync(cssPath) ? fs.statSync(cssPath).size : 0;
+
+// Tauri serves the frontend from the root of frontendDist, so its index.html
+// must reference the sibling bundle files instead of ../dist. Keep this folder
+// limited to the three runtime files so stale build output is never embedded.
+const webDir = path.join(root, 'dist', 'web');
+fs.rmSync(webDir, { recursive: true, force: true });
+fs.mkdirSync(webDir, { recursive: true });
+fs.copyFileSync(jsPath, path.join(webDir, 'app.js'));
+if (fs.existsSync(cssPath)) fs.copyFileSync(cssPath, path.join(webDir, 'app.css'));
+const sourceHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+const webHtml = sourceHtml
+  .replace('href="dist/app.css"', 'href="app.css"')
+  .replace('src="dist/app.js"', 'src="app.js"');
+if (!webHtml.includes('href="app.css"') || !webHtml.includes('src="app.js"')) {
+  console.error('index.html no longer references dist/app.css and dist/app.js; update build.mjs.');
+  process.exit(1);
+}
+fs.writeFileSync(path.join(webDir, 'index.html'), webHtml, 'utf8');
+
 console.log(`WASM ${(wasm.length / 1024).toFixed(0)} KB -> base64 ${(base64.length / 1024).toFixed(0)} KB`);
-console.log(`Built dist/app.js (${(js / 1024).toFixed(0)} KB) + dist/app.css (${(css / 1024).toFixed(1)} KB) in ${Date.now() - started} ms${minify ? ' [minified]' : ''}`);
+console.log(`Built dist/app.js (${(js / 1024).toFixed(0)} KB) + dist/app.css (${(css / 1024).toFixed(1)} KB) -> dist/web/ in ${Date.now() - started} ms${minify ? ' [minified]' : ''}`);

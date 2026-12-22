@@ -1,0 +1,523 @@
+// Local background image/GIF storage + the cubesolver-bg protocol.
+//
+// Files are copied into <userData>/backgrounds under a generated basename and
+// referenced from settings only by that basename. Nothing the renderer sends
+// is ever treated as a path: names are validated as plain basenames and the
+// resolved file must still sit directly inside the backgrounds directory.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const BACKGROUND_SCHEME: &str = "cubesolver-bg";
+pub const BACKGROUND_HOST: &str = "local";
+pub const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
+pub const MAX_BACKGROUND_BYTES: u64 = 128 * 1024 * 1024;
+
+static NAME_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn lowercase_without_dot(ext: &str) -> String {
+    ext.strip_prefix('.').unwrap_or(ext).to_ascii_lowercase()
+}
+
+pub fn is_allowed_extension(ext: &str) -> bool {
+    let clean = lowercase_without_dot(ext);
+    IMAGE_EXTENSIONS.contains(&clean.as_str())
+}
+
+/// True only for a plain image basename (no folders, drive letters or ..).
+pub fn is_safe_background_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 128 {
+        return false;
+    }
+    if name.trim() != name {
+        return false;
+    }
+    if name.contains("..") || name.bytes().any(|b| matches!(b, b'\\' | b'/' | 0 | b':')) {
+        return false;
+    }
+    let dot = match name.rfind('.') {
+        Some(dot) => dot,
+        None => return false,
+    };
+    let stem = &name[..dot];
+    let ext = &name[dot + 1..];
+    if stem.is_empty() || stem.len() > 121 {
+        return false;
+    }
+    if !stem.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')) {
+        return false;
+    }
+    if !stem.as_bytes()[0].is_ascii_alphanumeric() {
+        return false;
+    }
+    is_allowed_extension(ext)
+}
+
+/// Resolve a stored basename to an absolute path, or None if unsafe.
+pub fn resolve_background_path(dir: &Path, name: &str) -> Option<PathBuf> {
+    if dir.as_os_str().is_empty() || !is_safe_background_name(name) {
+        return None;
+    }
+    let root = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(dir)
+    };
+    let candidate = root.join(name);
+    if candidate.parent() != Some(root.as_path()) {
+        return None;
+    }
+    if candidate.file_name().and_then(|n| n.to_str()) != Some(name) {
+        return None;
+    }
+    Some(candidate)
+}
+
+fn base36(mut value: u64) -> String {
+    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    if value == 0 {
+        return "0".to_string();
+    }
+    let mut out = Vec::new();
+    while value > 0 {
+        out.push(DIGITS[(value % 36) as usize]);
+        value /= 36;
+    }
+    out.reverse();
+    String::from_utf8(out).expect("base36 digits are ASCII")
+}
+
+fn random_hex12() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
+    let counter = NAME_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(counter);
+    hasher.write_u128(nanos);
+    let value = hasher.finish() & 0xFFFF_FFFF_FFFF;
+    format!("{value:012x}")
+}
+
+pub fn unique_background_name(ext: &str) -> String {
+    let clean = lowercase_without_dot(ext);
+    let safe_ext = if is_allowed_extension(&clean) {
+        if clean == "jpeg" {
+            "jpg"
+        } else {
+            clean.as_str()
+        }
+    } else {
+        "png"
+    };
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default();
+    format!("bg-{}-{}.{}", base36(now_ms), random_hex12(), safe_ext)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CopyBackgroundResult {
+    pub ok: bool,
+    pub name: Option<String>,
+    pub file_path: Option<PathBuf>,
+    pub error: Option<String>,
+}
+
+impl CopyBackgroundResult {
+    fn fail(message: impl Into<String>) -> Self {
+        Self { ok: false, name: None, file_path: None, error: Some(message.into()) }
+    }
+}
+
+/// Copy a user-chosen image/GIF into the backgrounds directory.
+pub fn copy_background_file(dir: &Path, source_path: Option<&str>) -> CopyBackgroundResult {
+    let source_path = match source_path {
+        Some(path) if !path.trim().is_empty() => path,
+        _ => return CopyBackgroundResult::fail("No image file was selected."),
+    };
+    let ext = match Path::new(source_path).extension().and_then(|e| e.to_str()) {
+        Some(ext) => ext.to_string(),
+        None => String::new(),
+    };
+    if !is_allowed_extension(&ext) {
+        return CopyBackgroundResult::fail("Choose a PNG, JPG, WEBP or GIF image.");
+    }
+    let meta = match fs::metadata(source_path) {
+        Ok(meta) => meta,
+        Err(_) => return CopyBackgroundResult::fail("That image file could not be read."),
+    };
+    if !meta.is_file() {
+        return CopyBackgroundResult::fail("That image file could not be read.");
+    }
+    if meta.len() == 0 {
+        return CopyBackgroundResult::fail("That image file is empty.");
+    }
+    if meta.len() > MAX_BACKGROUND_BYTES {
+        return CopyBackgroundResult::fail("That image is larger than 128 MB.");
+    }
+
+    let name = unique_background_name(&ext);
+    let dest = match resolve_background_path(dir, &name) {
+        Some(path) => path,
+        None => return CopyBackgroundResult::fail("Could not prepare the background folder."),
+    };
+    let result = fs::create_dir_all(dir).and_then(|_| fs::copy(source_path, &dest));
+    match result {
+        Ok(_) => CopyBackgroundResult {
+            ok: true,
+            name: Some(name),
+            file_path: Some(dest),
+            error: None,
+        },
+        Err(err) => CopyBackgroundResult::fail(err.to_string()),
+    }
+}
+
+/// Delete one stored background file by basename (never follows paths).
+pub fn remove_background_file(dir: &Path, name: &str) -> bool {
+    match resolve_background_path(dir, name) {
+        Some(path) => fs::remove_file(path).is_ok(),
+        None => false,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BackgroundResponse {
+    pub status: u16,
+    pub content_type: &'static str,
+    pub body: Vec<u8>,
+}
+
+fn not_found() -> BackgroundResponse {
+    BackgroundResponse {
+        status: 404,
+        content_type: "text/plain; charset=utf-8",
+        body: b"Not found".to_vec(),
+    }
+}
+
+fn mime_for(ext: &str) -> &'static str {
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => "application/octet-stream",
+    }
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = hex_val(bytes[i + 1])?;
+            let lo = hex_val(bytes[i + 2])?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Extract the single encoded basename from a supported request URL.
+/// Windows WebView2 requests arrive as http://cubesolver-bg.localhost/local/<name>;
+/// direct scheme URLs (cubesolver-bg://local/<name>) are accepted too.
+pub fn background_name_from_url(raw_url: &str) -> Option<String> {
+    let url = url::Url::parse(raw_url).ok()?;
+    let (encoded_segment, allow_empty_prefix) = match (url.scheme(), url.host_str()) {
+        ("http", Some("cubesolver-bg.localhost")) => {
+            let path = url.path();
+            (path.strip_prefix("/local/")?, false)
+        }
+        (BACKGROUND_SCHEME, Some(BACKGROUND_HOST)) => {
+            (url.path().strip_prefix('/')?, true)
+        }
+        _ => return None,
+    };
+    if encoded_segment.is_empty() && !allow_empty_prefix {
+        return None;
+    }
+    if encoded_segment.is_empty() {
+        return None;
+    }
+    let name = percent_decode(encoded_segment)?;
+    if name.is_empty() || name.contains('/') || name.contains('\\') {
+        return None;
+    }
+    if !is_safe_background_name(&name) {
+        return None;
+    }
+    Some(name)
+}
+
+/// Serve one background request from the backgrounds directory. Traversal, extra
+/// path segments, unknown extensions and missing files all return 404.
+pub fn serve_background_request(backgrounds_dir: &Path, raw_url: &str) -> BackgroundResponse {
+    let name = match background_name_from_url(raw_url) {
+        Some(name) => name,
+        None => return not_found(),
+    };
+    let file_path = match resolve_background_path(backgrounds_dir, &name) {
+        Some(path) => path,
+        None => return not_found(),
+    };
+    let meta = match fs::metadata(&file_path) {
+        Ok(meta) if meta.is_file() => meta,
+        _ => return not_found(),
+    };
+    if meta.len() > MAX_BACKGROUND_BYTES {
+        return not_found();
+    }
+    // Refuse files that resolve outside the backgrounds directory through a
+    // symlink or junction, even though the request name itself is safe.
+    let root_canonical = match fs::canonicalize(backgrounds_dir) {
+        Ok(path) => path,
+        Err(_) => return not_found(),
+    };
+    let file_canonical = match fs::canonicalize(&file_path) {
+        Ok(path) => path,
+        Err(_) => return not_found(),
+    };
+    if file_canonical.parent() != Some(root_canonical.as_path()) {
+        return not_found();
+    }
+    match fs::read(&file_canonical) {
+        Ok(body) => {
+            let ext = name.rsplit('.').next().unwrap_or("");
+            BackgroundResponse { status: 200, content_type: mime_for(ext), body }
+        }
+        Err(_) => not_found(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let id = NEXT.fetch_add(1, Ordering::SeqCst);
+            let path = std::env::temp_dir().join(format!(
+                "cubesolver-bg-{label}-{}-{id}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn constants_and_name_safety() {
+        assert_eq!(BACKGROUND_SCHEME, "cubesolver-bg");
+        assert_eq!(BACKGROUND_HOST, "local");
+        assert_eq!(IMAGE_EXTENSIONS, ["png", "jpg", "jpeg", "webp", "gif"]);
+
+        for good in ["bg-abc.png", "bg-123-abc.jpg", "a.jpeg", "wall.webp", "anim.gif", "A.B.C.PNG", "x_1-2.webp"] {
+            assert!(is_safe_background_name(good), "safe name: {good}");
+        }
+        let long = format!("{}.png", "a".repeat(125));
+        let huge = format!("{}.png", "x".repeat(300));
+        for bad in [
+            "", " ", "../x.png", "..\\x.png", "a/b.png", "a\\b.png", "C:x.png", "C:\\x.png",
+            "x.png.exe", "x.svg", "x.bmp", "x.mp4", "x.txt", ".png", "-x.png", "_x.png",
+            "x..png", " x.png", "x.png ", "my image.png", "x.png\0", long.as_str(), huge.as_str(),
+        ] {
+            assert!(!is_safe_background_name(bad), "unsafe name rejected: {bad:?}");
+        }
+        assert!(is_allowed_extension(".PNG"));
+        assert!(is_allowed_extension("jpeg"));
+        assert!(is_allowed_extension("gif"));
+        assert!(!is_allowed_extension("exe"));
+        assert!(!is_allowed_extension(""));
+    }
+
+    #[test]
+    fn path_resolution_and_unique_names() {
+        let dir = std::env::temp_dir().join("cubesolver-bg-fake");
+        let resolved = resolve_background_path(&dir, "bg-abc.png").unwrap();
+        assert_eq!(resolved.parent(), Some(dir.as_path()));
+        assert_eq!(resolve_background_path(&dir, "../outside.png"), None);
+        assert_eq!(resolve_background_path(&dir, "sub/bg-abc.png"), None);
+        assert_eq!(resolve_background_path(&dir, "bg-abc.exe"), None);
+        assert_eq!(resolve_background_path(Path::new(""), "bg-abc.png"), None);
+        assert_eq!(resolve_background_path(&dir, ".."), None);
+        assert_eq!(resolve_background_path(&dir, "."), None);
+
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..40 {
+            let name = unique_background_name("png");
+            assert!(is_safe_background_name(&name), "generated name safe: {name}");
+            let (stem, ext) = name.rsplit_once('.').unwrap();
+            assert_eq!(ext, "png");
+            let mut parts = stem.split('-');
+            assert_eq!(parts.next(), Some("bg"));
+            let ts = parts.next().unwrap();
+            let hex = parts.next().unwrap();
+            assert!(!ts.is_empty() && ts.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()));
+            assert_eq!(hex.len(), 12);
+            assert!(hex.bytes().all(|b| b.is_ascii_hexdigit()));
+            assert!(seen.insert(name), "generated names are unique");
+        }
+        assert!(unique_background_name(".JPEG").ends_with(".jpg"));
+        assert!(unique_background_name("GIF").ends_with(".gif"));
+        assert!(unique_background_name("WEBP").ends_with(".webp"));
+        assert!(unique_background_name("exe").ends_with(".png"));
+        assert!(unique_background_name("").ends_with(".png"));
+    }
+
+    #[test]
+    fn copy_and_remove_background_files() {
+        let base = TempDir::new("copy");
+        let backgrounds = base.path.join("backgrounds");
+        let src = base.path.join("src");
+        fs::create_dir_all(&src).unwrap();
+        let png_bytes = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
+        let gif_bytes = b"GIF89a fake gif bytes".to_vec();
+        let png_path = src.join("my wallpaper.PNG");
+        let gif_path = src.join("anim.gif");
+        fs::write(&png_path, &png_bytes).unwrap();
+        fs::write(&gif_path, &gif_bytes).unwrap();
+
+        let copied = copy_background_file(&backgrounds, png_path.to_str());
+        assert!(copied.ok, "{copied:?}");
+        let name = copied.name.unwrap();
+        assert!(is_safe_background_name(&name));
+        assert!(name.ends_with(".png"));
+        let copied_path = copied.file_path.unwrap();
+        assert_eq!(copied_path.parent(), Some(backgrounds.as_path()));
+        assert_eq!(fs::read(&copied_path).unwrap(), png_bytes);
+        assert!(png_path.exists(), "source file is left untouched");
+
+        let again = copy_background_file(&backgrounds, png_path.to_str());
+        assert!(again.ok);
+        assert_ne!(again.name.as_deref(), Some(name.as_str()), "second copy uses a unique name");
+
+        let gif = copy_background_file(&backgrounds, gif_path.to_str());
+        assert!(gif.ok);
+        assert!(gif.name.as_deref().unwrap().ends_with(".gif"));
+
+        assert_eq!(copy_background_file(&backgrounds, Some("")).error.as_deref(), Some("No image file was selected."));
+        assert_eq!(copy_background_file(&backgrounds, None).ok, false);
+        assert_eq!(copy_background_file(&backgrounds, Some(src.join("missing.png").to_str().unwrap())).ok, false);
+        let txt = src.join("notes.txt");
+        fs::write(&txt, "hello").unwrap();
+        let bad_ext = copy_background_file(&backgrounds, txt.to_str());
+        assert!(!bad_ext.ok);
+        assert!(bad_ext.error.as_deref().unwrap().contains("Choose a PNG"));
+        let empty = src.join("empty.png");
+        fs::write(&empty, []).unwrap();
+        assert_eq!(copy_background_file(&backgrounds, empty.to_str()).error.as_deref(), Some("That image file is empty."));
+        let folder = src.join("folder.png");
+        fs::create_dir_all(&folder).unwrap();
+        assert_eq!(copy_background_file(&backgrounds, folder.to_str()).error.as_deref(), Some("That image file could not be read."));
+
+        assert!(remove_background_file(&backgrounds, &name));
+        assert!(!copied_path.exists());
+        assert!(!remove_background_file(&backgrounds, &name));
+        assert!(again.file_path.unwrap().exists());
+        assert!(!remove_background_file(&backgrounds, "../my wallpaper.PNG"));
+        assert!(!remove_background_file(&backgrounds, gif_path.to_str().unwrap()));
+        assert!(gif_path.exists());
+    }
+
+    #[test]
+    fn protocol_serves_only_safe_existing_files() {
+        let base = TempDir::new("protocol");
+        let backgrounds = base.path.join("backgrounds");
+        let src = base.path.join("src");
+        fs::create_dir_all(&src).unwrap();
+        let png_path = src.join("pic.PNG");
+        let png_bytes = vec![0x89, 0x50, 0x4e, 0x47, 1, 2, 3];
+        fs::write(&png_path, &png_bytes).unwrap();
+        let copied = copy_background_file(&backgrounds, png_path.to_str());
+        assert!(copied.ok);
+        let name = copied.name.unwrap();
+        let encoded = name.replace('.', "%2E");
+        // Windows WebView2 URL shape.
+        let ok_res = serve_background_request(&backgrounds, &format!("http://cubesolver-bg.localhost/local/{encoded}"));
+        assert_eq!(ok_res.status, 200);
+        assert_eq!(ok_res.content_type, "image/png");
+        assert_eq!(ok_res.body, png_bytes);
+        // Query strings do not change the resolved basename.
+        let query_res = serve_background_request(&backgrounds, &format!("http://cubesolver-bg.localhost/local/{name}?v=1"));
+        assert_eq!(query_res.status, 200);
+        // Direct scheme form.
+        let direct = serve_background_request(&backgrounds, &format!("cubesolver-bg://local/{name}"));
+        assert_eq!(direct.status, 200);
+
+        let rejected = [
+            "",
+            "not a url",
+            "https://local/bg-abc.png",
+            "cubesolver-bg://other/bg-abc.png",
+            "cubesolver-bg://local/",
+            "cubesolver-bg://local/sub/bg-abc.png",
+            "cubesolver-bg://local/..%2Fsecret.png",
+            "cubesolver-bg://local/..%5Csecret.png",
+            "cubesolver-bg://local/%2e%2e%2fsecret.png",
+            "cubesolver-bg://local/C%3A%5Csecret.png",
+            "cubesolver-bg://local/secret.png.exe",
+            "cubesolver-bg://local/secret.svg",
+            "cubesolver-bg://local/%E0%A4%A",
+            "cubesolver-bg://local/bg-not-there.png",
+            "http://other.localhost/local/bg-abc.png",
+            "http://cubesolver-bg.localhost/bg-abc.png",
+            "http://cubesolver-bg.localhost/local/sub/bg-abc.png",
+            "http://cubesolver-bg.localhost/local/..%2Fsecret.png",
+            "http://cubesolver-bg.localhost/local/%E0%A4%A",
+        ];
+        for url in rejected {
+            let res = serve_background_request(&backgrounds, url);
+            assert_eq!(res.status, 404, "404 for {url}");
+            assert_eq!(res.body, b"Not found");
+            assert_eq!(res.content_type, "text/plain; charset=utf-8");
+        }
+
+        // A file outside the folder is never served through traversal.
+        fs::write(base.path.join("secret.png"), "secret").unwrap();
+        assert_eq!(serve_background_request(&backgrounds, "cubesolver-bg://local/..%2Fsecret.png").status, 404);
+
+        // Missing directory still 404s.
+        let missing = serve_background_request(&base.path.join("no-such-dir"), &format!("cubesolver-bg://local/{name}"));
+        assert_eq!(missing.status, 404);
+    }
+}
