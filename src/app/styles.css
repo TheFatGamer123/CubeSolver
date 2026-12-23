@@ -1242,19 +1242,6 @@ details.advanced[open] > summary { margin-bottom: 10px; color: var(--text-soft);
   color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
   border-radius: 999px; padding: 2px 7px; white-space: nowrap;
 }
-.throwback-tag {
-  display: inline-flex; align-items: center; gap: 5px;
-  padding: 2px 8px; border-radius: 999px;
-  font-size: 9px; font-weight: 700; letter-spacing: 0.075em; text-transform: uppercase;
-  line-height: 1.5; white-space: nowrap;
-  color: var(--warn);
-  background: color-mix(in srgb, var(--warn) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--warn) 38%, transparent);
-}
-.throwback-tag::before {
-  content: ""; width: 5px; height: 5px; border-radius: 50%;
-  background: currentColor; flex: 0 0 auto;
-}
 .modal-foot { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--border-soft); font-size: 10.5px; line-height: 1.55; color: var(--muted-2); }
 .modal-foot a { color: var(--accent); text-decoration: none; }
 .modal-foot a:hover { text-decoration: underline; }

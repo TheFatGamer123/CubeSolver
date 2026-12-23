@@ -11,7 +11,6 @@ import {
 } from './display.js';
 import { FACE_ORDER, invertMove } from '../cube/engine.js';
 import { generateScramble } from '../core/cubeState.js';
-import { maybeThrowbackScramble } from '../core/throwbackScramble.js';
 import { formatSolutionMoves, formatSolutionSummary } from './solutionCopy.js';
 import { esc, fmtSec, fmtNum, nextPaint, getPath } from './format.js';
 import {
@@ -110,8 +109,6 @@ const state = {
   solving: false,
   generating: false,
   error: null,
-  throwback: false,
-  throwbackScramble: '',
   renderedStageKey: null,
 };
 
@@ -121,7 +118,6 @@ let algorithmsView = null;
 let timerView = null;
 let trainerView = null;
 let pendingTimerScramble = null;
-let pendingTimerThrowback = false;
 let pendingTimerSolveTimer = 0;
 let playbackToken = 0;
 let animTarget = null; // move index an in-flight animation lands on
@@ -778,7 +774,6 @@ function renderSummary() {
       <div>
         <div class="summary-eyebrow-row">
           <div class="eyebrow">Plan summary</div>
-          ${state.throwback ? '<span class="throwback-tag">Throwback scramble</span>' : ''}
         </div>
         <div class="summary-title">${esc(title)}</div>
         <div class="summary-actions">
@@ -1844,7 +1839,6 @@ async function copyPlanAction(kind, btn) {
     ? formatSolutionMoves(plan)
     : formatSolutionSummary(plan, {
       scramble: els.input?.value || '',
-      throwback: Boolean(state.throwback),
     });
   if (!text) return;
   const copied = await writeClipboardText(text);
@@ -2523,10 +2517,9 @@ function loadSelection(selection) {
   renderAll();
 }
 
-function applyResult(res, { throwback = false } = {}) {
+function applyResult(res) {
   cancelMotion();
   state.result = res;
-  state.throwback = throwback === true;
   state.resultEpoch++;
   const hasTab = (tab) => Array.isArray(res.crossTabs?.[tab]?.states) && res.crossTabs[tab].states.length > 0;
   if (hasTab('auto')) state.selection = { type: 'tab', tab: 'auto' };
@@ -2572,27 +2565,23 @@ function cancelQueuedSolverScramble() {
     pendingTimerSolveTimer = 0;
   }
   pendingTimerScramble = null;
-  pendingTimerThrowback = false;
 }
 
 // "Open in Solver" from the Timer: switch tabs, load the scramble and wait for
 // any in-flight solver run to finish before starting the new one.
-function queueScrambleInSolver(rawText, throwback = false) {
+function queueScrambleInSolver(rawText) {
   const scramble = String(rawText ?? '').replace(/\s+/g, ' ').trim();
   if (!scramble) return;
   cancelQueuedSolverScramble();
-  const isThrowback = throwback === true;
   setAppView('solver');
   els.input.value = scramble;
-  state.throwbackScramble = isThrowback ? scramble : '';
   state.error = null;
   renderError();
   if (!state.solving) {
-    solveScramble(scramble, { throwback: isThrowback });
+    solveScramble(scramble);
     return;
   }
   pendingTimerScramble = scramble;
-  pendingTimerThrowback = isThrowback;
   const wait = () => {
     pendingTimerSolveTimer = 0;
     if (!pendingTimerScramble) return;
@@ -2601,18 +2590,14 @@ function queueScrambleInSolver(rawText, throwback = false) {
       return;
     }
     const target = pendingTimerScramble;
-    const targetThrowback = pendingTimerThrowback;
     pendingTimerScramble = null;
-    pendingTimerThrowback = false;
     if (String(els.input.value || '').trim() !== target) return;
-    solveScramble(target, { throwback: targetThrowback });
+    solveScramble(target);
   };
   pendingTimerSolveTimer = setTimeout(wait, 80);
 }
 
-// Generate a fresh WCA scramble with TNoodle, then solve it. With throwback
-// scrambles enabled, about 1 in 100 generations replaces TNoodle with a local
-// old-school face-turn-only 25-move scramble.
+// Generate a fresh WCA scramble with TNoodle, then solve it.
 async function generateAndSolve() {
   if (state.generating || state.solving) return;
   cancelQueuedSolverScramble();
@@ -2621,27 +2606,20 @@ async function generateAndSolve() {
   renderError();
   syncScrambleButtons();
   try {
-    const throwback = maybeThrowbackScramble(state.preferences.throwbackScrambles === true);
     let sc = '';
-    if (throwback) {
-      sc = throwback.text;
-    } else {
-      try {
-        sc = String((await requestTnoodleScramble()) || '').replace(/\s+/g, ' ').trim();
-      } catch (err) {
-        console.warn('TNoodle scramble generation failed, using a local scramble:', err);
-        sc = '';
-      }
-      if (!sc) sc = generateScramble(20);
+    try {
+      sc = String((await requestTnoodleScramble()) || '').replace(/\s+/g, ' ').trim();
+    } catch (err) {
+      console.warn('TNoodle scramble generation failed, using a local scramble:', err);
+      sc = '';
     }
+    if (!sc) sc = generateScramble(20);
     sc = sc.replace(/\s+/g, ' ').trim();
     if (!sc) sc = generateScramble(20);
-    const isThrowback = Boolean(throwback) && sc === throwback.text;
-    state.throwbackScramble = isThrowback ? sc : '';
     els.input.value = sc;
     state.generating = false;
     syncScrambleButtons();
-    await solveScramble(sc, { throwback: isThrowback });
+    await solveScramble(sc);
   } catch (err) {
     console.error('Scramble generation failed:', err);
     state.error = err?.message ? String(err.message) : String(err);
@@ -2651,7 +2629,7 @@ async function generateAndSolve() {
   }
 }
 
-async function solveScramble(rawText, options = {}) {
+async function solveScramble(rawText) {
   if (state.solving) return;
   const scramble = String(rawText ?? '').replace(/\s+/g, ' ').trim();
   if (!scramble) {
@@ -2660,9 +2638,6 @@ async function solveScramble(rawText, options = {}) {
     els.input.focus();
     return;
   }
-  const throwback = options.throwback !== undefined
-    ? options.throwback === true
-    : Boolean(state.throwbackScramble && scramble === state.throwbackScramble);
   state.solving = true;
   state.error = null;
   renderError();
@@ -2677,7 +2652,7 @@ async function solveScramble(rawText, options = {}) {
     }
     state.solving = false;
     setSolvingUI(false);
-    applyResult(res, { throwback });
+    applyResult(res);
   } catch (err) {
     console.error('Solve failed:', err);
     state.error = err?.message ? String(err.message) : String(err);
@@ -4172,7 +4147,7 @@ async function init() {
         return '';
       }
     },
-    onOpenInSolver: (scramble, throwback) => queueScrambleInSolver(scramble, throwback),
+    onOpenInSolver: (scramble) => queueScrambleInSolver(scramble),
   });
   trainerView = new TrainerView(els.trainerView, {
     tooltips,

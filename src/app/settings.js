@@ -701,11 +701,6 @@ function renderAppearancePanel(c, previewPrefs) {
         <span class="field-hint">Applied to the Solver, Algorithms, Timer, and Trainer cube previews.</span>
       </label>
     </div>
-  </section>
-
-  <section class="form-section">
-    <h4 class="subhead">Scrambles</h4>
-    ${switchField('throwbackScrambles', 'Throwback scrambles', 'About 1 in 100 newly requested scrambles is generated locally as an old-school 25-move scramble made only of face turns instead of the standard WCA scramble. It is freshly created for that one scramble (never reused from an earlier solve) and marked as a throwback wherever it appears.', previewPrefs.throwbackScrambles, 'data-pref')}
   </section>`;
 }
 
@@ -995,8 +990,6 @@ export function readPreferencesForm(form, basePreferences) {
       out.cubeStyle = el.value === 'stickerless' ? 'stickerless' : 'stickered';
     } else if (path === 'reduceMotion') {
       out.reduceMotion = Boolean(el.checked);
-    } else if (path === 'throwbackScrambles') {
-      out.throwbackScrambles = Boolean(el.checked);
     }
   }
   return sanitizePreferences(out);

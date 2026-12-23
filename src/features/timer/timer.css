@@ -57,15 +57,12 @@
   color: var(--muted-2);
 }
 .timer-scramble-head,
-.timer-expand-eyebrow-row,
 .timer-detail-label-row {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
-.timer-throwback-tag { flex: 0 0 auto; }
-.timer-expand-eyebrow-row { margin-bottom: 1px; }
 .timer-detail-label-row { margin-top: 3px; }
 .timer-detail-label-row .timer-detail-label { margin-top: 0; }
 
@@ -804,6 +801,116 @@ html.reduce-motion .timer-modal-backdrop { animation: none !important; }
   color: var(--muted-2);
 }
 
+/* Déjà vu card */
+.timer-dejavu-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 24px;
+  background:
+    radial-gradient(circle at 100% 0%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 46%),
+    var(--card);
+}
+.timer-dejavu-eyebrow {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.timer-dejavu-headline {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: clamp(28px, 5.4vw, 40px);
+  font-weight: 650;
+  line-height: 1.08;
+  letter-spacing: -0.025em;
+  color: var(--text);
+  padding-right: 28px;
+  overflow-wrap: anywhere;
+}
+.timer-dejavu-headline.is-good { color: var(--good); }
+.timer-dejavu-headline.is-bad { color: var(--bad); }
+.timer-dejavu-sub { font-size: 12px; line-height: 1.55; color: var(--muted); }
+.timer-dejavu-compare {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: stretch;
+  gap: 10px;
+  margin-top: 6px;
+}
+.timer-dejavu-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--border-soft);
+  background: var(--field);
+}
+.timer-dejavu-cell.is-current {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+.timer-dejavu-cell-label {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.085em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+}
+.timer-dejavu-time {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: clamp(22px, 4.4vw, 30px);
+  font-weight: 650;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  white-space: nowrap;
+}
+.timer-dejavu-time.is-dnf { color: var(--bad); }
+.timer-dejavu-date { font-size: 10px; color: var(--muted-2); }
+.timer-dejavu-vs {
+  align-self: center;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+}
+.timer-dejavu-scramble-label {
+  margin-top: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+}
+.timer-dejavu-scramble {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-soft);
+  background: var(--field);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  letter-spacing: 0.025em;
+  color: var(--text-soft);
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.timer-dejavu-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.timer-dejavu-actions .spacer { flex: 1 1 auto; }
+
 /* SolveDetailModal */
 .timer-solve-modal {
   display: flex;
@@ -1065,6 +1172,8 @@ html.reduce-motion .timer-modal-backdrop { animation: none !important; }
   .timer-modal-backdrop { padding: 12px; }
   .timer-modal-card { padding: 18px 16px 16px; border-radius: 14px; }
   .timer-all-card { padding: 0; }
+  .timer-dejavu-compare { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .timer-dejavu-vs { display: none; }
   .timer-expand-mount { height: 46vh; min-height: 200px; }
 }
 

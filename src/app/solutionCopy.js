@@ -108,7 +108,6 @@ export function formatSolutionSummary(plan, options = {}) {
 
   const scramble = collapse(options.scramble);
   if (scramble) lines.push(`Scramble: ${scramble}`);
-  if (options.throwback) lines.push('Scramble type: Throwback scramble (face turns only)');
   lines.push(`Cross color: ${crossColor}`);
 
   const moveCount = planMoveCount(plan, moves);

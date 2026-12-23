@@ -91,36 +91,30 @@ test('formatStageHeading does not repeat a slot already present in the label', (
 test('formatSolutionSummary writes scramble, timings, solution and stages', () => {
   const text = formatSolutionSummary(samplePlan(), {
     scramble: "R U R' U' F2 L D2",
-    throwback: true,
   });
   const lines = text.split('\n');
   assert.equal(lines[0], 'CubeSolver solve summary');
   assert.equal(lines[1], "Scramble: R U R' U' F2 L D2");
-  assert.match(lines[2], /^Scramble type: Throwback scramble/);
-  assert.equal(lines[3], 'Cross color: white');
-  assert.equal(lines[4], '6 moves · execution 2.50s · recognition 0.50s · estimated 3.00s · 2.4 TPS');
-  assert.equal(lines[5], '');
-  assert.equal(lines[6], 'Solution');
-  assert.equal(lines[7], "L D L' D' R F2");
-  assert.equal(lines[8], '');
-  assert.equal(lines[9], 'Stages');
-  assert.equal(lines[10], '1. Cross (white) — 3 moves · exec 0.72s · recognition 0.10s');
-  assert.equal(lines[11], '   U L\' F');
-  assert.equal(lines[12], '   Build the U cross.');
-  assert.equal(lines[13], '2. Pair 1 · F2L 1 · FL slot — 2 moves · exec 1.10s · recognition 0.35s');
-  assert.equal(lines[14], '   U R');
-  assert.equal(lines[15], '   Corner starts at UFL, edge at U F.');
-  assert.equal(lines[16], '3. PLL skip — 0 moves');
-  assert.equal(lines[17], '   No permutation needed.');
+  assert.equal(lines[2], 'Cross color: white');
+  assert.equal(lines[3], '6 moves · execution 2.50s · recognition 0.50s · estimated 3.00s · 2.4 TPS');
+  assert.equal(lines[4], '');
+  assert.equal(lines[5], 'Solution');
+  assert.equal(lines[6], "L D L' D' R F2");
+  assert.equal(lines[7], '');
+  assert.equal(lines[8], 'Stages');
+  assert.equal(lines[9], '1. Cross (white) — 3 moves · exec 0.72s · recognition 0.10s');
+  assert.equal(lines[10], '   U L\' F');
+  assert.equal(lines[11], '   Build the U cross.');
+  assert.equal(lines[12], '2. Pair 1 · F2L 1 · FL slot — 2 moves · exec 1.10s · recognition 0.35s');
+  assert.equal(lines[13], '   U R');
+  assert.equal(lines[14], '   Corner starts at UFL, edge at U F.');
+  assert.equal(lines[15], '3. PLL skip — 0 moves');
+  assert.equal(lines[16], '   No permutation needed.');
 });
 
-test('formatSolutionSummary omits scramble and throwback lines when absent or false', () => {
-  const text = formatSolutionSummary(samplePlan(), { throwback: false });
+test('formatSolutionSummary omits scramble line when absent', () => {
+  const text = formatSolutionSummary(samplePlan());
   assert.ok(!text.includes('Scramble:'));
-  assert.ok(!text.includes('Throwback'));
-  const bare = formatSolutionSummary(samplePlan());
-  assert.ok(!bare.includes('Scramble'));
-  assert.ok(!bare.includes('Throwback'));
 });
 
 test('formatSolutionSummary handles skipped stages, missing notes and loose whitespace', () => {

@@ -23,9 +23,6 @@ export const DEFAULT_PREFERENCES = {
   // 'stickerless' = flush coloured plastic tiles with narrow dark seams.
   cubeStyle: 'stickered',
   reduceMotion: false,
-  // Optional rare fun setting: occasionally generate an old-school 25-move
-  // scramble using only face turns instead of a WCA scramble.
-  throwbackScrambles: false,
 };
 
 export function defaultPreferences() {
@@ -47,7 +44,6 @@ export function sanitizePreferences(raw) {
     },
     cubeStyle: src.cubeStyle === 'stickerless' ? 'stickerless' : 'stickered',
     reduceMotion: src.reduceMotion === true,
-    throwbackScrambles: src.throwbackScrambles === true,
   };
 }
 

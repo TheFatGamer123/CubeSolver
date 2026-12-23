@@ -11,7 +11,9 @@ import {
   timerStoreHydrated, MAX_TIMER_SESSIONS, MAX_SOLVES_PER_SESSION,
 } from '../../core/storage.js';
 import { generateScramble } from '../../core/cubeState.js';
-import { maybeThrowbackScramble } from '../../core/throwbackScramble.js';
+import {
+  DEJA_VU_COOLDOWN_SCRAMBLES, maybeDejaVuScramble, buildDejaVuComparison, normalizeScramble,
+} from './dejaVu.js';
 import {
   TimerEngine, TIMER_STATES as S, formatTime, formatSolveResult, parseManualTime,
   scrambleFacelets, solveEffectiveMs, DEFAULT_HOLD_DELAY_MS, MIN_HOLD_DELAY_MS, MAX_HOLD_DELAY_MS,
@@ -22,6 +24,7 @@ import { StatsPanel } from './components/StatsPanel.js';
 import { SolveHistory } from './components/SolveHistory.js';
 import { SessionControls } from './components/SessionControls.js';
 import { SolveDetailModal } from './components/SolveDetailModal.js';
+import { DejaVuCard } from './components/DejaVuCard.js';
 import './timer.css';
 
 const MAX_UNDO = 30;
@@ -99,13 +102,14 @@ export class TimerView {
     this._lastHint = '';
 
     this.currentScramble = '';
-    this.currentThrowback = false;
+    this.currentRematch = null;
     this.scrambles = [];
-    this.scrambleThrowbacks = [];
-    this.throwbackTexts = new Set();
+    this.scrambleRematches = [];
     this.scramblePos = -1;
     this._scrambleBusy = false;
     this._scrambleSeq = 0;
+    this._dejaVuCooldown = 0;
+    this._recentDejaVuKeys = [];
 
     this.previewCube = null;
     this.previewFailed = false;
@@ -113,6 +117,7 @@ export class TimerView {
     this.expandEl = null;
     this.allSolvesEl = null;
     this.detailHost = null;
+    this.dejaVuHost = null;
     this.overlayHost = null;
     this.detailSolve = null;
     this.manualOpen = false;
@@ -150,7 +155,6 @@ export class TimerView {
         <div class="timer-scramble-panel">
           <div class="timer-scramble-head">
             <span class="timer-eyebrow">Scramble</span>
-            <span class="throwback-tag timer-throwback-tag" data-scramble-throwback hidden>Throwback scramble</span>
           </div>
           <div class="timer-scramble is-empty" data-scramble aria-live="polite">Generating scramble…</div>
           <div class="timer-scramble-actions">
@@ -221,7 +225,6 @@ export class TimerView {
     this.controlsEl = q('[data-controls]');
     this.bottomEl = q('[data-bottom]');
     this.scrambleEl = q('[data-scramble]');
-    this.throwbackEl = q('[data-scramble-throwback]');
     this.copyBtn = q('[data-scramble-copy]');
     this.newBtn = q('[data-scramble-new]');
     this.prevBtn = q('[data-scramble-prev]');
@@ -283,6 +286,10 @@ export class TimerView {
     this.detailHost = document.createElement('div');
     this.detailHost.className = 'timer-detail-host';
     this.overlayHost.appendChild(this.detailHost);
+
+    this.dejaVuHost = document.createElement('div');
+    this.dejaVuHost.className = 'timer-dejavu-host';
+    this.overlayHost.appendChild(this.dejaVuHost);
     document.body.appendChild(this.overlayHost);
 
     this.detailModal = new SolveDetailModal(this.detailHost, {
@@ -290,7 +297,11 @@ export class TimerView {
       onPenalty: (id, next) => this._changeSolvePenalty(id, next),
       onDelete: (id) => this._deleteSolve(id),
       onComment: (id, text) => this._setSolveComment(id, text),
-      onOpenInSolver: (scramble, throwback) => this._openInSolver(scramble, throwback),
+      onOpenInSolver: (scramble) => this._openInSolver(scramble),
+    });
+
+    this.dejaVuCard = new DejaVuCard(this.dejaVuHost, {
+      onViewOriginal: (solveId) => this._openFirstAttempt(solveId),
     });
 
     this.allSolvesEl.addEventListener('click', (e) => {
@@ -451,6 +462,7 @@ export class TimerView {
     this._closeAllOverlays(true);
     this._closeExpandedPreview(true);
     this.detailModal?.close(true);
+    this.dejaVuCard?.destroy();
     if (this.previewCube) {
       try { this.previewCube.dispose(); } catch { /* ignore */ }
       this.previewCube = null;
@@ -735,7 +747,6 @@ export class TimerView {
       this.scrambleEl.textContent = has ? this.currentScramble : 'No scramble yet';
       this.scrambleEl.classList.toggle('is-empty', !has);
     }
-    if (this.throwbackEl) this.throwbackEl.hidden = !(has && this.currentThrowback);
     this.copyBtn.disabled = !has;
     this.newBtn.disabled = this._scrambleBusy;
     this.newBtn.textContent = this._scrambleBusy ? 'Generating…' : 'New scramble';
@@ -744,14 +755,7 @@ export class TimerView {
     if (this.expandEl && !this.expandEl.hidden) {
       const textEl = this.expandEl.querySelector('[data-expand-scramble]');
       if (textEl) textEl.textContent = has ? this.currentScramble : 'No scramble';
-      const tagEl = this.expandEl.querySelector('[data-expand-throwback]');
-      if (tagEl) tagEl.hidden = !(has && this.currentThrowback);
     }
-  }
-
-  _isThrowbackScramble(text) {
-    const key = String(text ?? '').replace(/\s+/g, ' ').trim();
-    return Boolean(key) && this.throwbackTexts.has(key);
   }
 
   async _newScramble() {
@@ -759,12 +763,17 @@ export class TimerView {
     this._scrambleBusy = true;
     const seq = ++this._scrambleSeq;
     this._setScrambleUi();
-    // Roll once per new scramble, before asking for a WCA scramble. A hit
-    // replaces the generator entirely; a miss keeps the normal path.
-    const throwback = maybeThrowbackScramble(this.preferences.throwbackScrambles === true);
+    // Occasionally bring back an old Timer scramble (two weeks or older) once
+    // enough history exists. It is swapped in silently; the Déjà vu card
+    // appears after the solve. A miss keeps the normal WCA generator path.
+    const rematch = maybeDejaVuScramble(this.store, Date.now(), Math.random, {
+      cooldownRemaining: this._dejaVuCooldown,
+      exclude: this._recentDejaVuKeys,
+    });
+    if (this._dejaVuCooldown > 0) this._dejaVuCooldown--;
     let text = '';
-    if (throwback) {
-      text = throwback.text;
+    if (rematch) {
+      text = rematch.scramble;
     } else if (typeof this.generateScramble === 'function') {
       try {
         text = String((await this.generateScramble()) || '').trim();
@@ -775,17 +784,30 @@ export class TimerView {
     }
     if (this.destroyed || seq !== this._scrambleSeq) return;
     this._scrambleBusy = false;
-    text = String(text || generateScramble(20)).replace(/\s+/g, ' ').trim();
-    if (!text) text = generateScramble(20);
-    const isThrowback = Boolean(throwback) && text === throwback.text;
+    let rematchMeta = null;
+    if (rematch) {
+      const key = normalizeScramble(rematch.scramble);
+      text = key;
+      rematchMeta = {
+        key,
+        scramble: key,
+        firstAttempt: { ...rematch.firstAttempt },
+        consumed: false,
+      };
+      this._dejaVuCooldown = DEJA_VU_COOLDOWN_SCRAMBLES;
+      this._recentDejaVuKeys.push(key);
+      if (this._recentDejaVuKeys.length > DEJA_VU_COOLDOWN_SCRAMBLES) this._recentDejaVuKeys.shift();
+    } else {
+      text = String(text || generateScramble(20)).replace(/\s+/g, ' ').trim();
+      if (!text) text = generateScramble(20);
+    }
     this.scrambles = this.scrambles.slice(0, this.scramblePos + 1);
-    this.scrambleThrowbacks = this.scrambleThrowbacks.slice(0, this.scramblePos + 1);
+    this.scrambleRematches = this.scrambleRematches.slice(0, this.scramblePos + 1);
     this.scrambles.push(text);
-    this.scrambleThrowbacks.push(isThrowback);
+    this.scrambleRematches.push(rematchMeta);
     this.scramblePos = this.scrambles.length - 1;
     this.currentScramble = text;
-    this.currentThrowback = isThrowback;
-    if (isThrowback) this.throwbackTexts.add(text);
+    this.currentRematch = rematchMeta;
     this._setScrambleUi();
   }
 
@@ -793,7 +815,7 @@ export class TimerView {
     if (this._scrambleBusy || this.scramblePos <= 0) return;
     this.scramblePos--;
     this.currentScramble = this.scrambles[this.scramblePos] || '';
-    this.currentThrowback = this.scrambleThrowbacks[this.scramblePos] === true;
+    this.currentRematch = this.scrambleRematches[this.scramblePos] || null;
     this._setScrambleUi();
   }
 
@@ -918,10 +940,7 @@ export class TimerView {
       <div class="timer-modal-card timer-expand-card${opening}" role="dialog" aria-modal="true" aria-label="Cube preview" tabindex="-1">
         <div class="timer-expand-head">
           <div class="timer-expand-copy">
-            <div class="timer-expand-eyebrow-row">
-              <div class="timer-modal-eyebrow">Scramble preview</div>
-              <span class="throwback-tag" data-expand-throwback${this.currentThrowback ? '' : ' hidden'}>Throwback scramble</span>
-            </div>
+            <div class="timer-modal-eyebrow">Scramble preview</div>
             <div class="timer-expand-scramble" data-expand-scramble>${escapeHtml(this.currentScramble || 'No scramble')}</div>
           </div>
           <button class="timer-modal-close timer-expand-close" data-expand-close type="button" aria-label="Close cube preview">×</button>
@@ -973,6 +992,7 @@ export class TimerView {
     const help = document.getElementById('help-modal');
     return Boolean(
       (help && !help.hidden)
+      || (this.dejaVuCard && this.dejaVuCard.isOpen)
       || (this.detailModal && this.detailModal.isOpen)
       || (this.allSolvesEl && !this.allSolvesEl.hidden && !this.allSolvesEl.classList.contains('is-closing'))
       || (this.expandEl && !this.expandEl.hidden && !this.expandEl.classList.contains('is-closing')),
@@ -980,6 +1000,10 @@ export class TimerView {
   }
 
   _closeTopOverlay() {
+    if (this.dejaVuCard?.isOpen) {
+      this._closeDejaVuCard();
+      return;
+    }
     if (this.detailModal?.isOpen) {
       this._closeSolveDetail();
       return;
@@ -994,6 +1018,9 @@ export class TimerView {
   }
 
   _closeAllOverlays(immediate = false) {
+    if (this.dejaVuCard?.isOpen || (immediate && this.dejaVuHost?.firstElementChild)) {
+      this._closeDejaVuCard(immediate);
+    }
     if (this.detailModal?.isOpen || this.detailSolve
       || (immediate && this.detailModal?.host?.firstElementChild)) {
       this._closeSolveDetail(immediate);
@@ -1253,6 +1280,7 @@ export class TimerView {
     this._afterStateChange(prev, this.engine.state, now);
     this._renderSolveData();
     this._persist();
+    this._maybeShowDejaVuCard(solve);
   }
 
   _cancelTimer() {
@@ -1446,7 +1474,8 @@ export class TimerView {
     this._renderClock(performance.now());
     this._persist();
     this._setStatus('Added manual solve', 'info', 1600);
-    this.manualInput.focus({ preventScroll: true });
+    const cardShown = this._maybeShowDejaVuCard(solve);
+    if (!cardShown) this.manualInput.focus({ preventScroll: true });
   }
 
   // ------------------------------------------------------------- settings UI
@@ -1617,9 +1646,7 @@ export class TimerView {
     if (!found) return;
     this.detailSolve = { solveId, number: found.number };
     this.detailModal.decimals = this._timerDecimals();
-    this.detailModal.open(found.solve, found.number, {
-      throwback: this._isThrowbackScramble(found.solve.scramble),
-    });
+    this.detailModal.open(found.solve, found.number);
   }
 
   _closeSolveDetail(immediate = false) {
@@ -1642,18 +1669,73 @@ export class TimerView {
       found.solve,
       found.number,
       this._timerDecimals(),
-      this._isThrowbackScramble(found.solve.scramble),
     );
   }
 
-  _openInSolver(scramble, throwback) {
+  _openInSolver(scramble) {
     const text = String(scramble ?? '').trim();
     if (!text || !this.onOpenInSolver) return;
-    const flag = throwback === true
-      || (throwback === undefined && this._isThrowbackScramble(text));
     this._closeAllOverlays();
     this._closeExpandedPreview();
-    this.onOpenInSolver(text, flag);
+    this.onOpenInSolver(text);
+  }
+
+  // ----------------------------------------------------------- Déjà vu card
+  _findSolveAnywhere(solveId) {
+    if (!solveId) return null;
+    for (const session of this.store.sessions) {
+      const solves = Array.isArray(session?.solves) ? session.solves : [];
+      const index = solves.findIndex((s) => s.id === solveId);
+      if (index < 0) continue;
+      return { session, index, solve: solves[index], number: index + 1 };
+    }
+    return null;
+  }
+
+  _maybeShowDejaVuCard(solve) {
+    const rematch = this.currentRematch;
+    if (!solve || !rematch || rematch.consumed || !this.dejaVuCard) return false;
+    if (normalizeScramble(rematch.scramble) !== normalizeScramble(solve.scramble)) return false;
+    const comparison = buildDejaVuComparison(solve, this.store, {
+      fallbackFirstAttempt: rematch.firstAttempt,
+    });
+    if (!comparison) return false;
+    rematch.consumed = true;
+    const original = this._findSolveAnywhere(comparison.firstAttempt?.id);
+    this._closeManual();
+    this._closeTimerSettings();
+    this.dejaVuCard.open(comparison, {
+      decimals: this._timerDecimals(),
+      canViewOriginal: Boolean(original),
+    });
+    return true;
+  }
+
+  _closeDejaVuCard(immediate = false) {
+    if (!this.dejaVuCard) return;
+    if (!immediate && !this.dejaVuCard.isOpen && !this.dejaVuHost?.firstElementChild) return;
+    this.dejaVuCard.close(immediate);
+  }
+
+  _openFirstAttempt(solveId) {
+    if (!this.hydrated) return;
+    this._closeDejaVuCard(true);
+    const found = this._findSolveAnywhere(solveId);
+    if (!found) {
+      this._setStatus('That first attempt is no longer in your history.', 'info', 2400);
+      return;
+    }
+    if (this.store.activeSessionId !== found.session.id) {
+      if (this.engine.state !== S.IDLE) this._cancelTimer();
+      this._closeAllOverlays(true);
+      this._closeExpandedPreview(true);
+      this._closeManual();
+      this.store.activeSessionId = found.session.id;
+      this.lastShownSolveId = null;
+      this._renderAll();
+      this._persist();
+    }
+    this._openSolveDetail(found.solve.id);
   }
 
   _openAllSolves() {
