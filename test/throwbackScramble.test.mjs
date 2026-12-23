@@ -26,11 +26,11 @@ function makeSeq(values) {
 
 // ----------------------------------------------------------- roll boundary
 {
-  eq(THROWBACK_RATE, 1 / 25, 'rate is 1 in 25');
+  eq(THROWBACK_RATE, 1 / 100, 'rate is 1 in 100');
   eq(THROWBACK_LENGTH, 25, 'throwback length is 25 moves');
   ok(rollThrowback(() => 0), 'zero roll hits');
-  ok(rollThrowback(() => 0.039999), 'just under rate hits');
-  eq(rollThrowback(() => 1 / 25), false, 'exact rate misses');
+  ok(rollThrowback(() => 0.009999), 'just under rate hits');
+  eq(rollThrowback(() => 1 / 100), false, 'exact rate misses');
   eq(rollThrowback(() => 0.5), false, 'half misses');
   eq(rollThrowback(() => 0.999999), false, 'high roll misses');
   eq(rollThrowback(() => NaN), false, 'NaN misses');

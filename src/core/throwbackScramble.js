@@ -1,9 +1,12 @@
-// Rare "throwback" scrambles: an occasional old-school scramble using only
-// plain face turns (no wide moves, slices or rotations), generated locally so
-// it works even when the WCA scramble helper is unavailable. Pure helpers with
-// an injected RNG keep the roll and move sequence deterministic in tests.
+// Rare "throwback" scrambles: about 1 in 100 newly requested scrambles is
+// instead a freshly generated old-school scramble using only plain face turns
+// (no wide moves, slices or rotations). Nothing is reused from earlier solves;
+// the throwback replaces that request's standard WCA scramble. Generated
+// locally so it works even when the WCA scramble helper is unavailable. Pure
+// helpers with an injected RNG keep the roll and move sequence deterministic
+// in tests.
 
-export const THROWBACK_RATE = 1 / 25; // about 1 in 25 generated scrambles
+export const THROWBACK_RATE = 1 / 100; // about 1 in 100 generated scrambles
 export const THROWBACK_LENGTH = 25;
 
 const FACE_TURNS = ['U', 'D', 'R', 'L', 'F', 'B'];
@@ -21,7 +24,7 @@ function nextUnit(rng) {
   return Math.min(1 - Number.EPSILON, Math.max(0, raw));
 }
 
-/** True for roughly 1 in 25 rolls. Consumes exactly one RNG value. */
+/** True for roughly 1 in 100 rolls. Consumes exactly one RNG value. */
 export function rollThrowback(rng = Math.random) {
   const value = Number(resolveRng(rng)());
   return Number.isFinite(value) && value >= 0 && value < THROWBACK_RATE;

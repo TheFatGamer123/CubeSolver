@@ -80,12 +80,10 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           cat > release-notes.md <<EOF
-          CubeSolver ${version} adds a set of workflow features to the Tauri desktop app:
+          CubeSolver ${version} is a small patch release for the Tauri desktop app:
 
-          - Help & keyboard shortcuts: open the new help sheet with ? or F1, or the Help button in the header. It lists shortcuts for every workspace, keeps focus inside the sheet while open and returns focus when closed.
-          - Solver copy actions: Copy solution copies the displayed move sequence, and Copy summary copies the scramble, cross color, timings, full solution and stage breakdown.
-          - Timer stats and trend: session stats now include mo3 alongside Single, ao5 through ao100 and Mean, plus a rolling ao5 trend chart.
-          - Optional rare throwback scrambles: turn them on in Settings → Appearance → Scrambles for an occasional (about 1 in 25) old-school 25-move face-turn scramble, generated locally and marked as a throwback wherever it appears.
+          - Optional rare throwback scrambles now appear about 1 in 100 newly requested scrambles (previously about 1 in 25). A throwback is a fresh 25-move face-turn-only scramble generated locally instead of the standard WCA scramble for that draw; earlier scrambles are never reused.
+          - The Settings → Appearance → Scrambles description and the Help sheet tip now state the 1-in-100 rate and explain that the throwback scramble is newly generated.
           EOF
 
       - name: Build unpacked app

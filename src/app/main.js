@@ -2611,7 +2611,7 @@ function queueScrambleInSolver(rawText, throwback = false) {
 }
 
 // Generate a fresh WCA scramble with TNoodle, then solve it. With throwback
-// scrambles enabled, about 1 in 25 generations replaces TNoodle with a local
+// scrambles enabled, about 1 in 100 generations replaces TNoodle with a local
 // old-school face-turn-only 25-move scramble.
 async function generateAndSolve() {
   if (state.generating || state.solving) return;
