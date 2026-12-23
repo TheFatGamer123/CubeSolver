@@ -56,6 +56,18 @@
   text-transform: uppercase;
   color: var(--muted-2);
 }
+.timer-scramble-head,
+.timer-expand-eyebrow-row,
+.timer-detail-label-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.timer-throwback-tag { flex: 0 0 auto; }
+.timer-expand-eyebrow-row { margin-bottom: 1px; }
+.timer-detail-label-row { margin-top: 3px; }
+.timer-detail-label-row .timer-detail-label { margin-top: 0; }
 
 .timer-scramble-actions {
   display: flex;
@@ -522,6 +534,49 @@ html.reduce-motion .timer-clock-slot { transform: none !important; }
 }
 .timer-stat-value.is-dnf { color: var(--bad); }
 .timer-stat-value.is-empty { color: var(--muted-2); font-weight: 500; }
+
+.timer-trend {
+  width: 260px;
+  max-width: 100%;
+  margin-top: 14px;
+  padding-top: 11px;
+  border-top: 1px solid var(--border-soft);
+}
+.timer-trend-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 5px;
+}
+.timer-trend-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+}
+.timer-trend-meta {
+  font-size: 10.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.timer-trend-plot { width: 100%; height: 56px; }
+.timer-trend-svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.timer-trend-grid { stroke: var(--border-soft); stroke-width: 1; }
+.timer-trend-area { fill: color-mix(in srgb, var(--accent) 10%, transparent); }
+.timer-trend-line { stroke: var(--accent); stroke-width: 1.7; }
+.timer-trend-dot { fill: var(--accent); stroke: var(--card); stroke-width: 1.4; }
+.timer-trend-dnf { stroke: var(--bad); stroke-width: 1.5; stroke-linecap: round; fill: none; opacity: 0.85; }
+.timer-trend-empty {
+  display: grid;
+  place-items: center;
+  height: 48px;
+  font-size: 11px;
+  color: var(--muted-2);
+}
 
 /* SessionControls */
 .timer-session-controls {
@@ -1004,6 +1059,7 @@ html.reduce-motion .timer-modal-backdrop { animation: none !important; }
   .timer-stats-grid { column-gap: 10px; }
   .timer-stats-label { font-size: 12px; }
   .timer-stat-value { font-size: 12.5px; }
+  .timer-trend-plot { height: 50px; }
   .timer-all-row { grid-template-columns: 40px 74px minmax(0, 1fr); }
   .timer-all-row-date { display: none; }
   .timer-modal-backdrop { padding: 12px; }

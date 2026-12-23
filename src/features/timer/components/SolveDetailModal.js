@@ -20,6 +20,7 @@ export class SolveDetailModal {
     this.isOpen = false;
     this.solve = null;
     this.solveNumber = 0;
+    this.throwback = false;
     this._closeTimer = 0;
 
     this.host.addEventListener('click', (e) => {
@@ -44,7 +45,7 @@ export class SolveDetailModal {
       const openBtn = e.target.closest('[data-open-solver]');
       if (openBtn && this.solve) {
         blurOnPointer(e, openBtn);
-        if (this.solve.scramble) this.onOpenInSolver(this.solve.scramble);
+        if (this.solve.scramble) this.onOpenInSolver(this.solve.scramble, this.throwback === true);
       }
     });
 
@@ -54,23 +55,25 @@ export class SolveDetailModal {
     });
   }
 
-  open(solve, solveNumber = 0) {
+  open(solve, solveNumber = 0, options = {}) {
     if (!solve) return;
     clearTimeout(this._closeTimer);
     this._closeTimer = 0;
     this.solve = solve;
     this.solveNumber = solveNumber;
+    this.throwback = options.throwback === true;
     this.isOpen = true;
     this._render({ entering: !prefersReducedMotion() });
     const card = this.host.querySelector('.timer-solve-modal');
     if (card && typeof card.focus === 'function') card.focus({ preventScroll: true });
   }
 
-  updateSolve(solve, solveNumber = this.solveNumber, decimals = 2) {
+  updateSolve(solve, solveNumber = this.solveNumber, decimals = 2, throwback = this.throwback) {
     if (!this.isOpen || !solve) return;
     this.solve = solve;
     this.solveNumber = solveNumber;
     this.decimals = decimals === 3 ? 3 : 2;
+    this.throwback = throwback === true;
     const active = document.activeElement;
     // Re-rendering a penalty change should not steal focus from the note
     // field if the user was typing there; only refresh the penalty buttons and
@@ -108,7 +111,10 @@ export class SolveDetailModal {
         <div class="timer-modal-eyebrow">Solve #${this.solveNumber}</div>
         <div class="timer-solve-big${solve.penalty === 'DNF' ? ' is-dnf' : ''}">${escapeHtml(result)}</div>
         <div class="timer-solve-sub">${escapeHtml(raw)} raw · ${escapeHtml(penaltyNote(solve))} · ${escapeHtml(date)}</div>
-        <div class="timer-detail-label">Scramble</div>
+        <div class="timer-detail-label-row">
+          <div class="timer-detail-label">Scramble</div>
+          ${this.throwback === true ? '<span class="throwback-tag">Throwback scramble</span>' : ''}
+        </div>
         <div class="timer-detail-scramble${scramble ? '' : ' is-empty'}">${escapeHtml(scramble || 'No scramble recorded for this solve.')}</div>
         <label class="timer-detail-label" for="timer-note-input">Note</label>
         <textarea id="timer-note-input" class="timer-note-input" data-note-input rows="3" maxlength="1000" placeholder="Add a note about this solve…">${escapeHtml(solve.comment || '')}</textarea>

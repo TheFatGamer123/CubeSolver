@@ -1,15 +1,114 @@
-// Borderless session statistics table: Now / Best for Single, ao5, ao12,
-// ao50, ao100 and Mean, plus the current solve count.
-import { computeStats, formatMetric, formatSolveResult, solveEffectiveMs } from '../timerEngine.js';
+// Borderless session statistics table: Now / Best for Single, mo3, ao5,
+// ao12, ao50, ao100 and Mean, plus the current solve count and a rolling
+// ao5 trend sparkline.
+import {
+  computeStats, formatMetric, formatSolveResult, solveEffectiveMs, trendSeries,
+} from '../timerEngine.js';
 
 const ROWS = [
   { key: 'single', label: 'Single' },
+  { key: 'mo3', label: 'mo3' },
   { key: 'ao5', label: 'ao5' },
   { key: 'ao12', label: 'ao12' },
   { key: 'ao50', label: 'ao50' },
   { key: 'ao100', label: 'ao100' },
   { key: 'mean', label: 'Mean' },
 ];
+
+const CHART_W = 300;
+const CHART_H = 56;
+const CHART_PAD_X = 8;
+const CHART_PAD_Y = 7;
+
+const escapeAttr = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[ch]));
+
+/**
+ * Pure chart builder for the session trend strip. Returns the heading text,
+ * meta summary, aria label and SVG (or empty-state) markup for a trend series.
+ */
+export function buildTrendChart(series, decimals = 2) {
+  const points = Array.isArray(series?.points) ? series.points : [];
+  const mode = series?.mode === 'average' ? 'average' : series?.mode === 'single' ? 'single' : 'none';
+  if (!points.length || mode === 'none') {
+    return { title: '', meta: '', ariaLabel: '', html: '', empty: true };
+  }
+  const valid = [];
+  const dnf = [];
+  points.forEach((point, i) => {
+    if (typeof point.value === 'number' && Number.isFinite(point.value)) valid.push({ i, value: point.value });
+    else if (point.value === 'DNF') dnf.push({ i });
+  });
+  const values = valid.map((p) => p.value);
+  const best = values.length ? Math.min(...values) : null;
+  const latest = values.length ? values[values.length - 1] : null;
+  const title = mode === 'average' ? 'ao5 trend' : 'Solve trend';
+  const meta = mode === 'average'
+    ? `${points.length} ao5${points.length === 1 ? '' : 's'}${best !== null ? ` · best ${formatMetric(best, decimals)}` : ''}`
+    : `${points.length} solve${points.length === 1 ? '' : 's'}${best !== null ? ` · best ${formatMetric(best, decimals)}` : ''} · ao5 at 5`;
+  if (!valid.length) {
+    const ariaLabel = `${title}: ${points.length} DNF result${points.length === 1 ? '' : 's'}`;
+    return {
+      title,
+      meta,
+      ariaLabel,
+      html: '<div class="timer-trend-empty">No valid results in this window yet.</div>',
+      empty: false,
+    };
+  }
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = max - min;
+  const innerW = CHART_W - CHART_PAD_X * 2;
+  const innerH = CHART_H - CHART_PAD_Y * 2;
+  const xFor = (i) => (points.length <= 1 ? CHART_W / 2 : CHART_PAD_X + (i / (points.length - 1)) * innerW);
+  const yFor = (value) => (
+    span <= 1e-9
+      ? CHART_PAD_Y + innerH / 2
+      : CHART_PAD_Y + (1 - (value - min) / span) * innerH
+  );
+
+  // Break the line into runs so DNF windows leave a visible gap (plus an x).
+  const runs = [];
+  let run = [];
+  points.forEach((point, i) => {
+    if (typeof point.value === 'number' && Number.isFinite(point.value)) {
+      run.push({ i, value: point.value });
+    } else if (run.length) {
+      runs.push(run);
+      run = [];
+    }
+  });
+  if (run.length) runs.push(run);
+
+  const linePaths = runs.map((items) => items
+    .map((p, j) => `${j ? 'L' : 'M'}${xFor(p.i).toFixed(2)} ${yFor(p.value).toFixed(2)}`)
+    .join(' '));
+  const areaPaths = runs.filter((items) => items.length > 1).map((items) => {
+    const firstX = xFor(items[0].i).toFixed(2);
+    const lastX = xFor(items[items.length - 1].i).toFixed(2);
+    const body = items.map((p) => `L${xFor(p.i).toFixed(2)} ${yFor(p.value).toFixed(2)}`).join(' ');
+    const base = (CHART_H - CHART_PAD_Y).toFixed(2);
+    return `M${firstX} ${base} ${body} L${lastX} ${base} Z`;
+  });
+  const dnfMarks = dnf.map((p) => {
+    const x = xFor(p.i).toFixed(2);
+    const y = (CHART_H - CHART_PAD_Y - 1).toFixed(2);
+    return `<path class="timer-trend-dnf" d="M-2.4 -2.4L2.4 2.4M2.4 -2.4L-2.4 2.4" transform="translate(${x} ${y})" vector-effect="non-scaling-stroke" />`;
+  }).join('');
+  const lastValid = valid[valid.length - 1];
+  const ariaLabel = `${title}: ${points.length} result${points.length === 1 ? '' : 's'}, latest ${formatMetric(latest, decimals)}, best ${formatMetric(best, decimals)}`;
+  const html = `<svg class="timer-trend-svg" viewBox="0 0 ${CHART_W} ${CHART_H}" preserveAspectRatio="none" role="img" aria-label="${escapeAttr(ariaLabel)}">
+    <line class="timer-trend-grid" x1="${CHART_PAD_X}" y1="${CHART_PAD_Y}" x2="${CHART_W - CHART_PAD_X}" y2="${CHART_PAD_Y}" vector-effect="non-scaling-stroke" />
+    <line class="timer-trend-grid" x1="${CHART_PAD_X}" y1="${CHART_H - CHART_PAD_Y}" x2="${CHART_W - CHART_PAD_X}" y2="${CHART_H - CHART_PAD_Y}" vector-effect="non-scaling-stroke" />
+    ${areaPaths.length ? `<path class="timer-trend-area" d="${areaPaths.join(' ')}" />` : ''}
+    ${linePaths.length ? `<path class="timer-trend-line" d="${linePaths.join(' ')}" fill="none" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" />` : ''}
+    ${dnfMarks}
+    <circle class="timer-trend-dot" cx="${xFor(lastValid.i).toFixed(2)}" cy="${yFor(lastValid.value).toFixed(2)}" r="2.6" vector-effect="non-scaling-stroke" />
+  </svg>`;
+  return { title, meta, ariaLabel, html, empty: false };
+}
 
 export class StatsPanel {
   constructor(container) {
@@ -27,8 +126,19 @@ export class StatsPanel {
           <span class="timer-stat-value" data-stat="${row.key}-now">—</span>
           <span class="timer-stat-value" data-stat="${row.key}-best">—</span>`).join('')}
       </div>
+      <div class="timer-trend" data-trend hidden>
+        <div class="timer-trend-head">
+          <span class="timer-trend-title" data-trend-title></span>
+          <span class="timer-trend-meta" data-trend-meta></span>
+        </div>
+        <div class="timer-trend-plot" data-trend-plot></div>
+      </div>
     </section>`;
     this.countEl = this.container.querySelector('[data-stats-count]');
+    this.trendEl = this.container.querySelector('[data-trend]');
+    this.trendTitleEl = this.container.querySelector('[data-trend-title]');
+    this.trendMetaEl = this.container.querySelector('[data-trend-meta]');
+    this.trendPlotEl = this.container.querySelector('[data-trend-plot]');
     this.cells = new Map();
     for (const el of this.container.querySelectorAll('[data-stat]')) {
       this.cells.set(el.dataset.stat, el);
@@ -78,5 +188,22 @@ export class StatsPanel {
           : `Best ${row.label} in this session`;
       }
     }
+    this._renderTrend(list, decimals);
+  }
+
+  _renderTrend(list, decimals) {
+    if (!this.trendEl) return;
+    const chart = buildTrendChart(trendSeries(list, 5, 30), decimals);
+    if (chart.empty) {
+      this.trendEl.hidden = true;
+      if (this.trendTitleEl) this.trendTitleEl.textContent = '';
+      if (this.trendMetaEl) this.trendMetaEl.textContent = '';
+      if (this.trendPlotEl) this.trendPlotEl.innerHTML = '';
+      return;
+    }
+    this.trendEl.hidden = false;
+    if (this.trendTitleEl) this.trendTitleEl.textContent = chart.title;
+    if (this.trendMetaEl) this.trendMetaEl.textContent = chart.meta;
+    if (this.trendPlotEl) this.trendPlotEl.innerHTML = chart.html;
   }
 }

@@ -422,6 +422,37 @@ export function bestAverage(solves, count) {
 }
 
 /**
+ * Rolling session trend for the StatsPanel sparkline. With at least `count`
+ * solves it returns the trimmed average ending at each solve; before that it
+ * falls back to raw single results so a new session still shows progress.
+ * Points are oldest -> newest and capped to the newest `maxPoints`.
+ */
+export function trendSeries(solves, count = 5, maxPoints = 40) {
+  const list = Array.isArray(solves) ? solves : [];
+  const n = Math.round(Number(count));
+  const limit = Math.max(2, Math.round(Number(maxPoints)) || 40);
+  if (!list.length || !Number.isFinite(n) || n <= 0) {
+    return { mode: 'none', window: n > 0 ? n : 0, points: [] };
+  }
+  if (list.length < n) {
+    const start = Math.max(0, list.length - limit);
+    return {
+      mode: 'single',
+      window: 1,
+      points: list.slice(start).map((solve, i) => {
+        const value = solveEffectiveMs(solve);
+        return { index: start + i, value: value === null ? 'DNF' : value };
+      }),
+    };
+  }
+  const points = [];
+  for (let end = n; end <= list.length; end++) {
+    points.push({ index: end - 1, value: trimmedAverage(list.slice(end - n, end), n) });
+  }
+  return { mode: 'average', window: n, points: points.slice(-limit) };
+}
+
+/**
  * All stats shown by StatsPanel. Each row has `{ now, best }`; `mean.best` is
  * null because a session mean is a single whole-session value rather than a
  * rolling window.
@@ -437,6 +468,7 @@ export function computeStats(solves) {
   return {
     count,
     single: { now: singleNow, best: singleBest },
+    mo3: row(3),
     ao5: row(5),
     ao12: row(12),
     ao50: row(50),

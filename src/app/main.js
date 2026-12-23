@@ -10,6 +10,9 @@ import {
   displayAlgText, displayFaceCode, displayMove, displayMoveList, displaySlot, displayText,
 } from './display.js';
 import { FACE_ORDER, invertMove } from '../cube/engine.js';
+import { generateScramble } from '../core/cubeState.js';
+import { maybeThrowbackScramble } from '../core/throwbackScramble.js';
+import { formatSolutionMoves, formatSolutionSummary } from './solutionCopy.js';
 import { esc, fmtSec, fmtNum, nextPaint, getPath } from './format.js';
 import {
   buildRequest, loadSettings, saveSettings, loadUi, saveUi,
@@ -72,6 +75,7 @@ const els = {
   settingsFootSolver: $('settings-foot-solver'), settingsFootLive: $('settings-foot-live'),
   btnSettingsTabReset: $('btn-settings-tab-reset'), btnSettingsDone: $('btn-settings-done'),
   modal: $('modal'), modalBackdrop: $('modal-backdrop'),
+  btnHelp: $('btn-help'), helpBackdrop: $('help-backdrop'), helpModal: $('help-modal'),
   modeTabs: $('mode-tabs'), solverView: $('solver-view'), algorithmsView: $('algorithms-view'), timerView: $('timer-view'), trainerView: $('trainer-view'),
   modeButtons: [...document.querySelectorAll('#mode-tabs [data-mode]')],
   updateToast: $('update-toast'),
@@ -106,6 +110,8 @@ const state = {
   solving: false,
   generating: false,
   error: null,
+  throwback: false,
+  throwbackScramble: '',
   renderedStageKey: null,
 };
 
@@ -115,6 +121,7 @@ let algorithmsView = null;
 let timerView = null;
 let trainerView = null;
 let pendingTimerScramble = null;
+let pendingTimerThrowback = false;
 let pendingTimerSolveTimer = 0;
 let playbackToken = 0;
 let animTarget = null; // move index an in-flight animation lands on
@@ -135,6 +142,9 @@ let driverToken = null; // playbackToken of the active sequential driver
 let copyResetTimer = 0;
 let drawerTimer = 0;
 let modalTimer = 0;
+let helpTimer = 0;
+let helpReturnFocus = null;
+let helpInerted = [];
 let moveStripKey = null;
 const panels = { cross: false, plans: false };
 
@@ -762,10 +772,27 @@ function renderSummary() {
   const bonusTxt = bonus !== 0 ? `, ${fmtNum(Math.abs(bonus), 2)} fingertrick-flow bonus` : '';
   const fine = `${recLine} Execution = move cost ${fmtNum(plan.moveCost, 2)} ÷ ${fmtNum(tps, 1)} TPS. ${plan.awkward ?? 0} awkward-flagged move${plan.awkward === 1 ? '' : 's'}, ${plan.wideSlice ?? 0} wide/slice move${plan.wideSlice === 1 ? '' : 's'}${bonusTxt}.`;
 
+  const hasMoves = Boolean(formatSolutionMoves(plan));
+
   el.innerHTML = `<div class="summary-head">
       <div>
-        <div class="eyebrow">Plan summary</div>
+        <div class="summary-eyebrow-row">
+          <div class="eyebrow">Plan summary</div>
+          ${state.throwback ? '<span class="throwback-tag">Throwback scramble</span>' : ''}
+        </div>
         <div class="summary-title">${esc(title)}</div>
+        <div class="summary-actions">
+          <button class="btn btn-ghost btn-sm summary-copy-btn" type="button" data-copy-action="solution" data-tooltip="Copy the solution moves" aria-label="Copy solution"${hasMoves ? '' : ' disabled'}>
+            <svg class="ic-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.7" /><path d="M15.5 8.5V6.7A2.2 2.2 0 0 0 13.3 4.5H6.7A2.2 2.2 0 0 0 4.5 6.7v6.6a2.2 2.2 0 0 0 2.2 2.2h1.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg>
+            <svg class="ic-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 9.8 17.3 19 7.5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            <span>Copy solution</span>
+          </button>
+          <button class="btn btn-ghost btn-sm summary-copy-btn" type="button" data-copy-action="summary" data-tooltip="Copy plan, moves and stage breakdown" aria-label="Copy summary">
+            <svg class="ic-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.7" /><path d="M15.5 8.5V6.7A2.2 2.2 0 0 0 13.3 4.5H6.7A2.2 2.2 0 0 0 4.5 6.7v6.6a2.2 2.2 0 0 0 2.2 2.2h1.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg>
+            <svg class="ic-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 9.8 17.3 19 7.5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            <span>Copy summary</span>
+          </button>
+        </div>
       </div>
       <div>
         <div class="est-big">${esc((plan.estimatedSec ?? 0).toFixed(2))}<small>s</small></div>
@@ -1767,28 +1794,34 @@ function setHighlight(on) {
   if (activePlan()) cubeView.setHighlight(currentHighlightKeys());
 }
 
-async function copyScramble() {
-  const text = String(els.input.value || '').trim();
-  if (!text) return;
+async function writeClipboardText(text) {
+  const value = String(text ?? '');
+  if (!value) return false;
   let copied = false;
   try {
     if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(value);
       copied = true;
     }
   } catch {
     copied = false;
   }
-  if (!copied) {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
-    document.body.appendChild(ta);
-    ta.select();
-    try { copied = document.execCommand('copy'); } catch { copied = false; }
-    ta.remove();
-  }
+  if (copied) return true;
+  const ta = document.createElement('textarea');
+  ta.value = value;
+  ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+  document.body.appendChild(ta);
+  ta.select();
+  try { copied = document.execCommand('copy'); } catch { copied = false; }
+  ta.remove();
+  return copied;
+}
+
+async function copyScramble() {
+  const text = String(els.input.value || '').trim();
+  if (!text) return;
+  const copied = await writeClipboardText(text);
   if (!copied || !els.btnCopyScramble) return;
   const btn = els.btnCopyScramble;
   btn.classList.add('is-copied');
@@ -1802,6 +1835,49 @@ async function copyScramble() {
     btn.setAttribute('aria-label', 'Copy scramble');
     tooltips?.refresh(btn);
   }, 1200);
+}
+
+async function copyPlanAction(kind, btn) {
+  const plan = activePlan();
+  if (!plan || !btn || btn.disabled) return;
+  const text = kind === 'solution'
+    ? formatSolutionMoves(plan)
+    : formatSolutionSummary(plan, {
+      scramble: els.input?.value || '',
+      throwback: Boolean(state.throwback),
+    });
+  if (!text) return;
+  const copied = await writeClipboardText(text);
+  if (!btn.isConnected) return;
+  const label = btn.querySelector('span');
+  const originalLabel = kind === 'solution' ? 'Copy solution' : 'Copy summary';
+  const originalTip = btn.dataset.tooltip || '';
+  const originalAria = btn.getAttribute('aria-label') || originalLabel;
+  clearTimeout(btn._copyResetTimer);
+  if (!copied) {
+    btn.classList.add('is-copy-failed');
+    btn.dataset.tooltip = 'Could not access the clipboard';
+    tooltips?.refresh(btn);
+    btn._copyResetTimer = setTimeout(() => {
+      btn.classList.remove('is-copy-failed');
+      if (originalTip) btn.dataset.tooltip = originalTip; else delete btn.dataset.tooltip;
+      tooltips?.refresh(btn);
+    }, 1400);
+    return;
+  }
+  btn.classList.add('is-copied');
+  if (label) label.textContent = 'Copied';
+  btn.dataset.tooltip = kind === 'solution' ? 'Solution copied!' : 'Summary copied!';
+  btn.setAttribute('aria-label', kind === 'solution' ? 'Solution copied' : 'Summary copied');
+  tooltips?.refresh(btn);
+  btn._copyResetTimer = setTimeout(() => {
+    if (!btn.isConnected) return;
+    btn.classList.remove('is-copied');
+    if (label) label.textContent = originalLabel;
+    if (originalTip) btn.dataset.tooltip = originalTip; else delete btn.dataset.tooltip;
+    btn.setAttribute('aria-label', originalAria);
+    tooltips?.refresh(btn);
+  }, 1400);
 }
 
 // Deliberate single-step duration (400 ms quarter turn / 550 ms half turn at
@@ -2447,9 +2523,10 @@ function loadSelection(selection) {
   renderAll();
 }
 
-function applyResult(res) {
+function applyResult(res, { throwback = false } = {}) {
   cancelMotion();
   state.result = res;
+  state.throwback = throwback === true;
   state.resultEpoch++;
   const hasTab = (tab) => Array.isArray(res.crossTabs?.[tab]?.states) && res.crossTabs[tab].states.length > 0;
   if (hasTab('auto')) state.selection = { type: 'tab', tab: 'auto' };
@@ -2495,23 +2572,27 @@ function cancelQueuedSolverScramble() {
     pendingTimerSolveTimer = 0;
   }
   pendingTimerScramble = null;
+  pendingTimerThrowback = false;
 }
 
 // "Open in Solver" from the Timer: switch tabs, load the scramble and wait for
 // any in-flight solver run to finish before starting the new one.
-function queueScrambleInSolver(rawText) {
+function queueScrambleInSolver(rawText, throwback = false) {
   const scramble = String(rawText ?? '').replace(/\s+/g, ' ').trim();
   if (!scramble) return;
   cancelQueuedSolverScramble();
+  const isThrowback = throwback === true;
   setAppView('solver');
   els.input.value = scramble;
+  state.throwbackScramble = isThrowback ? scramble : '';
   state.error = null;
   renderError();
   if (!state.solving) {
-    solveScramble(scramble);
+    solveScramble(scramble, { throwback: isThrowback });
     return;
   }
   pendingTimerScramble = scramble;
+  pendingTimerThrowback = isThrowback;
   const wait = () => {
     pendingTimerSolveTimer = 0;
     if (!pendingTimerScramble) return;
@@ -2520,14 +2601,18 @@ function queueScrambleInSolver(rawText) {
       return;
     }
     const target = pendingTimerScramble;
+    const targetThrowback = pendingTimerThrowback;
     pendingTimerScramble = null;
+    pendingTimerThrowback = false;
     if (String(els.input.value || '').trim() !== target) return;
-    solveScramble(target);
+    solveScramble(target, { throwback: targetThrowback });
   };
   pendingTimerSolveTimer = setTimeout(wait, 80);
 }
 
-// Generate a fresh WCA scramble with TNoodle, then solve it.
+// Generate a fresh WCA scramble with TNoodle, then solve it. With throwback
+// scrambles enabled, about 1 in 25 generations replaces TNoodle with a local
+// old-school face-turn-only 25-move scramble.
 async function generateAndSolve() {
   if (state.generating || state.solving) return;
   cancelQueuedSolverScramble();
@@ -2536,11 +2621,27 @@ async function generateAndSolve() {
   renderError();
   syncScrambleButtons();
   try {
-    const sc = await requestTnoodleScramble();
+    const throwback = maybeThrowbackScramble(state.preferences.throwbackScrambles === true);
+    let sc = '';
+    if (throwback) {
+      sc = throwback.text;
+    } else {
+      try {
+        sc = String((await requestTnoodleScramble()) || '').replace(/\s+/g, ' ').trim();
+      } catch (err) {
+        console.warn('TNoodle scramble generation failed, using a local scramble:', err);
+        sc = '';
+      }
+      if (!sc) sc = generateScramble(20);
+    }
+    sc = sc.replace(/\s+/g, ' ').trim();
+    if (!sc) sc = generateScramble(20);
+    const isThrowback = Boolean(throwback) && sc === throwback.text;
+    state.throwbackScramble = isThrowback ? sc : '';
     els.input.value = sc;
     state.generating = false;
     syncScrambleButtons();
-    await solveScramble(sc);
+    await solveScramble(sc, { throwback: isThrowback });
   } catch (err) {
     console.error('Scramble generation failed:', err);
     state.error = err?.message ? String(err.message) : String(err);
@@ -2550,7 +2651,7 @@ async function generateAndSolve() {
   }
 }
 
-async function solveScramble(rawText) {
+async function solveScramble(rawText, options = {}) {
   if (state.solving) return;
   const scramble = String(rawText ?? '').replace(/\s+/g, ' ').trim();
   if (!scramble) {
@@ -2559,6 +2660,9 @@ async function solveScramble(rawText) {
     els.input.focus();
     return;
   }
+  const throwback = options.throwback !== undefined
+    ? options.throwback === true
+    : Boolean(state.throwbackScramble && scramble === state.throwbackScramble);
   state.solving = true;
   state.error = null;
   renderError();
@@ -2573,7 +2677,7 @@ async function solveScramble(rawText) {
     }
     state.solving = false;
     setSolvingUI(false);
-    applyResult(res);
+    applyResult(res, { throwback });
   } catch (err) {
     console.error('Solve failed:', err);
     state.error = err?.message ? String(err.message) : String(err);
@@ -3419,6 +3523,182 @@ function bindModalEvents() {
 }
 
 // ---------------------------------------------------------------------------
+// Help sheet
+// ---------------------------------------------------------------------------
+function isHelpVisible() {
+  return Boolean(els.helpModal && !els.helpModal.hidden);
+}
+
+function isHelpOpen() {
+  return isHelpVisible() && !els.helpModal.classList.contains('is-closing');
+}
+
+function setHelpBackgroundInert(on) {
+  if (!document.body) return;
+  if (!on) {
+    for (const el of helpInerted) {
+      try { el.inert = false; } catch { /* ignore */ }
+    }
+    helpInerted = [];
+    return;
+  }
+  if (helpInerted.length) return;
+  for (const el of document.body.children) {
+    if (!el || el === els.helpModal || el === els.helpBackdrop) continue;
+    if (el.id === 'tooltip-layer') continue;
+    const tag = el.tagName ? el.tagName.toLowerCase() : '';
+    if (tag === 'script' || tag === 'style') continue;
+    try {
+      if (el.inert) continue;
+      el.inert = true;
+      helpInerted.push(el);
+    } catch { /* ignore */ }
+  }
+}
+
+function helpFocusable() {
+  const card = els.helpModal?.querySelector('.help-card');
+  if (!card) return [];
+  return [...card.querySelectorAll('button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+    .filter((el) => !el.hidden && el.getClientRects().length > 0);
+}
+
+function trapHelpFocus(dir) {
+  const items = helpFocusable();
+  if (!items.length) return;
+  const idx = items.indexOf(document.activeElement);
+  const next = idx < 0
+    ? items[dir > 0 ? 0 : items.length - 1]
+    : items[(idx + dir + items.length) % items.length];
+  next.focus({ preventScroll: true });
+}
+
+function openHelp() {
+  if (!els.helpModal || isHelpOpen()) return;
+  const wasClosing = els.helpModal.classList.contains('is-closing');
+  if (!wasClosing) {
+    const active = document.activeElement;
+    helpReturnFocus = active && active !== document.body && !els.helpModal.contains(active)
+      ? active
+      : null;
+  }
+  if (isModalOpen()) closeModal();
+  if (isDrawerOpen()) closeSettings();
+  // Release any held press/scrub first: keyup events are swallowed while the
+  // help sheet is open, so a hold left running would get stuck behind it.
+  if (document.body.dataset.view === 'solver') clearArrowHold();
+  if (document.body.dataset.view === 'timer') timerView?.cancelHeldInput?.();
+  if (document.body.dataset.view === 'trainer') trainerView?.cancelHeldInput?.();
+  if (document.body.dataset.view === 'algorithms') algorithmsView?.follow?._releaseHeldDirection?.();
+  tooltips?.hideNow?.();
+  clearTimeout(helpTimer);
+  helpTimer = 0;
+  els.helpModal.classList.remove('is-closing');
+  els.helpBackdrop.classList.remove('is-closing');
+  els.helpModal.hidden = false;
+  els.helpBackdrop.hidden = false;
+  setHelpBackgroundInert(true);
+  // Restart the scale/fade transition from the hidden state.
+  void els.helpModal.offsetWidth;
+  els.helpModal.classList.add('is-open');
+  els.helpBackdrop.classList.add('is-open');
+  const card = els.helpModal.querySelector('.help-card');
+  if (card) {
+    card.scrollTop = 0;
+    if (typeof card.focus === 'function') card.focus({ preventScroll: true });
+  }
+}
+
+function closeHelp() {
+  if (!els.helpModal || els.helpModal.hidden || els.helpModal.classList.contains('is-closing')) return;
+  clearTimeout(helpTimer);
+  helpTimer = 0;
+  els.helpModal.classList.remove('is-open');
+  els.helpBackdrop.classList.remove('is-open');
+  const finish = () => {
+    helpTimer = 0;
+    els.helpModal.hidden = true;
+    els.helpBackdrop.hidden = true;
+    els.helpModal.classList.remove('is-closing');
+    els.helpBackdrop.classList.remove('is-closing');
+    setHelpBackgroundInert(false);
+    const target = helpReturnFocus;
+    helpReturnFocus = null;
+    if (target && target.isConnected && target.getClientRects().length > 0) {
+      try { target.focus({ preventScroll: true }); return; } catch { /* ignore */ }
+    }
+    els.btnHelp?.focus?.({ preventScroll: true });
+  };
+  if (prefersReducedMotion()) {
+    finish();
+    return;
+  }
+  els.helpModal.classList.add('is-closing');
+  els.helpBackdrop.classList.add('is-closing');
+  helpTimer = setTimeout(finish, 150);
+}
+
+function bindHelpEvents() {
+  els.btnHelp?.addEventListener('click', (e) => {
+    blurOnPointer(e, els.btnHelp);
+    openHelp();
+  });
+  els.helpBackdrop?.addEventListener('click', closeHelp);
+  els.helpModal?.addEventListener('click', (e) => {
+    if (e.target === els.helpModal || e.target.closest?.('[data-help-close]')) closeHelp();
+  });
+  // Capture-phase listener: while the help sheet is open it owns every key so
+  // the workspace underneath (Solver, Timer, Trainer, Algorithms) never reacts.
+  // Closed, it catches `?` / F1 globally before the views see the key.
+  document.addEventListener('keydown', (e) => {
+    if (isHelpVisible()) {
+      if (isHelpOpen() && e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        closeHelp();
+        return;
+      }
+      if (isHelpOpen() && e.key === 'Tab') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        trapHelpFocus(e.shiftKey ? -1 : 1);
+        return;
+      }
+      const target = e.target instanceof Element ? e.target : null;
+      const interactive = isHelpOpen() && target && els.helpModal.contains(target)
+        ? target.closest('button, a[href], [role="button"], [role="link"], input, select, textarea')
+        : null;
+      if (interactive && (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar')) {
+        // Allow native button/link activation, but keep it away from the views.
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (e.key === 'F1' || e.code === 'F1') e.preventDefault();
+      // Swallow workspace shortcuts; leave default actions (scrolling the help
+      // card with arrows/Page keys/Space) alone.
+      e.stopImmediatePropagation();
+      return;
+    }
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    const isF1 = e.key === 'F1' || e.code === 'F1';
+    const isQuestion = e.key === '?' || (e.shiftKey && e.key === '/');
+    if (!isF1 && !isQuestion) return;
+    if (isQuestion) {
+      const t = e.target;
+      const tag = t && t.tagName ? t.tagName.toLowerCase() : '';
+      if (t && (t.isContentEditable || tag === 'input' || tag === 'textarea' || tag === 'select')) return;
+    }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.repeat) return;
+    openHelp();
+  }, true);
+  document.addEventListener('keyup', (e) => {
+    if (isHelpVisible()) e.stopImmediatePropagation();
+  }, true);
+}
+
+// ---------------------------------------------------------------------------
 // Cube viewer
 // ---------------------------------------------------------------------------
 function nullView() {
@@ -3619,6 +3899,12 @@ function bindEvents() {
     copyScramble();
     blurOnPointer(e, els.btnCopyScramble);
   });
+  els.summaryCard?.addEventListener('click', (e) => {
+    const btn = e.target.closest?.('[data-copy-action]');
+    if (!btn || btn.disabled) return;
+    copyPlanAction(btn.dataset.copyAction, btn);
+    blurOnPointer(e, btn);
+  });
   els.highlightPill?.addEventListener('click', (e) => {
     setHighlight(!state.highlight);
     blurOnPointer(e, els.highlightPill);
@@ -3737,6 +4023,7 @@ function bindEvents() {
   bindSettingsEvents();
   bindModalEvents();
   bindViewEvents();
+  bindHelpEvents();
 
   window.addEventListener('resize', () => {
     positionTabThumb();
@@ -3761,6 +4048,7 @@ function bindEvents() {
 
   document.addEventListener('keydown', (e) => {
     if (document.body.dataset.view !== 'solver') return;
+    if (isHelpVisible()) return;
     if (e.key === 'Escape') {
       if (isModalOpen()) { closeModal(); return; }
       if (isDrawerOpen()) { closeSettings(); return; }
@@ -3884,7 +4172,7 @@ async function init() {
         return '';
       }
     },
-    onOpenInSolver: (scramble) => queueScrambleInSolver(scramble),
+    onOpenInSolver: (scramble, throwback) => queueScrambleInSolver(scramble, throwback),
   });
   trainerView = new TrainerView(els.trainerView, {
     tooltips,

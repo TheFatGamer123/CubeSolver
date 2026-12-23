@@ -11,6 +11,7 @@ import {
   timerStoreHydrated, MAX_TIMER_SESSIONS, MAX_SOLVES_PER_SESSION,
 } from '../../core/storage.js';
 import { generateScramble } from '../../core/cubeState.js';
+import { maybeThrowbackScramble } from '../../core/throwbackScramble.js';
 import {
   TimerEngine, TIMER_STATES as S, formatTime, formatSolveResult, parseManualTime,
   scrambleFacelets, solveEffectiveMs, DEFAULT_HOLD_DELAY_MS, MIN_HOLD_DELAY_MS, MAX_HOLD_DELAY_MS,
@@ -98,7 +99,10 @@ export class TimerView {
     this._lastHint = '';
 
     this.currentScramble = '';
+    this.currentThrowback = false;
     this.scrambles = [];
+    this.scrambleThrowbacks = [];
+    this.throwbackTexts = new Set();
     this.scramblePos = -1;
     this._scrambleBusy = false;
     this._scrambleSeq = 0;
@@ -144,7 +148,10 @@ export class TimerView {
     this.container.innerHTML = `<div class="timer-shell" data-shell>
       <header class="timer-header timer-fade" data-header>
         <div class="timer-scramble-panel">
-          <span class="timer-eyebrow">Scramble</span>
+          <div class="timer-scramble-head">
+            <span class="timer-eyebrow">Scramble</span>
+            <span class="throwback-tag timer-throwback-tag" data-scramble-throwback hidden>Throwback scramble</span>
+          </div>
           <div class="timer-scramble is-empty" data-scramble aria-live="polite">Generating scramble…</div>
           <div class="timer-scramble-actions">
             <button class="timer-text-btn" data-scramble-copy type="button" data-tooltip="Copy scramble">Copy</button>
@@ -214,6 +221,7 @@ export class TimerView {
     this.controlsEl = q('[data-controls]');
     this.bottomEl = q('[data-bottom]');
     this.scrambleEl = q('[data-scramble]');
+    this.throwbackEl = q('[data-scramble-throwback]');
     this.copyBtn = q('[data-scramble-copy]');
     this.newBtn = q('[data-scramble-new]');
     this.prevBtn = q('[data-scramble-prev]');
@@ -282,7 +290,7 @@ export class TimerView {
       onPenalty: (id, next) => this._changeSolvePenalty(id, next),
       onDelete: (id) => this._deleteSolve(id),
       onComment: (id, text) => this._setSolveComment(id, text),
-      onOpenInSolver: (scramble) => this._openInSolver(scramble),
+      onOpenInSolver: (scramble, throwback) => this._openInSolver(scramble, throwback),
     });
 
     this.allSolvesEl.addEventListener('click', (e) => {
@@ -727,6 +735,7 @@ export class TimerView {
       this.scrambleEl.textContent = has ? this.currentScramble : 'No scramble yet';
       this.scrambleEl.classList.toggle('is-empty', !has);
     }
+    if (this.throwbackEl) this.throwbackEl.hidden = !(has && this.currentThrowback);
     this.copyBtn.disabled = !has;
     this.newBtn.disabled = this._scrambleBusy;
     this.newBtn.textContent = this._scrambleBusy ? 'Generating…' : 'New scramble';
@@ -735,7 +744,14 @@ export class TimerView {
     if (this.expandEl && !this.expandEl.hidden) {
       const textEl = this.expandEl.querySelector('[data-expand-scramble]');
       if (textEl) textEl.textContent = has ? this.currentScramble : 'No scramble';
+      const tagEl = this.expandEl.querySelector('[data-expand-throwback]');
+      if (tagEl) tagEl.hidden = !(has && this.currentThrowback);
     }
+  }
+
+  _isThrowbackScramble(text) {
+    const key = String(text ?? '').replace(/\s+/g, ' ').trim();
+    return Boolean(key) && this.throwbackTexts.has(key);
   }
 
   async _newScramble() {
@@ -743,8 +759,13 @@ export class TimerView {
     this._scrambleBusy = true;
     const seq = ++this._scrambleSeq;
     this._setScrambleUi();
+    // Roll once per new scramble, before asking for a WCA scramble. A hit
+    // replaces the generator entirely; a miss keeps the normal path.
+    const throwback = maybeThrowbackScramble(this.preferences.throwbackScrambles === true);
     let text = '';
-    if (typeof this.generateScramble === 'function') {
+    if (throwback) {
+      text = throwback.text;
+    } else if (typeof this.generateScramble === 'function') {
       try {
         text = String((await this.generateScramble()) || '').trim();
       } catch (err) {
@@ -756,10 +777,15 @@ export class TimerView {
     this._scrambleBusy = false;
     text = String(text || generateScramble(20)).replace(/\s+/g, ' ').trim();
     if (!text) text = generateScramble(20);
+    const isThrowback = Boolean(throwback) && text === throwback.text;
     this.scrambles = this.scrambles.slice(0, this.scramblePos + 1);
+    this.scrambleThrowbacks = this.scrambleThrowbacks.slice(0, this.scramblePos + 1);
     this.scrambles.push(text);
+    this.scrambleThrowbacks.push(isThrowback);
     this.scramblePos = this.scrambles.length - 1;
     this.currentScramble = text;
+    this.currentThrowback = isThrowback;
+    if (isThrowback) this.throwbackTexts.add(text);
     this._setScrambleUi();
   }
 
@@ -767,6 +793,7 @@ export class TimerView {
     if (this._scrambleBusy || this.scramblePos <= 0) return;
     this.scramblePos--;
     this.currentScramble = this.scrambles[this.scramblePos] || '';
+    this.currentThrowback = this.scrambleThrowbacks[this.scramblePos] === true;
     this._setScrambleUi();
   }
 
@@ -891,7 +918,10 @@ export class TimerView {
       <div class="timer-modal-card timer-expand-card${opening}" role="dialog" aria-modal="true" aria-label="Cube preview" tabindex="-1">
         <div class="timer-expand-head">
           <div class="timer-expand-copy">
-            <div class="timer-modal-eyebrow">Scramble preview</div>
+            <div class="timer-expand-eyebrow-row">
+              <div class="timer-modal-eyebrow">Scramble preview</div>
+              <span class="throwback-tag" data-expand-throwback${this.currentThrowback ? '' : ' hidden'}>Throwback scramble</span>
+            </div>
             <div class="timer-expand-scramble" data-expand-scramble>${escapeHtml(this.currentScramble || 'No scramble')}</div>
           </div>
           <button class="timer-modal-close timer-expand-close" data-expand-close type="button" aria-label="Close cube preview">×</button>
@@ -940,8 +970,10 @@ export class TimerView {
 
   // ----------------------------------------------------------------- timer
   _isOverlayOpen() {
+    const help = document.getElementById('help-modal');
     return Boolean(
-      (this.detailModal && this.detailModal.isOpen)
+      (help && !help.hidden)
+      || (this.detailModal && this.detailModal.isOpen)
       || (this.allSolvesEl && !this.allSolvesEl.hidden && !this.allSolvesEl.classList.contains('is-closing'))
       || (this.expandEl && !this.expandEl.hidden && !this.expandEl.classList.contains('is-closing')),
     );
@@ -1276,6 +1308,13 @@ export class TimerView {
     this._afterStateChange(prev, this.engine.state, performance.now());
   }
 
+  /** Drop a held press/hold without touching a running solve. */
+  cancelHeldInput() {
+    this._keyHolding = false;
+    this._pointerHolding = false;
+    if (this.engine.state === S.HOLDING || this.engine.state === S.READY) this._cancelHoldOnly();
+  }
+
   _handleWindowBlur() {
     this._keyHolding = false;
     this._pointerHolding = false;
@@ -1578,7 +1617,9 @@ export class TimerView {
     if (!found) return;
     this.detailSolve = { solveId, number: found.number };
     this.detailModal.decimals = this._timerDecimals();
-    this.detailModal.open(found.solve, found.number);
+    this.detailModal.open(found.solve, found.number, {
+      throwback: this._isThrowbackScramble(found.solve.scramble),
+    });
   }
 
   _closeSolveDetail(immediate = false) {
@@ -1597,15 +1638,22 @@ export class TimerView {
       return;
     }
     this.detailSolve.number = found.number;
-    this.detailModal.updateSolve(found.solve, found.number, this._timerDecimals());
+    this.detailModal.updateSolve(
+      found.solve,
+      found.number,
+      this._timerDecimals(),
+      this._isThrowbackScramble(found.solve.scramble),
+    );
   }
 
-  _openInSolver(scramble) {
+  _openInSolver(scramble, throwback) {
     const text = String(scramble ?? '').trim();
     if (!text || !this.onOpenInSolver) return;
+    const flag = throwback === true
+      || (throwback === undefined && this._isThrowbackScramble(text));
     this._closeAllOverlays();
     this._closeExpandedPreview();
-    this.onOpenInSolver(text);
+    this.onOpenInSolver(text, flag);
   }
 
   _openAllSolves() {

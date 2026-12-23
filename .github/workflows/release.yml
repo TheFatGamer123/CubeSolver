@@ -34,7 +34,7 @@ jobs:
         run: npm run build
 
       - name: Run tests
-        run: node --test test/engine.test.mjs test/display.test.mjs test/library.test.mjs test/model.test.mjs test/playback.test.mjs test/preferences.test.mjs test/persistence.test.mjs test/timer.test.mjs test/customization.test.mjs test/background.test.mjs test/format.test.mjs test/trainer.test.mjs test/trainerData.test.mjs
+        run: node --test test/engine.test.mjs test/display.test.mjs test/library.test.mjs test/model.test.mjs test/playback.test.mjs test/preferences.test.mjs test/persistence.test.mjs test/solutionCopy.test.mjs test/throwbackScramble.test.mjs test/timer.test.mjs test/customization.test.mjs test/background.test.mjs test/format.test.mjs test/trainer.test.mjs test/trainerData.test.mjs
 
       - name: Run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
@@ -80,11 +80,12 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           cat > release-notes.md <<EOF
-          CubeSolver ${version} is a copy and clarity update for the Tauri desktop app:
+          CubeSolver ${version} adds a set of workflow features to the Tauri desktop app:
 
-          - Settings copy: theme, background, cube preview, playback speed, timer precision and audio hints now cover the Trainer as well as the Timer; cost-model hints, the data-folder list and the appearance reset description match what the app actually does.
-          - Clearer labels and messages: update notifications read correctly when no version number is available, cost breakdowns say "wide/slice moves", Trainer pills show move counts, "Drill weakest 5" matches the Weakest 5 filter, and "Mark as learned" / "To learn" use consistent casing.
-          - Polish: typography and spelling are consistent across the app (ellipses, WebP, serialize, orbit hints), redundant update text was trimmed, and the window description now matches the algorithm library.
+          - Help & keyboard shortcuts: open the new help sheet with ? or F1, or the Help button in the header. It lists shortcuts for every workspace, keeps focus inside the sheet while open and returns focus when closed.
+          - Solver copy actions: Copy solution copies the displayed move sequence, and Copy summary copies the scramble, cross color, timings, full solution and stage breakdown.
+          - Timer stats and trend: session stats now include mo3 alongside Single, ao5 through ao100 and Mean, plus a rolling ao5 trend chart.
+          - Optional rare throwback scrambles: turn them on in Settings → Appearance → Scrambles for an occasional (about 1 in 25) old-school 25-move face-turn scramble, generated locally and marked as a throwback wherever it appears.
           EOF
 
       - name: Build unpacked app

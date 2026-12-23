@@ -2416,6 +2416,8 @@ export class TrainerView {
   }
 
   _externalOverlayOpen() {
+    const help = document.getElementById('help-modal');
+    if (help && !help.hidden) return true;
     const drawer = document.getElementById('settings-drawer');
     if (drawer && !drawer.hidden && !drawer.classList.contains('is-closing')) return true;
     const drawerBackdrop = document.getElementById('drawer-backdrop');
@@ -2690,6 +2692,13 @@ export class TrainerView {
     if (started && (this.engine.state === S.HOLDING || this.engine.state === S.READY)) {
       this._pointerHolding = true;
     }
+  }
+
+  /** Drop a held press/hold without touching a running solve. */
+  cancelHeldInput() {
+    this._keyHolding = false;
+    this._pointerHolding = false;
+    if (this.engine.state === S.HOLDING || this.engine.state === S.READY) this._cancelHoldOnly();
   }
 
   _handlePointerUp() {

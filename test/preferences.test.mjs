@@ -29,7 +29,7 @@ const AA = LIBRARY_STAGE_BY_KEY.pll.cases.find((c) => c.id === 'Aa');
 // ------------------------------------------------------------ pure defaults
 {
   const d = defaultPreferences();
-  eq(d, { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false }, 'default preferences');
+  eq(d, { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, throwbackScrambles: false }, 'default preferences');
   ok(d !== defaultPreferences(), 'defaultPreferences returns a fresh object');
   d.libraryPreview.enabled = false;
   eq(defaultPreferences().libraryPreview.enabled, true, 'mutating one default does not affect the next');
@@ -37,25 +37,25 @@ const AA = LIBRARY_STAGE_BY_KEY.pll.cases.find((c) => c.id === 'Aa');
   eq(DEFAULT_PREFERENCES.libraryPreview.motion, 'tilt', 'default motion is cursor tilt');
 
   for (const bad of [null, undefined, 'nope', 42, [], true]) {
-    eq(sanitizePreferences(bad), { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false }, `sanitize ${String(bad)}`);
+    eq(sanitizePreferences(bad), { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, throwbackScrambles: false }, `sanitize ${String(bad)}`);
   }
-  eq(sanitizePreferences({ libraryPreview: null, reduceMotion: 'yes' }), { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false }, 'invalid nested values fall back');
+  eq(sanitizePreferences({ libraryPreview: null, reduceMotion: 'yes' }), { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, throwbackScrambles: false }, 'invalid nested values fall back');
   eq(
     sanitizePreferences({ libraryPreview: { enabled: false, motion: 'static' }, reduceMotion: true }),
-    { version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: true },
+    { version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: true, throwbackScrambles: false },
     'valid preferences round-trip',
   );
   eq(
-    sanitizePreferences({ version: 1, libraryPreview: { enabled: false, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: true }),
-    { version: 1, libraryPreview: { enabled: false, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: true },
+    sanitizePreferences({ version: 1, libraryPreview: { enabled: false, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: true, throwbackScrambles: false }),
+    { version: 1, libraryPreview: { enabled: false, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: true, throwbackScrambles: false },
     'cursor tilt round-trips',
   );
-  eq(sanitizePreferences({ libraryPreview: { enabled: 0, motion: 'spin' } }), { version: 1, libraryPreview: { enabled: false, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false }, 'enabled coerces, bad motion resets tilt');
-  eq(sanitizePreferences({ libraryPreview: { enabled: 'yes', motion: 'STATIC' } }), { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false }, 'motion is case-sensitive enum');
+  eq(sanitizePreferences({ libraryPreview: { enabled: 0, motion: 'spin' } }), { version: 1, libraryPreview: { enabled: false, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, throwbackScrambles: false }, 'enabled coerces, bad motion resets tilt');
+  eq(sanitizePreferences({ libraryPreview: { enabled: 'yes', motion: 'STATIC' } }), { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, throwbackScrambles: false }, 'motion is case-sensitive enum');
   // Legacy saved values: the old autonomous 'rotate' sway migrates to cursor tilt.
   eq(
     sanitizePreferences({ libraryPreview: { enabled: true, motion: 'rotate' }, reduceMotion: false }),
-    { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false },
+    { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, throwbackScrambles: false },
     'legacy rotate motion migrates to cursor tilt',
   );
   eq(DEFAULT_PREFERENCES.cubeStyle, 'stickered', 'default cube style is stickered');
@@ -63,6 +63,9 @@ const AA = LIBRARY_STAGE_BY_KEY.pll.cases.find((c) => c.id === 'Aa');
   eq(sanitizePreferences({ cubeStyle: 'STICKERLESS' }).cubeStyle, 'stickered', 'cube style is a case-sensitive enum');
   eq(sanitizePreferences({ cubeStyle: 'glass' }).cubeStyle, 'stickered', 'unknown cube style falls back to stickered');
   eq(sanitizePreferences({ cubeStyle: null }).cubeStyle, 'stickered', 'null cube style falls back to stickered');
+  eq(sanitizePreferences({ throwbackScrambles: true }).throwbackScrambles, true, 'throwback preference round-trips when on');
+  eq(sanitizePreferences({ throwbackScrambles: 'yes' }).throwbackScrambles, false, 'throwback preference only accepts true');
+  eq(sanitizePreferences({ throwbackScrambles: 1 }).throwbackScrambles, false, 'throwback preference rejects truthy non-boolean');
 }
 
 // ----------------------------------------------------- pointer tilt mapping
@@ -109,7 +112,7 @@ try {
   // Electron bridge: file exists -> read userData value, loaded flag flips.
   {
     const legacy = makeLocalStorage({ 'cubesolver.preferences.v1': JSON.stringify({ libraryPreview: { enabled: true, motion: 'tilt' } }) });
-    const store = new Map([['prefs', JSON.stringify({ version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: true })]]);
+    const store = new Map([['prefs', JSON.stringify({ version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: true, throwbackScrambles: false })]]);
     const saves = [];
     setGlobal('localStorage', legacy);
     setGlobal('window', {
@@ -122,7 +125,7 @@ try {
     eq(m.isLoaded(), false, 'not loaded before read');
     eq(m.preferencesLoaded(), false, 'preferencesLoaded alias before read');
     const loaded = await m.loadPreferences();
-    eq(loaded, { version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: true }, 'loads existing userData preferences');
+    eq(loaded, { version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: true, throwbackScrambles: false }, 'loads existing userData preferences');
     eq(m.isLoaded(), true, 'loaded after read');
     ok(await m.loadPreferences() === loaded, 'cached after first read');
     eq(legacy.map.has('cubesolver.preferences.v1'), false, 'existing userData file drops stale legacy key');
@@ -130,7 +133,7 @@ try {
     const res = await m.savePreferences({ libraryPreview: { enabled: true, motion: 'bogus' }, reduceMotion: 1 });
     eq(res, { ok: true }, 'save resolves ok');
     eq(saves.length, 1, 'bridge save called once');
-    eq(saves[0], { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false }, 'save sends sanitized preferences');
+    eq(saves[0], { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, throwbackScrambles: false }, 'save sends sanitized preferences');
     eq(await m.loadPreferences(), saves[0], 'cache reflects save');
   }
 
@@ -148,7 +151,7 @@ try {
       },
     });
     const m = await freshStore('bridge-first-run');
-    const expected = { version: 1, libraryPreview: { enabled: false, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: true };
+    const expected = { version: 1, libraryPreview: { enabled: false, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: true, throwbackScrambles: false };
     eq(await m.loadPreferences(), expected, 'first run adopts localStorage and migrates legacy rotate');
     eq(saved, [expected], 'migration writes cleaned value to userData once');
     eq(legacy.map.has('cubesolver.preferences.v1'), false, 'legacy key removed after successful migration');
@@ -222,7 +225,7 @@ try {
     const res = await m.savePreferences({ libraryPreview: { enabled: false, motion: 'static' } });
     eq(res, { ok: true }, 'browser save ok');
     const stored = JSON.parse(globalThis.localStorage.getItem('cubesolver.preferences.v1'));
-    eq(stored, { version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: false }, 'browser save stored');
+    eq(stored, { version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: false, throwbackScrambles: false }, 'browser save stored');
   }
 
   // Save called while the initial read is still in flight waits for it and wins.
@@ -254,7 +257,7 @@ try {
 
 // ----------------------------------------------------- Settings Appearance UI
 {
-  const custom = { version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: true };
+  const custom = { version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: true, throwbackScrambles: true };
   const html = renderSettingsForm(defaultSettings(), custom);
   ok(html.includes('<h3>Appearance</h3>'), 'Appearance section rendered');
   ok(html.includes('3D hover preview on OLL / PLL'), 'preview toggle title');
@@ -279,6 +282,10 @@ try {
   ok(motion && motion.includes('checked'), 'reduce motion checked');
   ok(!html.includes('data-path="libraryPreview'), 'preview controls are not solver [data-path] fields');
   ok(!html.includes('data-path="reduceMotion"'), 'reduce motion is not a solver [data-path] field');
+  ok(html.includes('data-pref="throwbackScrambles"'), 'throwback toggle uses data-pref');
+  const throwback = html.match(/<input[^>]*data-pref="throwbackScrambles"[^>]*>/)?.[0] || '';
+  ok(throwback.includes('checked'), 'throwback toggle checked when saved on');
+  ok(html.includes('Throwback scrambles'), 'throwback toggle title');
 
   const defHtml = renderSettingsForm(defaultSettings());
   const defToggle = defHtml.match(/<input[^>]*data-pref="libraryPreview\.enabled"[^>]*>/)?.[0] || '';
@@ -287,6 +294,8 @@ try {
   ok(!/<option value="static" selected>/.test(defHtml), 'static not default');
   const defMotion = defHtml.match(/<input[^>]*data-pref="reduceMotion"[^>]*>/)?.[0] || '';
   ok(!defMotion.includes('checked'), 'reduce motion defaults off');
+  const defThrowback = defHtml.match(/<input[^>]*data-pref="throwbackScrambles"[^>]*>/)?.[0] || '';
+  ok(defThrowback && !defThrowback.includes('checked'), 'throwback defaults off');
 
   const fakeForm = {
     querySelectorAll(sel) {
@@ -296,10 +305,11 @@ try {
         { dataset: { pref: 'libraryPreview.motion' }, value: 'static' },
         { dataset: { pref: 'cubeStyle' }, value: 'stickerless' },
         { dataset: { pref: 'reduceMotion' }, checked: true },
+        { dataset: { pref: 'throwbackScrambles' }, checked: false },
       ];
     },
   };
-  eq(readPreferencesForm(fakeForm, custom), { version: 1, libraryPreview: { enabled: true, motion: 'static' }, cubeStyle: 'stickerless', reduceMotion: true }, 'readPreferencesForm maps form controls');
+  eq(readPreferencesForm(fakeForm, custom), { version: 1, libraryPreview: { enabled: true, motion: 'static' }, cubeStyle: 'stickerless', reduceMotion: true, throwbackScrambles: false }, 'readPreferencesForm maps form controls');
   const tiltForm = {
     querySelectorAll: () => [{ dataset: { pref: 'libraryPreview.motion' }, value: 'tilt' }],
   };
@@ -311,10 +321,15 @@ try {
   const partialForm = {
     querySelectorAll: () => [{ dataset: { pref: 'libraryPreview.motion' }, value: 'weird' }],
   };
-  const base = { version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: true };
-  eq(readPreferencesForm(partialForm, base), { version: 1, libraryPreview: { enabled: false, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: true }, 'missing controls keep base, bad select sanitized');
+  const base = { version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: true, throwbackScrambles: false };
+  eq(readPreferencesForm(partialForm, base), { version: 1, libraryPreview: { enabled: false, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: true, throwbackScrambles: false }, 'missing controls keep base, bad select sanitized');
   eq(readPreferencesForm(partialForm, { ...base, cubeStyle: 'stickerless' }).cubeStyle, 'stickerless', 'missing cube style control keeps base');
   eq(base.libraryPreview.motion, 'static', 'readPreferencesForm does not mutate base');
+  const throwbackForm = {
+    querySelectorAll: () => [{ dataset: { pref: 'throwbackScrambles' }, checked: true }],
+  };
+  eq(readPreferencesForm(throwbackForm, base).throwbackScrambles, true, 'throwback toggle reads from form');
+  eq(readPreferencesForm(tiltForm, custom).throwbackScrambles, true, 'missing throwback control keeps base value');
 }
 
 // ----------------------------------------------- CaseCard tooltip suppression

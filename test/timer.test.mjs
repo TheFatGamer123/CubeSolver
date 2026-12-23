@@ -7,8 +7,9 @@ import {
   INSPECTION_WARNINGS_MS, PLUS_TWO_PENALTY_MS, MANUAL_MAX_MS,
   TimerEngine, scrambleFacelets, formatTime, solveEffectiveMs, formatSolveResult,
   formatMetric, inspectionPenalty, inspectionClock, parseManualTime,
-  trimmedAverage, meanOf, bestSingle, bestAverage, computeStats,
+  trimmedAverage, meanOf, bestSingle, bestAverage, computeStats, trendSeries,
 } from '../src/features/timer/timerEngine.js';
+import { buildTrendChart } from '../src/features/timer/components/StatsPanel.js';
 import { createAudioAlerts, AUDIO_SOUNDS } from '../src/features/timer/audioAlerts.js';
 import { Cube } from '../src/core/cubeState.js';
 import { createScramblePrefetcher } from '../src/app/scramblePrefetch.js';
@@ -342,6 +343,7 @@ function solve(timeMs, penalty = 'none') {
   eq(statsEmpty, {
     count: 0,
     single: { now: null, best: null },
+    mo3: { now: null, best: null },
     ao5: { now: null, best: null },
     ao12: { now: null, best: null },
     ao50: { now: null, best: null },
@@ -356,6 +358,8 @@ function solve(timeMs, penalty = 'none') {
   eq(stats.count, 5, 'stats count');
   eq(stats.single.now, 13000, 'single now is newest effective time');
   eq(stats.single.best, 10000, 'single best');
+  eq(stats.mo3.now, 43000 / 3, 'mo3 now is mean of newest three');
+  eq(stats.mo3.best, 12000, 'mo3 best scans every rolling window');
   eq(stats.ao5.now, 13000, 'ao5 now');
   eq(stats.ao5.best, 13000, 'ao5 best');
   eq(stats.ao12.now, null, 'ao12 now needs 12');
@@ -368,8 +372,53 @@ function solve(timeMs, penalty = 'none') {
   ]);
   eq(dnfStats.single.now, 'DNF', 'newest DNF single');
   eq(dnfStats.single.best, 10000, 'best single still valid');
+  eq(dnfStats.mo3.now, 'DNF', 'mo3 with a DNF in its window');
   eq(dnfStats.ao5.now, 12000, 'ao5 with one DNF');
   eq(dnfStats.mean.now, 'DNF', 'mean with DNF');
+
+  // Session trend: fewer than 5 solves shows raw singles, then rolling ao5s.
+  eq(trendSeries([]), { mode: 'none', window: 5, points: [] }, 'empty trend');
+  const singleTrend = trendSeries([solve(10000), solve(12000, '+2'), solve(15000, 'DNF')]);
+  eq(singleTrend.mode, 'single', 'trend falls back to singles before 5 solves');
+  eq(singleTrend.window, 1, 'single trend window');
+  eq(singleTrend.points, [
+    { index: 0, value: 10000 },
+    { index: 1, value: 14000 },
+    { index: 2, value: 'DNF' },
+  ], 'single trend points');
+  const five = [solve(10000), solve(12000), solve(14000), solve(16000), solve(18000)];
+  const avgTrend = trendSeries(five, 5, 40);
+  eq(avgTrend.mode, 'average', 'trend switches to rolling average at 5');
+  eq(avgTrend.window, 5, 'trend window');
+  eq(avgTrend.points, [{ index: 4, value: 14000 }], 'trend ao5 single window');
+  const many = Array.from({ length: 12 }, (_, i) => solve(10000 + i * 1000));
+  const capped = trendSeries(many, 5, 3);
+  eq(capped.points.length, 3, 'trend caps points to the newest');
+  eq(capped.points.map((p) => p.index), [9, 10, 11], 'trend point indices are newest');
+  eq(capped.points[2].value, 19000, 'trend latest window mean');
+  const dnfTrend = trendSeries([
+    solve(10000), solve(11000), solve(12000), solve(13000), solve(14000, 'DNF'),
+    solve(9000), solve(10000), solve(11000), solve(12000), solve(13000),
+  ], 5, 40);
+  eq(dnfTrend.mode, 'average', 'trend with dnf');
+  eq(dnfTrend.points[0].value, 11000, 'trend consumes one DNF as the dropped worst result');
+  eq(dnfTrend.points.length, 6, 'trend includes every rolling window');
+
+  const emptyChart = buildTrendChart({ mode: 'none', window: 5, points: [] }, 2);
+  ok(emptyChart.empty, 'chart empty for no points');
+  eq(emptyChart.html, '', 'empty chart has no markup');
+  const singleChart = buildTrendChart(singleTrend, 2);
+  eq(singleChart.title, 'Solve trend', 'single chart title');
+  ok(singleChart.meta.includes('best 10.00'), 'single chart best meta');
+  ok(singleChart.html.includes('timer-trend-svg'), 'chart renders svg');
+  ok(singleChart.html.includes('timer-trend-dnf'), 'chart marks DNF gaps');
+  ok(singleChart.html.includes('aria-label='), 'chart is accessible');
+  const avgChart = buildTrendChart(avgTrend, 2);
+  eq(avgChart.title, 'ao5 trend', 'average chart title');
+  ok(avgChart.meta.includes('1 ao5'), 'average chart counts windows');
+  const dnfOnly = buildTrendChart({ mode: 'average', points: [{ index: 0, value: 'DNF' }] }, 2);
+  ok(dnfOnly.html.includes('No valid results'), 'all-DNF chart shows empty message');
+  ok(dnfOnly.ariaLabel.includes('DNF'), 'all-DNF chart label mentions DNF');
 }
 
 // -------------------------------------------------------- scramble preview

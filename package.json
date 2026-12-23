@@ -1,13 +1,13 @@
 {
   "name": "cubesolver",
   "productName": "CubeSolver",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "private": true,
   "type": "module",
   "description": "Speedcubing workspace with CFOP solve analysis, a 3D walkthrough, a timer, and an algorithm library.",
   "scripts": {
     "start": "node build.mjs && cargo run --manifest-path src-tauri/Cargo.toml",
-    "test": "node --test test/background.test.mjs test/customization.test.mjs test/display.test.mjs test/engine.test.mjs test/format.test.mjs test/library.test.mjs test/model.test.mjs test/persistence.test.mjs test/playback.test.mjs test/preferences.test.mjs test/timer.test.mjs test/trainer.test.mjs test/trainerData.test.mjs",
+    "test": "node --test test/background.test.mjs test/customization.test.mjs test/display.test.mjs test/engine.test.mjs test/format.test.mjs test/library.test.mjs test/model.test.mjs test/persistence.test.mjs test/playback.test.mjs test/preferences.test.mjs test/solutionCopy.test.mjs test/throwbackScramble.test.mjs test/timer.test.mjs test/trainer.test.mjs test/trainerData.test.mjs",
     "build": "node build.mjs",
     "icon": "node scripts/make-icon.mjs",
     "build:dir": "node build.mjs --minify && cargo build --release --manifest-path src-tauri/Cargo.toml && node scripts/stage-tauri.mjs",
