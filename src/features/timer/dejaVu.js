@@ -220,7 +220,7 @@ export function buildDejaVuComparison(currentSolve, store, options = {}) {
   };
 }
 
-/** Human delta label, e.g. "1.23 s faster", "0.45 s slower" or "Same time". */
+/** Human delta label, e.g. "1.23s faster", "0.45s slower" or "Same time". */
 export function formatDejaVuDelta(deltaMs, decimals = 2) {
   if (deltaMs === null || deltaMs === undefined) return 'No time comparison';
   const value = Number(deltaMs);
@@ -228,8 +228,66 @@ export function formatDejaVuDelta(deltaMs, decimals = 2) {
   if (Math.abs(value) < 1e-6) return 'Same time';
   const places = Number(decimals) === 3 ? 3 : 2;
   const abs = formatTime(Math.abs(value), places);
-  const unit = abs.includes(':') ? '' : ' s';
+  const unit = abs.includes(':') ? '' : 's';
   return `${abs}${unit} ${value < 0 ? 'faster' : 'slower'}`;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Relative age plus short date, e.g. "21 days ago · Dec 2, 2026". */
+export function formatDejaVuFirstDate(timestamp, now = Date.now()) {
+  const stamp = Number(timestamp);
+  if (!Number.isFinite(stamp) || stamp <= 0) return 'No date recorded';
+  const date = new Date(stamp);
+  if (Number.isNaN(date.getTime())) return 'No date recorded';
+  const nowMs = Number(now);
+  const reference = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const days = Math.max(0, Math.floor((reference - stamp) / DAY_MS));
+  const relative = days === 0 ? 'today' : days === 1 ? '1 day ago' : `${days} days ago`;
+  let shortDate;
+  try {
+    shortDate = date.toLocaleDateString('en-US', {
+      year: 'numeric', month: 'short', day: 'numeric',
+    });
+  } catch {
+    shortDate = date.toISOString().slice(0, 10);
+  }
+  return `${relative} · ${shortDate}`;
+}
+
+/** Relative percentage change from the first attempt, e.g. "−20.8%" or "+10.4%". */
+export function formatDejaVuPercent(currentMs, firstMs) {
+  if (currentMs === null || currentMs === undefined
+    || firstMs === null || firstMs === undefined) return '';
+  const current = Number(currentMs);
+  const first = Number(firstMs);
+  if (!Number.isFinite(current) || !Number.isFinite(first) || first <= 0) return '';
+  const pct = ((current - first) / first) * 100;
+  const rounded = Math.abs(pct).toFixed(1);
+  if (rounded === '0.0') return '0.0%';
+  return `${pct < 0 ? '−' : '+'}${rounded}%`;
+}
+
+/** Card-ready effective time and penalty flags for one attempt. */
+export function formatDejaVuAttempt(solve, decimals = 2) {
+  if (!solve || typeof solve !== 'object') {
+    return { text: '—', dnf: false, plus2: false, penalty: 'none' };
+  }
+  if (solve.penalty === 'DNF') {
+    return { text: 'DNF', dnf: true, plus2: false, penalty: 'DNF' };
+  }
+  const effective = solveEffectiveMs(solve);
+  if (effective === null) {
+    return { text: '—', dnf: false, plus2: false, penalty: 'none' };
+  }
+  const plus2 = solve.penalty === '+2';
+  const places = Number(decimals) === 3 ? 3 : 2;
+  return {
+    text: formatTime(effective, places),
+    dnf: false,
+    plus2,
+    penalty: plus2 ? '+2' : 'none',
+  };
 }
 
 /** Card headline covering faster/slower/same and DNF cases. */

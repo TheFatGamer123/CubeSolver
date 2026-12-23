@@ -802,21 +802,61 @@ html.reduce-motion .timer-modal-backdrop { animation: none !important; }
 }
 
 /* Déjà vu card */
+.timer-dejavu-backdrop.is-opening { animation: timer-dejavu-backdrop-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.timer-dejavu-backdrop.is-closing { animation: timer-dejavu-backdrop-out 130ms cubic-bezier(0.4, 0, 1, 1) both; }
+@keyframes timer-dejavu-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes timer-dejavu-backdrop-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
 .timer-dejavu-card {
+  --dejavu-accent: var(--muted);
+  --dejavu-border: var(--border-strong);
+  --dejavu-soft: var(--field);
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding-top: 24px;
+  border-color: var(--dejavu-border);
   background:
-    radial-gradient(circle at 100% 0%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 46%),
+    radial-gradient(circle at 100% 0%, color-mix(in srgb, var(--dejavu-accent) 9%, transparent), transparent 46%),
     var(--card);
+}
+.timer-dejavu-card.is-good {
+  --dejavu-accent: var(--good);
+  --dejavu-border: var(--accent-border);
+  --dejavu-soft: var(--accent-soft);
+}
+.timer-dejavu-card.is-bad {
+  --dejavu-accent: color-mix(in srgb, var(--warn) 78%, var(--muted));
+  --dejavu-border: color-mix(in srgb, var(--warn) 34%, var(--border-strong));
+  --dejavu-soft: color-mix(in srgb, var(--warn) 8%, transparent);
+}
+.timer-dejavu-card.is-neutral,
+.timer-dejavu-card.is-unrated {
+  --dejavu-accent: var(--muted);
+  --dejavu-border: color-mix(in srgb, var(--muted) 30%, var(--border-strong));
+  --dejavu-soft: color-mix(in srgb, var(--muted) 8%, transparent);
+}
+.timer-dejavu-card.is-opening { animation: timer-dejavu-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.timer-dejavu-card.is-closing { animation: timer-dejavu-out 130ms cubic-bezier(0.4, 0, 1, 1) both; }
+@keyframes timer-dejavu-in {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes timer-dejavu-out {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.96); }
 }
 .timer-dejavu-eyebrow {
   font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: var(--accent);
+  color: var(--dejavu-accent);
 }
 .timer-dejavu-headline {
   font-family: var(--mono);
@@ -830,7 +870,9 @@ html.reduce-motion .timer-modal-backdrop { animation: none !important; }
   overflow-wrap: anywhere;
 }
 .timer-dejavu-headline.is-good { color: var(--good); }
-.timer-dejavu-headline.is-bad { color: var(--bad); }
+.timer-dejavu-headline.is-bad { color: color-mix(in srgb, var(--warn) 78%, var(--muted)); }
+.timer-dejavu-headline.is-neutral,
+.timer-dejavu-headline.is-unrated { color: var(--muted); }
 .timer-dejavu-sub { font-size: 12px; line-height: 1.55; color: var(--muted); }
 .timer-dejavu-compare {
   display: grid;
@@ -850,8 +892,8 @@ html.reduce-motion .timer-modal-backdrop { animation: none !important; }
   background: var(--field);
 }
 .timer-dejavu-cell.is-current {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
+  border-color: var(--dejavu-border);
+  background: var(--dejavu-soft);
 }
 .timer-dejavu-cell-label {
   font-size: 9.5px;
@@ -871,7 +913,13 @@ html.reduce-motion .timer-modal-backdrop { animation: none !important; }
   white-space: nowrap;
 }
 .timer-dejavu-time.is-dnf { color: var(--bad); }
-.timer-dejavu-date { font-size: 10px; color: var(--muted-2); }
+.timer-dejavu-meta {
+  font-size: 10.5px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-2);
+}
+.timer-dejavu-penalty { color: var(--warn); font-weight: 650; white-space: nowrap; }
 .timer-dejavu-vs {
   align-self: center;
   font-size: 9.5px;
@@ -880,13 +928,109 @@ html.reduce-motion .timer-modal-backdrop { animation: none !important; }
   text-transform: uppercase;
   color: var(--muted-2);
 }
-.timer-dejavu-scramble-label {
+.timer-dejavu-scramble-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   margin-top: 4px;
+}
+.timer-dejavu-scramble-label {
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--muted-2);
+}
+.timer-dejavu-copy {
+  display: inline-grid;
+  grid-template-columns: 12px auto;
+  align-items: center;
+  column-gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    color var(--t-fast) var(--ease-out),
+    border-color 260ms ease-out,
+    background-color 260ms ease-out;
+}
+.timer-dejavu-copy:focus { outline: none; }
+.timer-dejavu-copy:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 7px;
+}
+.timer-dejavu-copy:hover { color: var(--text); background: var(--elev); border-color: var(--border); }
+.timer-dejavu-copy-icons {
+  display: grid;
+  grid-template-columns: 12px;
+  grid-template-rows: 12px;
+  place-items: center;
+}
+.timer-dejavu-copy-icon {
+  grid-area: 1 / 1;
+  width: 12px;
+  height: 12px;
+  display: block;
+  opacity: 0;
+  transform: scale(0.8);
+  transform-origin: center;
+  transition:
+    opacity 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.timer-dejavu-copy-icon.ic-copy { opacity: 1; transform: scale(1); }
+.timer-dejavu-copy-words {
+  display: grid;
+  align-items: center;
+  justify-items: center;
+}
+.timer-dejavu-copy-word {
+  grid-area: 1 / 1;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateY(2px);
+  pointer-events: none;
+  transition:
+    opacity 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.timer-dejavu-copy-word.is-copy { opacity: 1; transform: translateY(0); }
+.timer-dejavu-copy.is-copied,
+.timer-dejavu-copy.is-copy-failed {
+  transition:
+    color var(--t-fast) var(--ease-out),
+    border-color 160ms ease-out,
+    background-color 160ms ease-out;
+}
+.timer-dejavu-copy.is-copied {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.timer-dejavu-copy.is-copied .ic-copy { opacity: 0; transform: scale(0.8); }
+.timer-dejavu-copy.is-copied .ic-check { opacity: 1; transform: scale(1); }
+.timer-dejavu-copy.is-copy-failed {
+  color: var(--bad);
+  border-color: color-mix(in srgb, var(--bad) 34%, transparent);
+  background: color-mix(in srgb, var(--bad) 9%, transparent);
+}
+.timer-dejavu-copy.is-copied .timer-dejavu-copy-word.is-copy,
+.timer-dejavu-copy.is-copy-failed .timer-dejavu-copy-word.is-copy {
+  opacity: 0;
+  transform: translateY(2px);
+}
+.timer-dejavu-copy.is-copied .timer-dejavu-copy-word.is-copied,
+.timer-dejavu-copy.is-copy-failed .timer-dejavu-copy-word.is-failed {
+  opacity: 1;
+  transform: translateY(0);
 }
 .timer-dejavu-scramble {
   padding: 10px 12px;
@@ -899,8 +1043,34 @@ html.reduce-motion .timer-modal-backdrop { animation: none !important; }
   letter-spacing: 0.025em;
   color: var(--text-soft);
   word-break: break-word;
-  user-select: text;
-  -webkit-user-select: text;
+  cursor: copy;
+  transition:
+    border-color 260ms ease-out,
+    background-color 260ms ease-out,
+    color var(--t-fast) var(--ease-out);
+}
+.timer-dejavu-scramble:focus { outline: none; }
+.timer-dejavu-scramble:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 10px;
+}
+.timer-dejavu-scramble:hover { border-color: var(--border-strong); color: var(--text); }
+.timer-dejavu-scramble.is-copied,
+.timer-dejavu-scramble.is-copy-failed {
+  transition:
+    border-color 160ms ease-out,
+    background-color 160ms ease-out,
+    color var(--t-fast) var(--ease-out);
+}
+.timer-dejavu-scramble.is-copied {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--border-soft));
+  background: color-mix(in srgb, var(--accent) 8%, var(--field));
+  color: var(--text);
+}
+.timer-dejavu-scramble.is-copy-failed {
+  border-color: color-mix(in srgb, var(--bad) 38%, var(--border-soft));
+  background: color-mix(in srgb, var(--bad) 7%, var(--field));
 }
 .timer-dejavu-actions {
   display: flex;
@@ -910,6 +1080,20 @@ html.reduce-motion .timer-modal-backdrop { animation: none !important; }
   margin-top: 10px;
 }
 .timer-dejavu-actions .spacer { flex: 1 1 auto; }
+html.reduce-motion .timer-dejavu-card,
+html.reduce-motion .timer-dejavu-backdrop { animation: none !important; }
+html.reduce-motion .timer-dejavu-copy,
+html.reduce-motion .timer-dejavu-copy-icon,
+html.reduce-motion .timer-dejavu-copy-word,
+html.reduce-motion .timer-dejavu-scramble { transition: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .timer-dejavu-card,
+  .timer-dejavu-backdrop { animation: none !important; }
+  .timer-dejavu-copy,
+  .timer-dejavu-copy-icon,
+  .timer-dejavu-copy-word,
+  .timer-dejavu-scramble { transition: none !important; }
+}
 
 /* SolveDetailModal */
 .timer-solve-modal {

@@ -7,7 +7,8 @@ import {
   DEJA_VU_RATE, DEJA_VU_COOLDOWN_SCRAMBLES,
   normalizeScramble, dejaVuHistory, rollDejaVu, maybeDejaVuScramble,
   findFirstAttempt, buildDejaVuComparison,
-  formatDejaVuDelta, formatDejaVuHeadline,
+  formatDejaVuDelta, formatDejaVuHeadline, formatDejaVuFirstDate,
+  formatDejaVuPercent, formatDejaVuAttempt,
 } from '../src/features/timer/dejaVu.js';
 
 let checks = 0;
@@ -312,15 +313,53 @@ function fullEligibleStore(count = DEJA_VU_MIN_HISTORY) {
 
 // ---------------------------------------------------------------- formatting
 {
-  eq(formatDejaVuDelta(-1230), '1.23 s faster', 'negative delta formats as faster');
-  eq(formatDejaVuDelta(450), '0.45 s slower', 'positive delta formats as slower');
+  eq(formatDejaVuDelta(-1230), '1.23s faster', 'negative delta formats as faster without unit space');
+  eq(formatDejaVuDelta(450), '0.45s slower', 'positive delta formats as slower without unit space');
   eq(formatDejaVuDelta(0), 'Same time', 'zero delta is same time');
   eq(formatDejaVuDelta(0.0000001), 'Same time', 'near-zero delta is same time');
   eq(formatDejaVuDelta(null), 'No time comparison', 'null delta');
   eq(formatDejaVuDelta(undefined), 'No time comparison', 'undefined delta');
   eq(formatDejaVuDelta(NaN), 'No time comparison', 'NaN delta');
-  eq(formatDejaVuDelta(-1234, 3), '1.234 s faster', 'three-decimal delta');
+  eq(formatDejaVuDelta(-1234, 3), '1.234s faster', 'three-decimal delta');
   eq(formatDejaVuDelta(-65000), '1:05.00 faster', 'over-a-minute delta omits unit suffix');
+}
+
+// ----------------------------------------------- readable dates and percents
+{
+  const localNow = new Date(2026, 11, 23, 12, 0, 0).getTime();
+  const localOld = new Date(2026, 11, 2, 12, 0, 0).getTime();
+  eq(formatDejaVuFirstDate(localOld, localNow), '21 days ago · Dec 2, 2026', 'first date shows relative age and short date');
+  eq(formatDejaVuFirstDate(localNow - 3 * 60 * 60 * 1000, localNow), 'today · Dec 23, 2026', 'same-day attempt reads today');
+  eq(formatDejaVuFirstDate(localNow - DAY, localNow), '1 day ago · Dec 22, 2026', 'single day is singular');
+  eq(formatDejaVuFirstDate(0, localNow), 'No date recorded', 'missing timestamp fallback');
+  eq(formatDejaVuFirstDate(-5, localNow), 'No date recorded', 'negative timestamp fallback');
+  eq(formatDejaVuFirstDate(NaN, localNow), 'No date recorded', 'NaN timestamp fallback');
+  eq(formatDejaVuFirstDate(localNow, localNow), 'today · Dec 23, 2026', 'zero age reads today');
+
+  eq(formatDejaVuPercent(9500, 12000), '−20.8%', 'faster percent uses true minus and one decimal');
+  eq(formatDejaVuPercent(13250, 12000), '+10.4%', 'slower percent uses plus sign');
+  eq(formatDejaVuPercent(12000, 12000), '0.0%', 'equal percent is zero');
+  eq(formatDejaVuPercent(12000.1, 12000), '0.0%', 'sub-tenth percent rounds to zero');
+  eq(formatDejaVuPercent(null, 12000), '', 'missing current time has no percent');
+  eq(formatDejaVuPercent(9500, null), '', 'missing first time has no percent');
+  eq(formatDejaVuPercent(9500, 0), '', 'zero first time has no percent');
+  eq(formatDejaVuPercent(NaN, 12000), '', 'NaN current time has no percent');
+
+  eq(formatDejaVuAttempt({ timeMs: 10234, penalty: 'none' }), {
+    text: '10.23', dnf: false, plus2: false, penalty: 'none',
+  }, 'plain attempt formats effective time');
+  eq(formatDejaVuAttempt({ timeMs: 10000, penalty: '+2' }), {
+    text: '12.00', dnf: false, plus2: true, penalty: '+2',
+  }, 'plus-two attempt shows penalised time and flag');
+  eq(formatDejaVuAttempt({ timeMs: 10000, penalty: 'DNF' }), {
+    text: 'DNF', dnf: true, plus2: false, penalty: 'DNF',
+  }, 'DNF attempt shows DNF flag');
+  eq(formatDejaVuAttempt({ timeMs: 12345, penalty: 'none' }, 3), {
+    text: '12.345', dnf: false, plus2: false, penalty: 'none',
+  }, 'attempt respects three decimals');
+  eq(formatDejaVuAttempt(null), {
+    text: '—', dnf: false, plus2: false, penalty: 'none',
+  }, 'missing attempt is an em dash');
 }
 
 {
@@ -333,10 +372,10 @@ function fullEligibleStore(count = DEJA_VU_MIN_HISTORY) {
     deltaMs: -2000,
     outcome: 'faster',
   };
-  eq(formatDejaVuHeadline(base), '2.00 s faster', 'faster headline');
-  eq(formatDejaVuHeadline({ ...base, deltaMs: 1500, outcome: 'slower' }), '1.50 s slower', 'slower headline');
+  eq(formatDejaVuHeadline(base), '2.00s faster', 'faster headline');
+  eq(formatDejaVuHeadline({ ...base, deltaMs: 1500, outcome: 'slower' }), '1.50s slower', 'slower headline');
   eq(formatDejaVuHeadline({ ...base, deltaMs: 0, outcome: 'same' }), 'Same time', 'same headline');
-  eq(formatDejaVuHeadline({ ...base, deltaMs: -1234, outcome: 'faster' }, 3), '1.234 s faster', 'headline respects decimals');
+  eq(formatDejaVuHeadline({ ...base, deltaMs: -1234, outcome: 'faster' }, 3), '1.234s faster', 'headline respects decimals');
 
   const dnfCurrent = { ...base, outcome: 'unrated', deltaMs: null, currentMs: null, currentSolve: { id: 'c', penalty: 'DNF' } };
   eq(formatDejaVuHeadline(dnfCurrent), 'DNF this time', 'current DNF headline');

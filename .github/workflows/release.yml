@@ -80,10 +80,12 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           cat > release-notes.md <<EOF
-          CubeSolver ${version} adds a Déjà vu feature to the Tauri desktop Timer:
+          CubeSolver ${version} polishes the Tauri desktop Timer's Déjà vu card:
 
-          - Every so often, once enough Timer history exists, the Timer quietly brings back one of your own older scrambles (at least two weeks old). After you solve it, a Déjà vu card compares that attempt with your first one.
-          - Timer only: the Solver and Trainer are unchanged.
+          - Clearer card layout: a tighter headline, a shorter subtitle, the first attempt's relative age and date, and how much faster or slower this attempt was.
+          - Outcome colors distinguish faster, slower, tied, and unrated attempts, and penalised attempts show their final times.
+          - The scramble can be copied from the scramble box or its Copy button, with smooth Copy/Copied feedback that respects reduced motion.
+          - The card is fully keyboard accessible. Timer only: the Solver and Trainer are unchanged.
           EOF
 
       - name: Build unpacked app

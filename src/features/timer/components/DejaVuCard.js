@@ -1,9 +1,12 @@
 // Post-solve "Déjà vu" card: compares the solve just recorded with the first
 // recorded attempt at the same old scramble. Owned by TimerView; the modal
 // backdrop blocks timing shortcuts until dismissed.
-import { formatSolveResult } from '../timerEngine.js';
-import { formatDejaVuHeadline } from '../dejaVu.js';
-import { escapeHtml, formatTimestamp, blurOnPointer, prefersReducedMotion } from '../util.js';
+import {
+  formatDejaVuAttempt, formatDejaVuFirstDate, formatDejaVuHeadline, formatDejaVuPercent,
+} from '../dejaVu.js';
+import { escapeHtml, blurOnPointer, prefersReducedMotion } from '../util.js';
+
+const COPY_FEEDBACK_MS = 1400;
 
 export class DejaVuCard {
   constructor(host, handlers = {}) {
@@ -15,11 +18,21 @@ export class DejaVuCard {
     this.decimals = 2;
     this.canViewOriginal = false;
     this._closeTimer = 0;
+    this._copyTimer = 0;
+    this._copySeq = 0;
     this._previousFocus = null;
     this._inerted = [];
+    this._onDocKeyDown = (e) => this._handleDocumentKeyDown(e);
+    document.addEventListener('keydown', this._onDocKeyDown, true);
 
     this.host.addEventListener('click', (e) => {
       if (!this.isOpen) return;
+      const copy = e.target.closest('[data-dejavu-copy]');
+      if (copy) {
+        blurOnPointer(e, copy);
+        this._copyScramble();
+        return;
+      }
       const view = e.target.closest('[data-dejavu-view-original]');
       if (view) {
         if (view.disabled || !this.canViewOriginal) return;
@@ -36,32 +49,50 @@ export class DejaVuCard {
       const backdrop = this.host.querySelector('.timer-modal-backdrop');
       if (backdrop && e.target === backdrop) this.onClose();
     });
+  }
 
-    this.host.addEventListener('keydown', (e) => {
-      if (!this.isOpen || e.key !== 'Tab') return;
-      const card = this.host.querySelector('[data-dejavu-card]');
-      if (!card) return;
-      const focusable = Array.from(card.querySelectorAll(
-        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      ));
-      if (!focusable.length) {
+  _handleDocumentKeyDown(e) {
+    if (!this.isOpen || e.isComposing) return;
+    const key = typeof e.key === 'string' ? e.key : '';
+    if (key === 'Tab') {
+      this._trapFocus(e);
+      return;
+    }
+    const dismiss = key === 'Escape' || key === 'Esc' || e.code === 'Escape'
+      || key === 'Enter' || e.code === 'Enter' || e.code === 'NumpadEnter'
+      || key === ' ' || key === 'Spacebar' || e.code === 'Space';
+    if (!dismiss) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    if (e.repeat) return;
+    this.onClose();
+  }
+
+  _trapFocus(e) {
+    if (!this.isOpen) return;
+    const card = this.host.querySelector('[data-dejavu-card]');
+    if (!card) return;
+    const focusable = Array.from(card.querySelectorAll(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ));
+    if (!focusable.length) {
+      e.preventDefault();
+      card.focus({ preventScroll: true });
+      return;
+    }
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    const active = document.activeElement;
+    if (e.shiftKey) {
+      if (active === first || !card.contains(active)) {
         e.preventDefault();
-        card.focus({ preventScroll: true });
-        return;
+        last.focus({ preventScroll: true });
       }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      const active = document.activeElement;
-      if (e.shiftKey) {
-        if (active === first || !card.contains(active)) {
-          e.preventDefault();
-          last.focus({ preventScroll: true });
-        }
-      } else if (active === last || !card.contains(active)) {
-        e.preventDefault();
-        first.focus({ preventScroll: true });
-      }
-    });
+    } else if (active === last || !card.contains(active)) {
+      e.preventDefault();
+      first.focus({ preventScroll: true });
+    }
   }
 
   open(comparison, options = {}) {
@@ -69,6 +100,9 @@ export class DejaVuCard {
     const alreadyOpen = this.isOpen;
     clearTimeout(this._closeTimer);
     this._closeTimer = 0;
+    clearTimeout(this._copyTimer);
+    this._copyTimer = 0;
+    this._copySeq++;
     if (!alreadyOpen) {
       this._previousFocus = document.activeElement instanceof HTMLElement
         ? document.activeElement
@@ -119,37 +153,59 @@ export class DejaVuCard {
     const opening = entering ? ' is-opening' : '';
     const current = comparison.currentSolve;
     const first = comparison.firstAttempt;
-    const currentText = formatSolveResult(current, this.decimals);
-    const firstText = formatSolveResult(first, this.decimals);
+    const currentAttempt = formatDejaVuAttempt(current, this.decimals);
+    const firstAttempt = formatDejaVuAttempt(first, this.decimals);
     const headline = formatDejaVuHeadline(comparison, this.decimals);
-    const tone = comparison.outcome === 'faster'
-      ? 'good'
-      : comparison.outcome === 'slower' ? 'bad' : 'neutral';
-    const firstDate = formatTimestamp(first?.timestamp);
+    const outcome = comparison.outcome || 'unrated';
+    const tone = outcome === 'faster' ? 'is-good'
+      : outcome === 'slower' ? 'is-bad'
+        : outcome === 'same' ? 'is-neutral' : 'is-unrated';
+    const percent = formatDejaVuPercent(comparison.currentMs, comparison.firstMs);
+    const currentMeta = `Just now${percent ? ` · ${percent}` : ''}`;
+    const penaltyTag = (attempt) => (attempt.plus2
+      ? ' · <span class="timer-dejavu-penalty" data-dejavu-penalty>(+2)</span>'
+      : '');
+    const currentMetaHtml = `${escapeHtml(currentMeta)}${penaltyTag(currentAttempt)}`;
+    const firstMetaHtml = `${escapeHtml(formatDejaVuFirstDate(first?.timestamp))}${penaltyTag(firstAttempt)}`;
     const scramble = comparison.scramble || '';
     const viewButton = this.canViewOriginal
       ? '<button class="btn btn-ghost btn-sm" data-dejavu-view-original type="button">View first attempt</button>'
       : '';
-    this.host.innerHTML = `<div class="timer-modal-backdrop${opening}" data-dejavu-backdrop>
-      <div class="timer-modal-card timer-dejavu-card${opening}" data-dejavu-card role="dialog" aria-modal="true" aria-labelledby="timer-dejavu-headline" tabindex="-1">
+    this.host.innerHTML = `<div class="timer-modal-backdrop timer-dejavu-backdrop${opening}" data-dejavu-backdrop>
+      <div class="timer-modal-card timer-dejavu-card ${tone}${opening}" data-dejavu-card data-outcome="${escapeHtml(outcome)}" role="dialog" aria-modal="true" aria-labelledby="timer-dejavu-headline" aria-describedby="timer-dejavu-sub" tabindex="-1">
         <button class="timer-modal-close" data-dejavu-close type="button" aria-label="Close Déjà vu card">×</button>
         <div class="timer-dejavu-eyebrow">Déjà vu</div>
-        <div class="timer-dejavu-headline is-${tone}" id="timer-dejavu-headline" data-dejavu-outcome>${escapeHtml(headline)}</div>
-        <div class="timer-dejavu-sub">You've solved this scramble before. This is how this attempt compares with your first.</div>
+        <div class="timer-dejavu-headline ${tone}" id="timer-dejavu-headline" data-dejavu-outcome>${escapeHtml(headline)}</div>
+        <div class="timer-dejavu-sub" id="timer-dejavu-sub">Matched against your first solve on this scramble.</div>
         <div class="timer-dejavu-compare">
           <div class="timer-dejavu-cell is-current">
             <span class="timer-dejavu-cell-label">This attempt</span>
-            <span class="timer-dejavu-time${currentText === 'DNF' ? ' is-dnf' : ''}" data-dejavu-current>${escapeHtml(currentText)}</span>
+            <span class="timer-dejavu-time${currentAttempt.dnf ? ' is-dnf' : ''}" data-dejavu-current data-penalty="${currentAttempt.penalty}">${escapeHtml(currentAttempt.text)}</span>
+            <span class="timer-dejavu-meta timer-dejavu-current-meta" data-dejavu-current-sub>${currentMetaHtml}</span>
           </div>
           <span class="timer-dejavu-vs" aria-hidden="true">vs</span>
           <div class="timer-dejavu-cell">
             <span class="timer-dejavu-cell-label">First attempt</span>
-            <span class="timer-dejavu-time${firstText === 'DNF' ? ' is-dnf' : ''}" data-dejavu-first>${escapeHtml(firstText)}</span>
-            <span class="timer-dejavu-date">${escapeHtml(firstDate)}</span>
+            <span class="timer-dejavu-time${firstAttempt.dnf ? ' is-dnf' : ''}" data-dejavu-first data-penalty="${firstAttempt.penalty}">${escapeHtml(firstAttempt.text)}</span>
+            <span class="timer-dejavu-meta timer-dejavu-date" data-dejavu-first-sub>${firstMetaHtml}</span>
           </div>
         </div>
-        <div class="timer-dejavu-scramble-label">Scramble</div>
-        <div class="timer-dejavu-scramble" data-dejavu-scramble>${escapeHtml(scramble)}</div>
+        <div class="timer-dejavu-scramble-head">
+          <div class="timer-dejavu-scramble-label">Scramble</div>
+          <button class="timer-dejavu-copy" data-dejavu-copy data-dejavu-copy-button type="button" title="Copy scramble">
+            <span class="timer-dejavu-copy-icons" aria-hidden="true">
+              <svg class="timer-dejavu-copy-icon ic-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>
+              <svg class="timer-dejavu-copy-icon ic-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+            </span>
+            <span class="timer-dejavu-copy-words" aria-hidden="true">
+              <span class="timer-dejavu-copy-word is-copy">Copy</span>
+              <span class="timer-dejavu-copy-word is-copied">Copied</span>
+              <span class="timer-dejavu-copy-word is-failed">Copy failed</span>
+            </span>
+            <span class="sr-only" data-dejavu-copy-label aria-live="polite">Copy</span>
+          </button>
+        </div>
+        <div class="timer-dejavu-scramble" data-dejavu-scramble data-dejavu-copy role="button" tabindex="0" aria-label="Copy scramble: ${escapeHtml(scramble)}" title="Click to copy scramble">${escapeHtml(scramble)}</div>
         <div class="timer-dejavu-actions">
           ${viewButton}
           <span class="spacer"></span>
@@ -159,12 +215,66 @@ export class DejaVuCard {
     </div>`;
   }
 
+  async _copyScramble() {
+    const comparison = this.comparison;
+    const text = String(comparison?.scramble || '').trim();
+    if (!text) return;
+    const seq = ++this._copySeq;
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+      document.body.appendChild(ta);
+      ta.select();
+      try { copied = document.execCommand('copy'); } catch { copied = false; }
+      ta.remove();
+      if (active && active.isConnected && this.host.contains(active)) {
+        try { active.focus({ preventScroll: true }); } catch { /* ignore */ }
+      }
+    }
+    if (!this.isOpen || this._copySeq !== seq || this.comparison !== comparison) return;
+    this._flashCopyFeedback(copied ? 'Copied' : 'Copy failed', copied);
+  }
+
+  _flashCopyFeedback(label, copied) {
+    const button = this.host.querySelector('[data-dejavu-copy-button]');
+    const box = this.host.querySelector('[data-dejavu-scramble]');
+    const labelEl = this.host.querySelector('[data-dejavu-copy-label]');
+    if (labelEl) labelEl.textContent = label;
+    button?.classList.toggle('is-copied', copied);
+    button?.classList.toggle('is-copy-failed', !copied);
+    box?.classList.toggle('is-copied', copied);
+    box?.classList.toggle('is-copy-failed', !copied);
+    clearTimeout(this._copyTimer);
+    this._copyTimer = setTimeout(() => {
+      this._copyTimer = 0;
+      if (!this.isOpen) return;
+      if (labelEl && labelEl.isConnected) labelEl.textContent = 'Copy';
+      button?.classList.remove('is-copied', 'is-copy-failed');
+      box?.classList.remove('is-copied', 'is-copy-failed');
+    }, COPY_FEEDBACK_MS);
+  }
+
   close(immediate = false) {
     if (!this.isOpen && !this.host.firstElementChild) return;
     const wasOpen = this.isOpen;
     this.isOpen = false;
     this.comparison = null;
     this.canViewOriginal = false;
+    clearTimeout(this._copyTimer);
+    this._copyTimer = 0;
+    this._copySeq++;
     if (wasOpen) {
       this._restoreBackgroundInert();
       this._restoreFocus();
@@ -188,12 +298,16 @@ export class DejaVuCard {
       this._closeTimer = 0;
       if (this.isOpen) return;
       this.host.innerHTML = '';
-    }, 140);
+    }, 130);
   }
 
   destroy() {
+    document.removeEventListener('keydown', this._onDocKeyDown, true);
     clearTimeout(this._closeTimer);
     this._closeTimer = 0;
+    clearTimeout(this._copyTimer);
+    this._copyTimer = 0;
+    this._copySeq++;
     this._restoreBackgroundInert();
     this._previousFocus = null;
     this.isOpen = false;
