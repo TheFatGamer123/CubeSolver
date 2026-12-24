@@ -79,14 +79,12 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          cat > release-notes.md <<EOF
-          CubeSolver ${version} polishes the Tauri desktop Timer's Déjà vu card:
-
-          - Clearer card layout: a tighter headline, a shorter subtitle, the first attempt's relative age and date, and how much faster or slower this attempt was.
-          - Outcome colors distinguish faster, slower, tied, and unrated attempts, and penalised attempts show their final times.
-          - The scramble can be copied from the scramble box or its Copy button, with smooth Copy/Copied feedback that respects reduced motion.
-          - The card is fully keyboard accessible. Timer only: the Solver and Trainer are unchanged.
-          EOF
+          notes=".github/release-notes.md"
+          if [ ! -s "$notes" ]; then
+            echo "Missing $notes. Write the hand-written release notes before tagging." >&2
+            exit 1
+          fi
+          { printf 'CubeSolver %s\n\n' "$version"; cat "$notes"; } > release-notes.md
 
       - name: Build unpacked app
         run: npm run build:dir

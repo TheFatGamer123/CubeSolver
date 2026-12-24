@@ -1,4 +1,4 @@
-// GENERATED FILE - do not edit by hand. Rebuild with tools/build-algs.mjs.
+// GENERATED FILE - do not edit by hand.
 //
 // Algorithm data sources:
 //   - reco.nz (https://reco.nz/algs/oll, https://reco.nz/algs/pll): top-solver

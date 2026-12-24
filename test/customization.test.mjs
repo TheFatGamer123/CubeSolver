@@ -70,6 +70,7 @@ function makeClassList() {
   eq(d.cube.highlight.mode, 'remaining', 'default highlight mode');
   eq(d.cube.highlight.color, 'accent', 'highlight follows accent by default');
   eq(d.cube.playbackSpeed, 1, 'default playback speed');
+  eq(d.cube.crossFaceDown, true, 'cross faces down by default');
   eq(d.timer.precision, 2, 'default precision 2');
   eq(d.timer.holdDelayMs, 300, 'default hold delay 300');
   eq(d.timer.zenMode, false, 'zen off by default');
@@ -170,6 +171,7 @@ function makeClassList() {
       finish: { darkness: -10, gloss: 0 },
       highlight: { color: 'rainbow', thickness: 99, dimLevel: -5, mode: 'everything' },
       playbackSpeed: 3,
+      crossFaceDown: 0,
     },
     timer: {
       digitSize: 999, precision: 9,
@@ -211,6 +213,7 @@ function makeClassList() {
   eq(c.cube.highlight.dimLevel, 5, 'highlight dim clamped low');
   eq(c.cube.highlight.mode, 'remaining', 'bad highlight mode falls back');
   eq(c.cube.playbackSpeed, 1, 'unsupported playback speed falls back');
+  eq(c.cube.crossFaceDown, false, 'crossFaceDown falsy coerced');
   eq(c.timer.digitSize, 140, 'digit size clamped high');
   eq(c.timer.precision, 2, 'invalid precision falls back');
   eq(c.timer.colors.hold, '#E8B34A', 'bad hold color falls back');
@@ -228,7 +231,7 @@ function makeClassList() {
   const low = sanitizeCustomization({
     theme: 'oled', accent: 'custom', customAccent: '#12ab34', monoFont: 'fira', density: 'compact', borders: 'borderless',
     background: { mode: 'image', image: '  bg-ok_1.webp  ', dim: -5, brightness: 999, panelOpacity: 999, panelBlur: -4, fit: 'tile', position: 'bottom', scope: 'timer' },
-    cube: { highlight: { color: '#aabbcc', thickness: 0.1, dimLevel: 999, mode: 'off' }, playbackSpeed: 2 },
+    cube: { highlight: { color: '#aabbcc', thickness: 0.1, dimLevel: 999, mode: 'off' }, playbackSpeed: 2, crossFaceDown: false },
     timer: { digitSize: 10, precision: 3, colors: { readyFollow: true, runningDefault: true }, holdDelayMs: -50 },
     audio: { volume: -20 },
   });
@@ -252,6 +255,7 @@ function makeClassList() {
   eq(low.cube.highlight.dimLevel, 80, 'dim clamped high');
   eq(low.cube.highlight.mode, 'off', 'off mode kept');
   eq(low.cube.playbackSpeed, 2, '2x speed kept');
+  eq(low.cube.crossFaceDown, false, 'crossFaceDown false kept');
   eq(low.timer.digitSize, 70, 'digit size clamped low');
   eq(low.timer.precision, 3, 'precision 3 kept');
   eq(low.timer.colors.readyFollow, true, 'readyFollow true kept');
@@ -286,13 +290,14 @@ function makeClassList() {
     { U: '#222222', D: '#111111', F: '#444444', B: '#333333', L: '#555555', R: '#666666' }, 'library palette swaps U/D and F/B');
   eq(libraryPaletteFrom(null), libraryPaletteFrom(WCA_PALETTE), 'library palette defaults to WCA');
 
-  const app = cubeAppearanceFor({ theme: 'oled', accent: 'rose', cube: { finish: { darkness: 20, gloss: false }, highlight: { color: 'accent', thickness: 1.5, dimLevel: 40 }, playbackSpeed: 1.5 } });
+  const app = cubeAppearanceFor({ theme: 'oled', accent: 'rose', cube: { finish: { darkness: 20, gloss: false }, highlight: { color: 'accent', thickness: 1.5, dimLevel: 40 }, playbackSpeed: 1.5, crossFaceDown: false } });
   eq(app.accentColor, ACCENT_PRESETS.rose.color, 'appearance accent');
   eq(app.finish, { darkness: 20, gloss: false }, 'appearance finish');
   eq(app.highlight.color, ACCENT_PRESETS.rose.color, 'appearance highlight resolves accent');
   eq(app.highlight.thickness, 1.5, 'appearance highlight thickness');
   eq(app.highlight.mode, 'remaining', 'appearance default mode');
   eq(app.playbackSpeed, 1.5, 'appearance playback speed');
+  eq(app.crossFaceDown, false, 'appearance crossFaceDown');
   ok(app.palette !== WCA_PALETTE, 'appearance palette is a copy');
   const lib = cubeAppearanceFor({}, null, { library: true });
   eq(lib.palette.U, WCA_PALETTE.D, 'library appearance swaps U to D color');
@@ -719,10 +724,12 @@ function makeClassList() {
   ok(background.includes('data-bg-section="gradient" hidden'), 'gradient section hidden when mode is image');
 
   const cube = renderSettingsPanel('cube', base, null, raw.customization);
-  for (const label of ['Sticker palette', 'Plastic and gap darkness', 'Glossy finish', 'Follow accent color',
-    'Outline color', 'Highlight mode', 'Outline thickness', 'Non-moving piece dim', 'Default playback speed']) {
+  for (const label of ['Sticker palette', 'Plastic and gap darkness', 'Glossy finish', 'Orientation', 'Cross face down',
+    'Follow accent color', 'Outline color', 'Highlight mode', 'Outline thickness', 'Non-moving piece dim', 'Default playback speed']) {
     ok(cube.includes(label), `cube panel has ${label}`);
   }
+  ok(cube.includes('data-cust="cube.crossFaceDown"'), 'cube panel has cross-face-down checkbox');
+  ok(/data-cust="cube\.crossFaceDown"[^>]*checked/.test(cube), 'cross-face-down checked by default');
   for (const face of FACE_KEYS) ok(cube.includes(`data-cust="cube.palette.${face}"`), `cube palette picker ${face}`);
   for (const key of Object.keys(PALETTE_PRESETS)) ok(cube.includes(`data-palette="${key}"`), `palette chip ${key}`);
   ok(cube.includes('Reset to WCA'), 'reset palette chip present');
@@ -774,6 +781,7 @@ function makeClassList() {
     { dataset: { cust: 'cube.highlight.color' }, type: 'color', value: '#123456' },
     { dataset: { cust: 'cube.highlight.mode' }, type: 'select-one', value: 'next' },
     { dataset: { cust: 'cube.playbackSpeed' }, type: 'select-one', value: '1.5' },
+    { dataset: { cust: 'cube.crossFaceDown' }, type: 'checkbox', checked: false },
     { dataset: { cust: 'timer.precision' }, type: 'select-one', value: '3' },
     { dataset: { cust: 'timer.zenMode' }, type: 'checkbox', checked: true },
     { dataset: { cust: 'timer.holdDelayMs' }, type: 'range', value: '450' },
@@ -801,6 +809,7 @@ function makeClassList() {
   eq(read.cube.highlight.color, '#123456', 'read form highlight color');
   eq(read.cube.highlight.mode, 'next', 'read form highlight mode');
   eq(read.cube.playbackSpeed, 1.5, 'read form playback speed (number)');
+  eq(read.cube.crossFaceDown, false, 'read form crossFaceDown checkbox');
   eq(read.timer.precision, 3, 'read form precision');
   eq(read.timer.zenMode, true, 'read form zen checkbox');
   eq(read.timer.holdDelayMs, 450, 'read form hold delay (number)');

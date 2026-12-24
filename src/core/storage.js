@@ -1,12 +1,12 @@
 // Persistent storage for the algorithm library (learned cases, custom algs and
 // timer sessions).
 //
-// In Electron this goes through the preload bridge and the main process writes
-// library-progress.json under app.getPath('userData'). The renderer never
-// touches the filesystem and never treats localStorage as a second store: the
-// old localStorage key is only read once to migrate data from older builds. In
-// a plain browser (no Electron bridge) the same shape still falls back to
-// localStorage so the library keeps working offline.
+// In the desktop app this goes through the Tauri bridge and the Rust side
+// writes library-progress.json under the CubeSolver data folder. The renderer
+// never touches the filesystem and never treats localStorage as a second
+// store: the old localStorage key is only read once to migrate data from older
+// builds. In a plain browser (no Tauri bridge) the same shape still falls back
+// to localStorage so the library keeps working offline.
 
 const FALLBACK_KEY = 'cubesolver.library.progress.v1';
 const SCHEMA_VERSION = 2;
@@ -143,7 +143,7 @@ export async function loadLibraryProgress() {
     return sanitizeLibraryProgress(res.progress ?? res.data ?? null);
   }
 
-  // Plain browser fallback (no Electron preload bridge).
+  // Plain browser fallback (no Tauri bridge).
   return sanitizeLibraryProgress(readLegacyProgress());
 }
 
@@ -158,7 +158,7 @@ export async function saveLibraryProgress(progress) {
     } catch (err) {
       console.warn('Library progress IPC save failed:', err);
     }
-    // Never silently write a second copy to localStorage in Electron: a
+    // Never silently write a second copy to localStorage in the desktop app: a
     // failed userData save must surface as a failure, not fork the data.
     return false;
   }
@@ -175,8 +175,8 @@ export async function saveLibraryProgress(progress) {
 // ---------------------------------------------------------------------------
 // Speedcubing timer store (sessions, solves and timer settings)
 //
-// Stored separately from algorithm-library progress in timer.json under
-// app.getPath('userData') so a large solve history can never affect (or be
+// Stored separately from algorithm-library progress in timer.json in the
+// CubeSolver data folder so a large solve history can never affect (or be
 // overwritten by) learned cases and custom algorithms.
 // ---------------------------------------------------------------------------
 const TIMER_FALLBACK_KEY = 'cubesolver.timer.v1';

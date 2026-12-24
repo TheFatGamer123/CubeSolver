@@ -243,8 +243,8 @@ export class AlgorithmsView {
       console.warn('Could not load library progress:', err);
     }
     if (this.destroyed) return;
-    // A click can land before the userData read resolves (for example on a
-    // slow disk). Replay those edits on top of the stored file instead of
+    // A click can land before the stored progress read resolves (for example
+    // on a slow disk). Replay those edits on top of the stored file instead of
     // letting the late read erase them.
     const pending = this._pendingOps;
     this._pendingOps = [];

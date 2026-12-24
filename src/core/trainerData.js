@@ -1,6 +1,6 @@
 // Persistent storage for the Cross & F2L Trainer (trainerData.json).
 //
-// Kept in its own userData file and through the same atomic preload/IPC
+// Kept in its own CubeSolver data file and written through the same atomic Tauri
 // bridge as the timer and library stores so trainer history can never touch
 // timer sessions, averages or PBs. Unknown schema fields are ignored
 // additively and every collection is sanitised so a damaged file can only

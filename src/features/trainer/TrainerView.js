@@ -32,7 +32,7 @@ import {
   pairBadgeFor, buildF2LDrill, activeF2LCaseIds, f2lSelectorRows, weakestCaseIds,
   pickRandomCaseId, pickWeightedCaseId, nextRecapCase, computeModeStats,
   computeBlindAccuracy, computeDepthBreakdown, buildF2LCaseTable, sortF2LCaseRows,
-  makeTrainerRep, formatAlg,
+  makeTrainerRep, formatAlg, replayTokenState,
 } from './trainerEngine.js';
 import './trainer.css';
 
@@ -43,6 +43,7 @@ const PUMP_SLICE_MS = 12;
 const MAX_HISTORY_ROWS = 150;
 const REPLAY_PLAY_ICON = '<svg class="trainer-replay-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6L19 12z" fill="currentColor"/></svg>';
 const REPLAY_PAUSE_ICON = '<svg class="trainer-replay-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.6" y="5.2" width="3.8" height="13.6" rx="1.1" fill="currentColor"/><rect x="13.6" y="5.2" width="3.8" height="13.6" rx="1.1" fill="currentColor"/></svg>';
+const RESET_VIEW_ICON = '<svg class="trainer-cube-reset-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v6h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.6 15a8 8 0 1 0 2.2-8.4L4 10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const PAIR_TARGETS = ['auto', 'random', 'FR', 'FL', 'BL', 'BR'];
 const PAIR_COLOR_HEX = {
   White: '#e9ecef', Yellow: '#f4cb1b', Red: '#d22328', Green: '#1a9e4f',
@@ -125,7 +126,9 @@ function moveTokensHtml(text) {
 }
 
 function crossEdgeKeys(crossColor) {
-  return crossColor === 'yellow' ? ['e4', 'e5', 'e6', 'e7'] : ['e0', 'e1', 'e2', 'e3'];
+  return crossColor === 'yellow'
+    ? ['e4', 'e5', 'e6', 'e7', 'm3']
+    : ['e0', 'e1', 'e2', 'e3', 'm0'];
 }
 
 export class TrainerView {
@@ -260,13 +263,16 @@ export class TrainerView {
           </div>
           <div class="trainer-cube-panel" data-cube-panel>
             <div class="trainer-cube-mount" data-cube-mount></div>
+            <button class="trainer-cube-reset" data-action="reset-view" type="button" aria-label="Reset 3D view" data-tooltip="Reset 3D view">${RESET_VIEW_ICON}</button>
             <button class="trainer-cube-toggle" data-action="toggle-cube" type="button" data-tooltip="Show or hide the 3D preview">Hide 3D</button>
             <div class="trainer-blind-cover" aria-hidden="true">Blind · preview hidden</div>
           </div>
         </div>
 
         <section class="trainer-replay-stage" data-replay-stage hidden aria-label="3D replay">
-          <div class="trainer-replay-viewport" data-replay-viewport></div>
+          <div class="trainer-replay-viewport" data-replay-viewport>
+            <button class="trainer-cube-reset" data-action="reset-view" type="button" aria-label="Reset 3D view" data-tooltip="Reset 3D view">${RESET_VIEW_ICON}</button>
+          </div>
           <div class="trainer-replay-bar" data-replay-bar hidden>
             <div class="trainer-replay-caption">
               <span class="trainer-replay-label" data-replay-label></span>
@@ -1141,6 +1147,7 @@ export class TrainerView {
       case 'new': this._nextScramble(); break;
       case 'reveal': this._manualReveal(); break;
       case 'toggle-cube': this._toggleCube(); break;
+      case 'reset-view': this._resetCubeView(); break;
       case 'toggle-inspection':
         this.setInspection(!this.getInspection());
         this._syncConfig();
@@ -1553,15 +1560,31 @@ export class TrainerView {
   }
 
   // ------------------------------------------------------- 3D preview
+  _resetCubeView() {
+    try { this.cube?.resetView?.(); } catch { /* ignore */ }
+  }
+
   _cubeSpec() {
     if (this.mode === 'f2l') {
       const cc = this.store.settings.f2l.crossColor === 'yellow' ? 'yellow' : 'white';
       if (cc === 'white') {
-        return { key: 'f2l-white', colorMap: LIBRARY_COLOR_MAP, appearance: this._f2lWhiteAppearance };
+        return {
+          key: 'f2l-white', colorMap: LIBRARY_COLOR_MAP, appearance: this._f2lWhiteAppearance,
+          baseColor: 'yellow', crossColor: 'white',
+        };
       }
-      return { key: 'f2l-yellow', colorMap: null, appearance: this._cubeAppearance };
+      return {
+        key: 'f2l-yellow', colorMap: null, appearance: this._cubeAppearance,
+        baseColor: 'white', crossColor: 'yellow',
+      };
     }
-    return { key: 'standard', colorMap: null, appearance: this._cubeAppearance };
+    let crossColor = null;
+    if (this.mode === 'cross' || this.mode === 'crossPlus1') {
+      const entry = this.current[this.mode];
+      const ms = this.store.settings[this.mode];
+      crossColor = entry?.crossColor || (ms.color === 'yellow' ? 'yellow' : 'white');
+    }
+    return { key: 'standard', colorMap: null, appearance: this._cubeAppearance, baseColor: 'white', crossColor };
   }
 
   _cubeShouldShow() {
@@ -1574,7 +1597,10 @@ export class TrainerView {
   _ensureCube() {
     if (this.cubeFailed || !this.cubeMountEl) return null;
     const spec = this._cubeSpec();
-    if (this.cube && this.cubeKey === spec.key) return this.cube;
+    if (this.cube && this.cubeKey === spec.key) {
+      try { this.cube.setCrossColor?.(spec.crossColor || null); } catch { /* ignore */ }
+      return this.cube;
+    }
     if (this.cube) {
       const old = this.cube;
       this.cube = null;
@@ -1595,10 +1621,16 @@ export class TrainerView {
         finish: ap.finish,
         highlight: ap.highlight,
         accentColor: ap.accentColor,
-        interactive: false,
+        baseColor: spec.baseColor || 'white',
+        crossColor: spec.crossColor || null,
+        crossFaceDown: ap.crossFaceDown !== false,
+        interactive: true,
         active,
         idleMotion: 'none',
-        zoom: 1.45,
+        // 1.03 leaves ~8% vertical margin so the whole cube stays inside the
+        // preview and replay viewports from every orbit angle. Past 1.15 the
+        // top and bottom corners clip when orbiting over or under the cube.
+        zoom: 1.03,
         fov: 34,
       };
       if (spec.colorMap) opts.colorMap = spec.colorMap;
@@ -1838,19 +1870,14 @@ export class TrainerView {
   _replayTokenState() {
     const r = this.replay;
     if (!r) return null;
-    const total = r.moves.length;
-    let stateIndex = r.index;
-    if (this._replayAnimating && this._replayAnimTo >= 0) {
-      if (this._replayAnimTo > this._replayShownIndex) {
-        // Turning the next move: highlight that move, earlier moves are done.
-        const active = this._replayAnimTo - 1;
-        return { key: r.key || '', active, done: Math.max(0, active), total };
-      }
-      stateIndex = this._replayAnimTo;
-    }
-    const done = Math.max(0, Math.min(total, stateIndex));
-    const active = done < total ? done : -1;
-    return { key: r.key || '', active, done, total };
+    return replayTokenState({
+      total: r.moves.length,
+      key: r.key || '',
+      index: r.index,
+      animating: this._replayAnimating,
+      animTo: this._replayAnimTo,
+      shownIndex: this._replayShownIndex,
+    });
   }
 
   _landReplay(r, to) {
@@ -2929,7 +2956,7 @@ export class TrainerView {
     const body = routes.length
       ? `<div class="trainer-routes">${routes.map((route, i) => this._routeHtml(route, i)).join('')}</div>`
       : '<div class="trainer-panel-muted">No routes were found for this scramble.</div>';
-    return `${head}<div class="trainer-reveal-sub">Human-scored routes: fewest moves and smoothest finger tricks. Estimated time assumes 6 turns per second.</div>${body}${actions}`;
+    return `${head}<div class="trainer-reveal-sub">Human-scored routes · estimated times assume 6 TPS.</div>${body}${actions}`;
   }
 
   _crossPlusOneRevealHtml(entry) {

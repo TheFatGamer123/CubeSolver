@@ -1,10 +1,11 @@
 // Appearance, background, cube, timer and audio customization.
 //
 // Everything here is plain data + pure sanitizers plus one DOM applier. The
-// customization object is stored inside userData/settings.json under
-// `customization`, so a missing field in an older file always falls back to a
-// default without wiping anything the user already saved. Background images
-// are never stored inline: only a basename from userData/backgrounds is kept.
+// customization object is stored inside settings.json in the CubeSolver data
+// folder under `customization`, so a missing field in an older file always
+// falls back to a default without wiping anything the user already saved.
+// Background images are never stored inline: only a basename from the
+// backgrounds/ folder is kept.
 
 export const BACKGROUND_SCHEME = 'cubesolver-bg';
 export const BACKGROUND_HOST = 'local';
@@ -195,7 +196,7 @@ export function isSafeBackgroundName(name) {
  * On Windows, Tauri serves the custom `cubesolver-bg` scheme through WebView2
  * as `http://cubesolver-bg.localhost/<host>/<name>` (useHttpsScheme stays
  * false so this origin never changes). The Rust handler in background.rs
- * validates the scheme, host and basename just like the old Electron handler. */
+ * validates the scheme, host and basename. */
 export function backgroundUrl(name) {
   if (!isSafeBackgroundName(name)) return '';
   return `http://${BACKGROUND_SCHEME}.localhost/${BACKGROUND_HOST}/${encodeURIComponent(name)}`;
@@ -225,6 +226,7 @@ export function defaultCubeCustomization() {
     finish: { darkness: 70, gloss: true },
     highlight: { color: 'accent', thickness: 1, dimLevel: 32, mode: 'remaining' },
     playbackSpeed: 1,
+    crossFaceDown: true,
   };
 }
 
@@ -338,6 +340,7 @@ export function sanitizeCustomization(raw) {
       mode: pick(hlSrc.mode, ['remaining', 'next', 'off'], d.cube.highlight.mode),
     },
     playbackSpeed,
+    crossFaceDown: bool(cubeSrc.crossFaceDown, d.cube.crossFaceDown),
   };
 
   const timerSrc = section(src, 'timer');
@@ -429,6 +432,7 @@ export function cubeAppearanceFor(customization, accentOverride = null, { librar
     highlight,
     accentColor: accent,
     playbackSpeed: c.cube.playbackSpeed,
+    crossFaceDown: c.cube.crossFaceDown,
   };
 }
 

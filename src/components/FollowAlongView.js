@@ -45,7 +45,8 @@ function nullCubeView() {
       }
       return Promise.resolve();
     },
-    finishAnimation() {}, flipView() {}, resetView() {}, resize() {}, dispose() {},
+    finishAnimation() {}, flipView() {}, resetView() {}, setCrossColor() {}, setBaseColor() {},
+    setCrossFaceDown() {}, applyCubeCustomization() {}, resize() {}, dispose() {},
   };
 }
 
@@ -334,6 +335,11 @@ export class FollowAlongView {
     try {
       this.cubeView = new CubeView(this.cubeMount, {
         colorMap: LIBRARY_COLOR_MAP,
+        // Library frame: yellow U / white D, so the white cross faces down by
+        // default (or up when the Cube setting flips it).
+        baseColor: 'yellow',
+        crossColor: 'white',
+        crossFaceDown: this._cubeAppearance.crossFaceDown,
         cubeStyle: this.preferences.cubeStyle,
         palette: this._cubeAppearance.palette,
         finish: this._cubeAppearance.finish,
@@ -390,17 +396,28 @@ export class FollowAlongView {
     }
     this.moves = info.moves.slice();
     this.states = info.states.slice();
-    // Dynamic "will move" highlight for every step i: cubies touched by any
-    // remaining move moves.slice(i) stay bright + ringed; the rest are blacked
-    // out. F2L stays pair-only at every step so the case is easy to read.
-    // moveHighlights[i] is just the cubies moving in that single turn, kept
-    // attached to the rotating layer while the turn plays.
+    // OLL/PLL highlight only the pieces moved by the single active notation
+    // (the move the strip currently points at), plus the white cross centre
+    // in the library frame. F2L stays pair-only (+ centre) at every step so
+    // the case is easy to read. moveHighlights[i] is the cubies moving in that
+    // single turn, kept attached to the rotating layer while the turn plays;
+    // stepHighlights[i] is the active-notation set for landed state i.
+    const libraryCrossCenter = 'm3';
     if (this.f2lPairKeys) {
-      this.stepHighlights = this.states.map(() => this.f2lPairKeys.slice());
-      this.moveHighlights = this.moves.map(() => this.f2lPairKeys.slice());
+      const keys = [...this.f2lPairKeys, libraryCrossCenter];
+      this.stepHighlights = this.states.map(() => keys.slice());
+      this.moveHighlights = this.moves.map(() => keys.slice());
     } else {
-      this.stepHighlights = this.states.map((facelets, i) => willMoveCubieIds(facelets, this.moves.slice(i)));
-      this.moveHighlights = this.moves.map((move, i) => willMoveCubieIds(this.states[i], [move]));
+      this.moveHighlights = this.moves.map((move, i) => {
+        const keys = willMoveCubieIds(this.states[i], [move]);
+        if (!keys.includes(libraryCrossCenter)) keys.push(libraryCrossCenter);
+        return keys;
+      });
+      this.stepHighlights = this.states.map((_, i) => {
+        if (!this.moves.length) return [];
+        const moveIdx = i > 0 ? Math.min(this.moves.length - 1, i - 1) : 0;
+        return (this.moveHighlights[moveIdx] || []).slice();
+      });
     }
     this.index = 0;
     this.cubeView?.setFacelets(this.states[0]);
@@ -529,8 +546,8 @@ export class FollowAlongView {
 
   _highlightKeysAt(index) {
     if (!this.highlightEnabled || this.highlightMode === 'off') return [];
-    if (this.highlightMode === 'next') return this.moveHighlights[index] || [];
-    return this.stepHighlights[index] || [];
+    const i = Math.max(0, Math.min(this.states.length - 1, Math.round(Number(index) || 0)));
+    return this.stepHighlights[i] || [];
   }
 
   _movingKeysAt(index) {

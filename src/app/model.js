@@ -184,6 +184,23 @@ export function willMoveCubieIds(facelets, moves) {
   return [...affected];
 }
 
+/** Cross-coloured centre home key for a plan layer (0 white, 1 yellow). */
+function crossCenterKey(layer) {
+  return layer === 0 ? 'm0' : 'm3';
+}
+
+function withCrossCenter(keys, center) {
+  const out = [];
+  const seen = new Set();
+  for (const key of keys || []) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+  }
+  if (center && !seen.has(center)) out.push(center);
+  return out;
+}
+
 /** Human-readable description of the cubie a stage is about, for highlights. */
 export function stagePieces(layer /* 0 white, 1 yellow */, stage) {
   // layer 0 = white layer lives on the U side (corners 0..3, cross edges 0..3, LL on D)
@@ -192,20 +209,75 @@ export function stagePieces(layer /* 0 white, 1 yellow */, stage) {
   const eBase = layer === 0 ? 0 : 4;
   const llC = layer === 0 ? 4 : 0;
   const llE = layer === 0 ? 4 : 0;
+  const center = crossCenterKey(layer);
   const out = [];
   if (!stage) return out;
   if (stage.type === 'cross') {
     for (let k = 0; k < 4; k++) out.push(`e${eBase + k}`);
+    out.push(center);
   } else if (stage.type === 'f2l') {
     const slot = ['FR', 'FL', 'BL', 'BR'].indexOf(stage.slot);
     if (slot >= 0) {
       out.push(`c${cBase + slot}`, `e${8 + slot}`);
     }
+    out.push(center);
   } else if (stage.type === 'oll' || stage.type === 'pll') {
     for (let k = 0; k < 4; k++) out.push(`c${llC + k}`, `e${llE + k}`);
-    // Include the last-layer centre alongside its corners and edges: the
-    // yellow centre for a white-cross solve, the white centre for yellow.
-    out.push(layer === 0 ? 'm3' : 'm0');
+    out.push(center);
   }
   return out;
+}
+
+/**
+ * Move index of the notation the UI is "on" at a landed state (`moveIndex`
+ * moves done) for the stage starting at `stage.moveStart`.
+ *
+ * At the start of a stage the first move is active, mid-stage the move just
+ * completed is active, and at the end of the stage the last move stays active.
+ * Returns -1 when the stage has no moves or the range is outside the plan.
+ */
+export function stageActiveMoveIndex(stage, moveIndex, moveCount = 0) {
+  if (!stage) return -1;
+  const total = Math.max(0, Math.trunc(Number(moveCount) || 0));
+  if (!total) return -1;
+  const start = Math.max(0, Math.min(total, Math.trunc(Number(stage.moveStart) || 0)));
+  const count = Math.max(0, Math.trunc(Number(stage.moveCount) || 0));
+  const end = Math.min(total, start + count);
+  if (count <= 0 || start >= end) return -1;
+  const m = Math.max(0, Math.min(total, Math.trunc(Number(moveIndex) || 0)));
+  if (m >= end) return end - 1;
+  if (m <= start) return start;
+  return m - 1;
+}
+
+/**
+ * Highlight keys for the stage at `stageIdx` while sitting at `moveIndex`.
+ *
+ * Cross and F2L stages always outline the pieces they solve plus the
+ * cross-coloured centre in every non-off highlight mode. OLL/PLL stages
+ * outline only the pieces moved by the single active notation (the move the
+ * move strip currently points at), plus the cross-coloured centre. Pass
+ * `activeMove` to force that move index while a turn is in flight; otherwise
+ * it is derived from the landed state with stageActiveMoveIndex().
+ */
+export function highlightKeysForStage(plan, stageIdx, moveIndex, mode = 'remaining', activeMove = null) {
+  if (!plan || !Array.isArray(plan.stages) || !plan.stages.length || mode === 'off') return [];
+  const idx = Math.max(0, Math.min(plan.stages.length - 1, Math.trunc(Number(stageIdx) || 0)));
+  const st = plan.stages[idx];
+  if (!st) return [];
+  const layer = plan.crossColor === 'white' ? 0 : 1;
+  const center = crossCenterKey(layer);
+  if (st.type === 'cross' || st.type === 'f2l') return stagePieces(layer, st);
+  const moves = Array.isArray(plan.moves) ? plan.moves : [];
+  const N = moves.length;
+  let active;
+  if (activeMove === null || activeMove === undefined) {
+    active = stageActiveMoveIndex(st, moveIndex, N);
+  } else {
+    active = Math.trunc(Number(activeMove));
+    if (!Number.isFinite(active)) active = -1;
+  }
+  if (active < 0 || active >= N) return [];
+  const facelets = plan.states?.[active]?.facelets || '';
+  return withCrossCenter(willMoveCubieIds(facelets, [moves[active]]), center);
 }

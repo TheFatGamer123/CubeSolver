@@ -5,7 +5,7 @@ import './styles.css';
 import { loadCore } from './wasm.js';
 import { createScramblePrefetcher } from './scramblePrefetch.js';
 import { CubeView } from './three-cube.js';
-import { stagePieces, willMoveCubieIds } from './model.js';
+import { highlightKeysForStage as stageHighlightKeys, stageActiveMoveIndex } from './model.js';
 import {
   displayAlgText, displayFaceCode, displayMove, displayMoveList, displaySlot, displayText,
 } from './display.js';
@@ -17,7 +17,7 @@ import {
   buildRequest, loadSettings, saveSettings, loadUi, saveUi,
   defaultSettings, defaultUiState, renderSettingsForm, renderSettingsPanel, readSettingsForm,
   readPreferencesForm, readCustomizationForm, applyPresetToForm, detectPreset, flushSettings, flushUi,
-  SETTINGS_TABS,
+  applySettingsSearch, SETTINGS_TABS,
 } from './settings.js';
 import {
   loadPreferences, savePreferences, defaultPreferences, sanitizePreferences, flushPreferences,
@@ -63,7 +63,7 @@ const els = {
   scrub: $('scrub'), moveCounter: $('move-counter'), speedSelect: $('speed-select'),
   summaryCard: $('summary-card'),
   errorBox: $('error-box'), solvingBox: $('solving-box'),
-  tabs: $('cross-tabs'), highlightToggle: $('highlight-toggle'), timeline: $('timeline'), timelineMeta: $('timeline-meta'),
+  tabs: $('cross-tabs'), timeline: $('timeline'), timelineMeta: $('timeline-meta'),
   stageDetail: $('stage-detail'), crossOptionsCard: $('cross-options-card'), plansCard: $('plans-card'),
   settingsDrawer: $('settings-drawer'), drawerBackdrop: $('drawer-backdrop'), settingsForm: $('settings-form'),
   btnSettingsClose: $('btn-settings-close'), btnSettingsCancel: $('btn-settings-cancel'),
@@ -71,6 +71,11 @@ const els = {
   settingsTabs: $('settings-tabs'),
   settingsTabThumb: document.querySelector('#settings-tabs .settings-tab-thumb'),
   settingsTabButtons: [...document.querySelectorAll('#settings-tabs [data-settings-tab]')],
+  settingsSearch: $('settings-search'), btnSettingsSearchClear: $('btn-settings-search-clear'),
+  settingsSearchEmpty: $('settings-search-empty'),
+  settingsSearchCount: document.querySelector('#settings-foot-search [data-search-count]'),
+  settingsFootSearch: $('settings-foot-search'), btnSettingsSearchReset: $('btn-settings-search-reset'),
+  btnSettingsSearchDone: $('btn-settings-search-done'),
   settingsFootSolver: $('settings-foot-solver'), settingsFootLive: $('settings-foot-live'),
   btnSettingsTabReset: $('btn-settings-tab-reset'), btnSettingsDone: $('btn-settings-done'),
   modal: $('modal'), modalBackdrop: $('modal-backdrop'),
@@ -92,6 +97,7 @@ const state = {
   preferences: defaultPreferences(),
   customization: defaultCustomization(),
   settingsTab: 'solver',
+  settingsSearch: '',
   appVersion: '',
   update: { state: 'idle', version: '', percent: 0, message: '' },
   updatePackaged: null,
@@ -616,32 +622,16 @@ function stageForBoundary(plan, moveIndex) {
   return stages.length - 1;
 }
 
-function highlightKeysForStage(stageIdx) {
+function highlightKeysForStage(stageIdx, activeMove = null) {
   const p = activePlan();
   if (!p || !state.highlight) return [];
   const mode = state.customization?.cube?.highlight?.mode || 'remaining';
-  if (mode === 'off') return [];
-  const st = p.stages[clamp(stageIdx, 0, p.stages.length - 1)];
-  if (!st) return [];
-  const m = clamp(state.moveIndex, 0, p.moves.length);
-  if (mode === 'next') {
-    if (m >= p.moves.length) return [];
-    return willMoveCubieIds(p.states[m].facelets, [p.moves[m]]);
-  }
-  const stageStart = Number(st.moveStart) || 0;
-  const stageEnd = Math.min(p.moves.length, stageStart + (Number(st.moveCount) || 0));
-  if (m >= stageStart && m < stageEnd) {
-    const remaining = p.moves.slice(m, stageEnd);
-    if (remaining.length) {
-      const keys = willMoveCubieIds(p.states[m].facelets, remaining);
-      if (keys.length) return keys;
-    }
-  }
-  return stagePieces(p.crossColor === 'white' ? 0 : 1, st);
+  return stageHighlightKeys(p, stageIdx, state.moveIndex, mode, activeMove);
 }
 
 function currentHighlightKeys() {
-  return highlightKeysForStage(state.selectedStage);
+  const activeMove = animTarget !== null ? activeMoveIndex() : null;
+  return highlightKeysForStage(state.selectedStage, activeMove);
 }
 
 // What move is the UI currently talking about?
@@ -1773,7 +1763,6 @@ function renderPlaybackUI() {
 // Playback & navigation
 // ---------------------------------------------------------------------------
 function syncHighlightControls() {
-  if (els.highlightToggle) els.highlightToggle.checked = state.highlight;
   if (els.highlightPill) els.highlightPill.setAttribute('aria-checked', String(state.highlight));
 }
 
@@ -2200,7 +2189,7 @@ async function drive(token) {
       animTarget = target;
       animLandingStage = landingStage;
       state.selectedStage = landingStage;
-      cubeView.setHighlight(highlightKeysForStage(firstStages.during));
+      cubeView.setHighlight(highlightKeysForStage(firstStages.during, Math.min(first.from, first.to)));
       renderTimeline();
       renderStageDetail();
       renderMoveStrip();
@@ -2217,8 +2206,12 @@ async function drive(token) {
           facelets: p.states[step.to].facelets,
           duration: step.duration,
           // Same highlight flow as sequential turns: when this turn lands
-          // outline the next turn's stage (or the final landing stage).
-          highlightKeys: () => highlightKeysForStage(nextStage),
+          // outline the next turn's moving notation (or the active notation
+          // of the landed stage after the final turn).
+          highlightKeys: () => highlightKeysForStage(
+            nextStage,
+            next ? Math.min(next.from, next.to) : stageActiveMoveIndex(p.stages[landingStage], target, N),
+          ),
           onProgress: (eased) => {
             if (token !== playbackToken) return;
             setScrubProgress(step.from + (step.to - step.from) * eased);
@@ -2816,6 +2809,61 @@ function syncCustomizationControls() {
     for (const input of recogFields.querySelectorAll('[data-recog-dependent]')) input.disabled = !on;
   }
   syncUpdateUi();
+  if (typeof isSettingsSearching === 'function' && isSettingsSearching()) {
+    applySettingsSearchState();
+  }
+}
+
+function isSettingsSearching() {
+  return Boolean(state.settingsSearch && state.settingsSearch.trim());
+}
+
+/** Which drawer footer is visible: normal tab footers, or the search footer. */
+function syncSettingsFooter() {
+  const searching = isSettingsSearching();
+  if (els.settingsFootSolver) els.settingsFootSolver.hidden = searching || state.settingsTab !== 'solver';
+  if (els.settingsFootLive) els.settingsFootLive.hidden = searching || state.settingsTab === 'solver';
+  if (els.settingsFootSearch) els.settingsFootSearch.hidden = !searching;
+  if (els.btnSettingsTabReset) els.btnSettingsTabReset.hidden = searching || state.settingsTab === 'data';
+}
+
+function applySettingsSearchState() {
+  const form = els.settingsForm;
+  if (!form) return;
+  const wasActive = Boolean(els.settingsDrawer?.classList.contains('is-searching'));
+  const query = state.settingsSearch || '';
+  const active = Boolean(query.trim());
+  const res = applySettingsSearch(form, query);
+  els.settingsDrawer?.classList.toggle('is-searching', active);
+  form.classList.toggle('is-search-empty', active && res.matches === 0);
+  form.dataset.searchMatches = String(res.matches);
+  if (els.btnSettingsSearchClear) els.btnSettingsSearchClear.hidden = !active;
+  if (els.settingsSearchEmpty) {
+    els.settingsSearchEmpty.hidden = !active || res.matches > 0;
+    if (active && res.matches === 0) {
+      els.settingsSearchEmpty.textContent = `No settings match \u201c${query.trim()}\u201d.`;
+    }
+  }
+  if (els.settingsSearchCount) {
+    els.settingsSearchCount.textContent = active
+      ? (res.matches === 1 ? '1 setting matches' : `${res.matches} settings match`)
+      : '';
+  }
+  syncSettingsFooter();
+  if (active || wasActive) positionSettingsTabThumb({ animate: false });
+}
+
+function setSettingsSearch(query) {
+  state.settingsSearch = String(query ?? '');
+  if (els.settingsSearch && els.settingsSearch.value !== state.settingsSearch) {
+    els.settingsSearch.value = state.settingsSearch;
+  }
+  applySettingsSearchState();
+}
+
+function clearSettingsSearch({ focus = false } = {}) {
+  setSettingsSearch('');
+  if (focus) els.settingsSearch?.focus({ preventScroll: true });
 }
 
 function setSettingsTab(tab, options = {}) {
@@ -2830,9 +2878,7 @@ function setSettingsTab(tab, options = {}) {
   for (const panel of els.settingsForm.querySelectorAll('[data-settings-panel]')) {
     panel.hidden = panel.dataset.settingsPanel !== next;
   }
-  if (els.settingsFootSolver) els.settingsFootSolver.hidden = next !== 'solver';
-  if (els.settingsFootLive) els.settingsFootLive.hidden = next === 'solver';
-  if (els.btnSettingsTabReset) els.btnSettingsTabReset.hidden = next === 'data';
+  syncSettingsFooter();
   const activeBtn = (els.settingsTabButtons || []).find((b) => b.dataset.settingsTab === next);
   if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
     activeBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -2840,6 +2886,7 @@ function setSettingsTab(tab, options = {}) {
   els.settingsForm.scrollTop = 0;
   positionSettingsTabThumb({ animate: options.animate !== false });
   syncCustomizationControls();
+  applySettingsSearchState();
 }
 
 function rerenderSettingsPanel(tab) {
@@ -2847,6 +2894,7 @@ function rerenderSettingsPanel(tab) {
   if (!panel) return;
   panel.innerHTML = renderSettingsPanel(tab, state.settings, state.preferences, state.customization);
   syncCustomizationControls();
+  applySettingsSearchState();
 }
 
 function rerenderAllSettingsPanels() {
@@ -3023,6 +3071,17 @@ function clearBackgroundImage() {
   syncCustomizationControls();
 }
 
+/** Appearance-only preferences, so tab resets never touch Timer's Déjà vu switch. */
+function appearancePreferences() {
+  const d = defaultPreferences();
+  return {
+    ...state.preferences,
+    libraryPreview: d.libraryPreview,
+    cubeStyle: d.cubeStyle,
+    reduceMotion: d.reduceMotion,
+  };
+}
+
 function resetSettingsTab(tab = state.settingsTab) {
   if (!tab || tab === 'solver' || tab === 'data') return;
   const d = defaultCustomization();
@@ -3034,13 +3093,14 @@ function resetSettingsTab(tab = state.settingsTab) {
       theme: d.theme, accent: d.accent, customAccent: d.customAccent,
       monoFont: d.monoFont, density: d.density, borders: d.borders,
     };
-    applyPreferences(defaultPreferences(), { persist: true });
+    applyPreferences(appearancePreferences(), { persist: true });
   } else if (tab === 'background') {
     next = { ...state.customization, background: d.background };
   } else if (tab === 'cube') {
     next = { ...state.customization, cube: d.cube };
   } else if (tab === 'timer') {
     next = { ...state.customization, timer: d.timer };
+    applyPreferences({ ...state.preferences, dejaVuScrambles: defaultPreferences().dejaVuScrambles }, { persist: true });
   } else if (tab === 'audio') {
     next = { ...state.customization, audio: d.audio };
     try { timerView?.setAudioAlerts?.(true); } catch { /* ignore */ }
@@ -3054,7 +3114,7 @@ function resetSettingsTab(tab = state.settingsTab) {
 function resetAllAppearance() {
   const prev = state.customization;
   setCustomization(defaultCustomization(), { persist: true, prev });
-  applyPreferences(defaultPreferences(), { persist: true });
+  applyPreferences(appearancePreferences(), { persist: true });
   try { timerView?.setAudioAlerts?.(true); } catch { /* ignore */ }
   rerenderAllSettingsPanels();
 }
@@ -3140,9 +3200,36 @@ function testAudioSound(kind) {
   try { timerView?.testAudio?.(kind); } catch (err) { console.warn('Audio test failed:', err); }
 }
 
+function commitSettingsFromSearch() {
+  const previewDraft = readPreferencesForm(els.settingsForm, state.preferences);
+  const customizationDraft = readCustomizationForm(els.settingsForm, state.customization);
+  const draft = readSettingsForm(els.settingsForm, state.settings);
+  draft.customization = customizationDraft;
+  if (JSON.stringify(previewDraft) !== JSON.stringify(state.preferences)) {
+    applyPreferences(previewDraft, { persist: true });
+  }
+  if (JSON.stringify(customizationDraft) !== JSON.stringify(state.customization)) {
+    setCustomization(customizationDraft, { persist: true, prev: state.customization });
+  }
+  const solverChanged = JSON.stringify(draft) !== JSON.stringify(state.settings);
+  if (solverChanged) {
+    state.settings = draft;
+    saveSettings(draft);
+  }
+  closeSettings();
+  // Only re-solve when a solver search result actually changed and the Solver
+  // view is visible (no background solves from Timer or Algorithms).
+  if (solverChanged && document.body.dataset.view === 'solver') {
+    if (String(els.input.value || '').trim()) solveScramble(els.input.value);
+    else generateAndSolve();
+  }
+}
+
 function openSettings() {
   clearTimeout(drawerTimer);
   state.customization = sanitizeCustomization(state.settings.customization || state.customization);
+  state.settingsSearch = '';
+  if (els.settingsSearch) els.settingsSearch.value = '';
   els.settingsForm.innerHTML = renderSettingsForm(state.settings, state.preferences, state.customization);
   setSettingsTab(state.settingsTab || 'solver');
   els.drawerBackdrop.hidden = false;
@@ -3164,6 +3251,7 @@ function openSettings() {
 
 function closeSettings() {
   if (els.settingsDrawer.hidden || els.settingsDrawer.classList.contains('is-closing')) return;
+  if (isSettingsSearching()) clearSettingsSearch();
   persistPendingCustomization();
   els.settingsDrawer.setAttribute('aria-hidden', 'true');
   els.settingsDrawer.classList.remove('is-open');
@@ -3191,11 +3279,30 @@ function isDrawerOpen() {
 }
 
 function bindSettingsEvents() {
+  els.settingsSearch?.addEventListener('input', () => {
+    setSettingsSearch(els.settingsSearch.value);
+  });
+  els.settingsSearch?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      return;
+    }
+    if (e.key === 'Escape' && isSettingsSearching()) {
+      e.preventDefault();
+      e.stopPropagation();
+      clearSettingsSearch({ focus: true });
+    }
+  });
+  const clearSearch = () => clearSettingsSearch({ focus: true });
+  els.btnSettingsSearchClear?.addEventListener('click', clearSearch);
+  els.btnSettingsSearchReset?.addEventListener('click', clearSearch);
+  els.btnSettingsSearchDone?.addEventListener('click', commitSettingsFromSearch);
+
   // Solver tab: "Apply & re-solve" commits solver heuristics only. Other tabs
   // apply live and persist immediately, so their footer just closes.
   els.settingsForm.addEventListener('submit', (e) => {
     e.preventDefault();
-    if (state.settingsTab !== 'solver') {
+    if (state.settingsTab !== 'solver' && !isSettingsSearching()) {
       commitCustomizationFromForm({ persist: true });
       closeSettings();
       return;
@@ -3692,7 +3799,8 @@ function nullView() {
       }
       return Promise.resolve();
     },
-    finishAnimation() {}, flipView() {}, resetView() {}, setCrossColor() {}, resize() {}, dispose() {},
+    finishAnimation() {}, flipView() {}, resetView() {}, setCrossColor() {}, setBaseColor() {},
+    setCrossFaceDown() {}, applyCubeCustomization() {}, resize() {}, dispose() {},
   };
 }
 
@@ -3928,9 +4036,6 @@ function bindEvents() {
       }
     }
   });
-  els.highlightToggle.addEventListener('change', () => {
-    setHighlight(Boolean(els.highlightToggle.checked));
-  });
 
   els.moveStrip?.addEventListener('click', (e) => {
     const token = e.target.closest('[data-move]');
@@ -4092,7 +4197,7 @@ async function init() {
   tooltips = createTooltips();
   initCube();
 
-  // Hydrate settings, UI state and appearance preferences from userData
+  // Hydrate settings, UI state and appearance preferences from the data folder
   // before binding controls or solving, so defaults can never flash over (or
   // overwrite) what the user saved.
   let hydrated = null;

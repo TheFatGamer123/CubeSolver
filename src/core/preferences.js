@@ -1,11 +1,12 @@
-// Small app-level preferences (library hover preview + reduced motion).
+// Small app-level preferences (library hover preview, cube style, reduced
+// motion and Timer Déjà vu rematches).
 //
-// In Electron the renderer goes through the preload bridge and the main
-// process writes preferences.json under app.getPath('userData') with a
+// In the desktop app the renderer goes through the Tauri bridge and the Rust
+// side writes preferences.json under the CubeSolver data folder with a
 // write-to-temp + rename so a crash cannot leave a half-written file. The old
 // localStorage key is only read once for migration; it is never used as a
-// second store in Electron. In a plain browser (no bridge) localStorage remains
-// the fallback. `preferencesLoaded()` reports whether the userData read (or
+// second store. In a plain browser (no bridge) localStorage remains the
+// fallback. `preferencesLoaded()` reports whether the userData read (or
 // migration) actually succeeded, so an empty default state can never overwrite
 // the stored file.
 
@@ -23,6 +24,9 @@ export const DEFAULT_PREFERENCES = {
   // 'stickerless' = flush coloured plastic tiles with narrow dark seams.
   cubeStyle: 'stickered',
   reduceMotion: false,
+  // Timer-only throwback: occasionally bring back an old Timer scramble as a
+  // Déjà vu rematch. Off keeps every scramble a fresh random WCA scramble.
+  dejaVuScrambles: true,
 };
 
 export function defaultPreferences() {
@@ -44,6 +48,9 @@ export function sanitizePreferences(raw) {
     },
     cubeStyle: src.cubeStyle === 'stickerless' ? 'stickerless' : 'stickered',
     reduceMotion: src.reduceMotion === true,
+    dejaVuScrambles: src.dejaVuScrambles === undefined
+      ? DEFAULT_PREFERENCES.dejaVuScrambles
+      : Boolean(src.dejaVuScrambles),
   };
 }
 
@@ -112,8 +119,8 @@ async function readPreferences() {
       return { preferences: defaultPreferences(), hydrated: false };
     }
     if (res.exists === false) {
-      // First run of the userData file: adopt any earlier localStorage value
-      // once, persist it to userData, and only then drop the legacy key.
+      // First run of the stored file: adopt any earlier localStorage value
+      // once, persist it, and only then drop the legacy key.
       const legacy = readLegacyPreferences();
       if (legacy) {
         const clean = sanitizePreferences(legacy);
@@ -128,12 +135,12 @@ async function readPreferences() {
       }
       return { preferences: defaultPreferences(), hydrated: true };
     }
-    // The userData file is authoritative; remove any stale legacy copy.
+    // The stored file is authoritative; remove any stale legacy copy.
     clearLegacyPreferences();
     return { preferences: sanitizePreferences(res.preferences ?? res.data), hydrated: true };
   }
 
-  // Plain browser fallback (no Electron preload bridge).
+  // Plain browser fallback (no Tauri bridge).
   return { preferences: sanitizePreferences(readLegacyPreferences()), hydrated: true };
 }
 

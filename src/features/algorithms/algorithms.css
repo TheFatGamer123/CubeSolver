@@ -367,7 +367,7 @@ html.reduce-motion .case-card:hover { transform: none; }
 }
 
 /* trigger-grouped clickable moves, active move underlined in mint */
-.alg-move-strip { overflow-x: auto; overflow-y: hidden; padding: 14px 14px 8px; scrollbar-width: thin; }
+.alg-move-strip { overflow-x: auto; overflow-y: hidden; padding: 14px 14px 8px; }
 .alg-move-track { display: inline-flex; align-items: center; gap: 12px; padding: 2px 2px 8px; }
 .alg-move-group {
   display: inline-flex; align-items: center; gap: 3px;
@@ -388,8 +388,8 @@ html.reduce-motion .case-card:hover { transform: none; }
   content: ""; position: absolute; left: 7px; right: 7px; bottom: 2px; height: 2px;
   border-radius: 99px; background: var(--accent); box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 70%, transparent);
 }
-.alg-move-token.is-active.is-playing::after { animation: alg-move-pulse 0.65s ease-in-out infinite alternate; }
-@keyframes alg-move-pulse { from { opacity: 0.5; } to { opacity: 1; } }
+.alg-move-token.is-active.is-playing::after { animation: alg-move-pulse 1.1s ease-in-out infinite alternate; }
+@keyframes alg-move-pulse { from { opacity: 0.55; } to { opacity: 1; } }
 .alg-move-empty { padding: 8px; font-size: 12px; color: var(--muted-2); }
 
 /* playback bar reuses .t-btn / .t-play / .speed-select from the solver */

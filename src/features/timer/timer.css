@@ -257,6 +257,10 @@
 /* ---------------------------------------------------------- controls below */
 .timer-controls {
   position: relative;
+  /* .timer-fade turns every sibling into a stacking context (transform);
+     lift the controls so the Timer settings popover paints above the
+     .timer-bottom divider and the rows below it. */
+  z-index: 20;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1224,6 +1228,7 @@ html.reduce-motion .timer-dejavu-scramble { transition: none !important; }
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 8px 10px 12px 12px;
   display: flex;
   flex-direction: column;

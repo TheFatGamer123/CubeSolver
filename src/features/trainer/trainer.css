@@ -312,7 +312,12 @@
   width: 100%;
   height: 100%;
   outline: none;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
+.trainer-cube-mount canvas.dragging { cursor: grabbing; }
 .trainer-preview-fallback {
   position: absolute;
   inset: 0;
@@ -347,6 +352,36 @@
 }
 .trainer-cube-toggle:hover:not(:disabled) { color: var(--text); border-color: rgba(255, 255, 255, 0.2); }
 .trainer-cube-toggle:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* Reset camera button shared by the small 3D preview and the replay viewport. */
+.trainer-cube-reset {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 3;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: color-mix(in srgb, var(--bg) 56%, transparent);
+  color: var(--text-soft);
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out),
+    background-color var(--t-fast) var(--ease-out);
+}
+.trainer-cube-reset:hover {
+  color: var(--text);
+  border-color: rgba(255, 255, 255, 0.2);
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+}
+.trainer-cube-reset:active { color: var(--accent); }
+.trainer-cube-reset-icon { width: 14px; height: 14px; display: block; }
+.trainer-replay-viewport > .trainer-cube-reset { top: 10px; left: 10px; width: 30px; height: 30px; }
 
 .trainer-blind-cover {
   position: absolute;
@@ -384,10 +419,18 @@
 .trainer-replay-stage[hidden] { display: none; }
 .trainer-stage[hidden] { display: none; }
 
+/* Keep the reveal route tokens directly below the replay controls while a
+   replay is open: the stats strip returns as soon as the replay is exited. */
+.trainer-shell.timer-shell.is-replaying { gap: 8px; }
+.trainer-shell.is-replaying .trainer-stats { display: none; }
+.trainer-shell.is-replaying .trainer-status:empty { display: none; }
+
 .trainer-replay-viewport {
   position: relative;
   width: min(100%, 520px);
-  height: clamp(280px, 44vh, 420px);
+  /* Short enough that the post-solve route tokens stay above the fold on a
+     typical laptop window, tall enough to keep the whole cube in view. */
+  height: clamp(232px, 29vh, 330px);
   margin: 0 auto;
   border-radius: 18px;
   border: 1px solid var(--border-soft);
@@ -399,12 +442,6 @@
 .trainer-replay-viewport .trainer-cube-mount {
   position: absolute;
   inset: 0;
-}
-.trainer-replay-viewport .trainer-cube-mount canvas {
-  display: block;
-  width: 100%;
-  height: 100%;
-  outline: none;
 }
 
 .trainer-replay-bar {
@@ -599,7 +636,6 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.trainer-stats-sep { width: 1px; align-self: stretch; background: var(--border-soft); }
 
 /* --------------------------------------------------------------- panels */
 .trainer-panels {
@@ -664,7 +700,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.trainer-panel-actions { display: inline-flex; align-items: center; gap: 4px; padding-right: 6px; }
 
 .trainer-panel-body {
   padding: 2px 14px 14px;
@@ -875,6 +910,7 @@
   max-height: 340px;
   overflow-y: auto;
   padding-right: 2px;
+  scrollbar-gutter: stable;
 }
 .trainer-history-row {
   display: flex;
@@ -1163,7 +1199,6 @@
 }
 .trainer-mini-btn:hover:not(:disabled) { color: var(--text); border-color: var(--border-strong); background: rgba(255, 255, 255, 0.035); }
 .trainer-mini-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.trainer-alt-list { display: flex; flex-direction: column; }
 
 .trainer-selector-list {
   display: flex;
@@ -1172,6 +1207,7 @@
   max-height: min(46vh, 400px);
   overflow-y: auto;
   padding: 2px 4px 2px 1px;
+  scrollbar-gutter: stable;
   border-top: 1px solid var(--border-soft);
   border-bottom: 1px solid var(--border-soft);
 }

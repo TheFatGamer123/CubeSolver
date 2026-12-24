@@ -16,7 +16,7 @@ import {
   f2lAlgorithmsForCase, buildF2LDrill, weakestCaseIds, activeF2LCaseIds, f2lSelectorRows,
   pickRandomCaseId, pickWeightedCaseId, nextRecapCase, shuffleCaseDeck, pickDrillCaseId,
   computeModeStats, computeBlindAccuracy, computeDepthBreakdown, buildF2LCaseTable,
-  sortF2LCaseRows, recomputeF2LCaseStats, makeTrainerRep,
+  sortF2LCaseRows, recomputeF2LCaseStats, makeTrainerRep, replayTokenState,
 } from '../src/features/trainer/trainerEngine.js';
 import { trimmedAverage, meanOf, bestSingle } from '../src/features/timer/timerEngine.js';
 import { F2L_GROUPS } from '../src/features/algorithms/data/index.js';
@@ -164,6 +164,20 @@ function crossEdgesDSolved(cube) {
   eq(replay.states[replay.states.length - 1], cube.clone().applyAlg(viaCube.best.moves).toFacelets().join(''), 'replay ends after moves');
 }
 
+// Replay move tokens: the active move stays highlighted while stepping, and
+// a finished replay restores every token to normal brightness (no done dim).
+{
+  const base = { total: 6, key: 'cross-0' };
+  eq(replayTokenState({ ...base, index: 0 }), { key: 'cross-0', active: 0, done: 0, total: 6 }, 'token state at replay start');
+  eq(replayTokenState({ ...base, index: 3 }), { key: 'cross-0', active: 3, done: 3, total: 6 }, 'token state mid replay');
+  eq(replayTokenState({ ...base, index: 3, animating: true, animTo: 4, shownIndex: 3 }), { key: 'cross-0', active: 3, done: 3, total: 6 }, 'turning next move highlights it');
+  eq(replayTokenState({ ...base, index: 5, animating: true, animTo: 6, shownIndex: 5 }), { key: 'cross-0', active: 5, done: 5, total: 6 }, 'final move stays highlighted while turning');
+  eq(replayTokenState({ ...base, index: 6 }), { key: 'cross-0', active: -1, done: 0, total: 6 }, 'finished replay clears dimmed tokens');
+  eq(replayTokenState({ ...base, index: 6, animating: true, animTo: 5, shownIndex: 6 }), { key: 'cross-0', active: 5, done: 5, total: 6 }, 'stepping back highlights the restored move');
+  eq(replayTokenState({ ...base, index: 0, animating: true, animTo: 0, shownIndex: 1 }), { key: 'cross-0', active: 0, done: 0, total: 6 }, 'stepping back to start highlights the first move');
+  eq(replayTokenState({ total: 0, key: 'none', index: 0 }), { key: 'none', active: -1, done: 0, total: 0 }, 'empty replay has no active token');
+}
+
 // ------------------------------------------------------------ pair models & badges
 {
   eq(pairModelFor('white', 'FR'), {
@@ -183,8 +197,8 @@ function crossEdgesDSolved(cube) {
   eq(pairBadgeFor('white', 'BR', 'library'), 'Green–Red', 'library palette BR badge is Green-Red');
   eq(pairBadgeFor('yellow', 'FR', 'standard'), 'Green–Red', 'yellow standard frame FR badge');
 
-  eq(pairHighlightKeys('white', 'FR'), ['c0', 'e8', 'e0', 'e1', 'e2', 'e3'], 'white FR highlight keys');
-  eq(pairHighlightKeys('yellow', 'BL'), ['c6', 'e10', 'e4', 'e5', 'e6', 'e7'], 'yellow BL highlight keys');
+  eq(pairHighlightKeys('white', 'FR'), ['c0', 'e8', 'e0', 'e1', 'e2', 'e3', 'm0'], 'white FR highlight keys');
+  eq(pairHighlightKeys('yellow', 'BL'), ['c6', 'e10', 'e4', 'e5', 'e6', 'e7', 'm3'], 'yellow BL highlight keys');
   assert.throws(() => pairModelFor('white', 'XX'), /Unknown slot/, 'unknown slot throws');
   eq(pairBadgeFor('white', 'XX'), '', 'unknown slot badge is empty');
 }
@@ -386,7 +400,7 @@ function crossEdgesDSolved(cube) {
           const model = pairModelFor('yellow', drill.effectiveSlot); // abstract D-cross frame == yellow frame
           ok(pairSolved(end, model), 'pair solved in effective slot');
           eq(drill.pairKeys, [`c${4 + drill.effectiveSlotIndex}`, `e${8 + drill.effectiveSlotIndex}`], 'pair facelet keys');
-          eq(drill.maskKeys, [...drill.pairKeys, 'e4', 'e5', 'e6', 'e7'], 'mask keys cover pair + D cross');
+          eq(drill.maskKeys, [...drill.pairKeys, 'e4', 'e5', 'e6', 'e7', 'm3'], 'mask keys cover pair + D cross + cross centre');
           eq(drill.pairName, pairBadgeFor('white', drill.effectiveSlot, 'library'), 'white cross drill uses library palette badge');
           eq(drill.palette, 'library', 'white cross uses library palette');
           eq(Boolean(drill.slotNote), kEff !== 0, 'slot note present exactly when slot is adjusted');

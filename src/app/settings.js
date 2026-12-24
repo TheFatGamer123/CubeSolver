@@ -1,7 +1,8 @@
 // Solver settings: defaults mirror the Rust core (rust/src/config.rs + cost.rs).
 // The app keeps one settings object, sends it with every solve, and persists
-// it (plus last scramble / playback UI state) through the preload bridge into
-// userData JSON files. The old localStorage keys are only migrated once. All
+// it (plus last scramble / playback UI state) through the Tauri bridge into
+// JSON files in the CubeSolver data folder. The old localStorage keys are only
+// migrated once. All
 // values are sanitised to the same ranges the core clamps to, so the form and
 // the request echo always agree.
 import { clone, esc, getPath, setPath } from './format.js';
@@ -142,8 +143,8 @@ export function sanitizeSettings(raw) {
       regripTransition: num(cost.regripTransition, d.cost.regripTransition, 0, 10),
     },
     // Appearance, background, cube, timer and audio customization live beside
-    // the solver settings in userData/settings.json. Missing fields fill in
-    // defaults without discarding any saved solver value.
+    // the solver settings in settings.json in the CubeSolver data folder.
+    // Missing fields fill in defaults without discarding any saved solver value.
     customization: sanitizeCustomization(src.customization),
   };
 }
@@ -227,8 +228,8 @@ async function readSettings() {
       return { value: defaultSettings(), hydrated: false };
     }
     if (res.exists === false) {
-      // First userData run: move one legacy localStorage settings object over
-      // and only delete that key once the userData write succeeded.
+      // First run of the stored settings file: move one legacy localStorage
+      // settings object over and only delete that key once the save succeeds.
       const legacy = readLegacyObject(SETTINGS_KEY);
       if (legacy) {
         const clean = sanitizeSettings(legacy);
@@ -251,7 +252,7 @@ async function readSettings() {
     return { value: sanitizeSettings(payload), hydrated: true };
   }
 
-  // Plain browser fallback (no Electron preload bridge).
+  // Plain browser fallback (no Tauri bridge).
   return { value: sanitizeSettings(readLegacyObject(SETTINGS_KEY)), hydrated: true };
 }
 
@@ -359,7 +360,7 @@ async function readUiState() {
     return { value: sanitizeUiState(payload), hydrated: true };
   }
 
-  // Plain browser fallback (no Electron preload bridge).
+  // Plain browser fallback (no Tauri bridge).
   return { value: sanitizeUiState(readLegacyObject(UI_KEY)), hydrated: true };
 }
 
@@ -535,6 +536,16 @@ const capitalize = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
 
 export const SETTINGS_TABS = ['solver', 'appearance', 'background', 'cube', 'timer', 'audio', 'data'];
 
+export const SETTINGS_TAB_LABELS = {
+  solver: 'Solver',
+  appearance: 'Appearance',
+  background: 'Background',
+  cube: 'Cube',
+  timer: 'Timer',
+  audio: 'Audio',
+  data: 'Updates & Data',
+};
+
 function renderSolverPanel(s) {
   const preset = detectPreset(s);
   const presetOptions = Object.entries(EFFORT_PRESETS)
@@ -681,7 +692,7 @@ function renderAppearancePanel(c, previewPrefs) {
 
   <section class="form-section">
     <h4 class="subhead">Cube previews</h4>
-    <p class="section-sub">Algorithm Library hover previews use the same 3D cube, stickers and WCA color scheme as follow-along. These preferences live separately from the solver settings, so changing them does not alter a solve.</p>
+    <p class="section-sub">Algorithm Library hover previews use the same 3D cube, stickers and WCA color scheme as follow-along.</p>
     ${switchField('libraryPreview.enabled', '3D hover preview on OLL / PLL', 'Hover an OLL or PLL card to pop out its setup cube; moving over the card tilts it toward the cursor.', lp.enabled, 'data-pref')}
     <div class="fields" style="margin-top:11px; grid-template-columns:minmax(0, 1fr)">
       <label class="field">
@@ -690,7 +701,7 @@ function renderAppearancePanel(c, previewPrefs) {
           <option value="tilt"${lp.motion === 'tilt' ? ' selected' : ''}>Cursor tilt (look at cursor)</option>
           <option value="static"${lp.motion === 'static' ? ' selected' : ''}>Static 3/4 angle</option>
         </select>
-        <span class="field-hint">Cursor tilt turns the cube and leans the popout toward the pointer as you move across a card. Static holds the 3/4 angle. Reduced motion keeps it still.</span>
+        <span class="field-hint">Cursor tilt leans the popout toward the pointer; static keeps a 3/4 view. Reduced motion keeps it still.</span>
       </label>
       <label class="field">
         <span class="field-label">Cube style</span>
@@ -825,6 +836,11 @@ function renderCubePanel(c) {
   </section>
 
   <section class="form-section">
+    <h4 class="subhead">Orientation</h4>
+    ${switchCust('cube.crossFaceDown', 'Cross face down', 'Keep the cross you are solving on the bottom of the cube. Turn off to flip the cube so the cross faces up.', cube.crossFaceDown)}
+  </section>
+
+  <section class="form-section">
     <h4 class="subhead">Playback</h4>
     <div class="fields">
       ${selectField('cube.playbackSpeed', 'Default playback speed', cube.playbackSpeed, [[0.25, '0.25×'], [0.5, '0.5×'], [0.75, '0.75×'], [1, '1×'], [1.25, '1.25×'], [1.5, '1.5×'], [2, '2×']], { hint: 'Starting speed for Solver playback, Follow-Along animations and Trainer 3D replays.' })}
@@ -832,7 +848,7 @@ function renderCubePanel(c) {
   </section>`;
 }
 
-function renderTimerPanel(c) {
+function renderTimerPanel(c, previewPrefs) {
   const t = c.timer;
   const readyFollow = t.colors.readyFollow;
   const runningDefault = t.colors.runningDefault;
@@ -841,13 +857,18 @@ function renderTimerPanel(c) {
     <h3>Timer</h3>
     <p class="section-sub">Tune the clock, hold timing and colors. Changes apply live while the timer is idle.</p>
     <div class="fields">
-      ${selectField('timer.precision', 'Time precision', t.precision, [[2, '2 decimals (12.34)'], [3, '3 decimals (12.345)']], { hint: 'Applies to the clock, solves, history and statistics, plus Trainer reps and stats.' })}
+      ${selectField('timer.precision', 'Time precision', t.precision, [[2, '2 decimals (12.34)'], [3, '3 decimals (12.345)']], { hint: 'Timer clock, solves, history, stats and Trainer reps.' })}
       ${rangeField('timer.digitSize', 'Digit size', t.digitSize, { min: 70, max: 140, step: 5, unit: '%', hint: 'Scales the main timer clock.' })}
     </div>
     <div class="fields" style="margin-top:11px">
       ${rangeField('timer.holdDelayMs', 'Hold delay', t.holdDelayMs, { min: 0, max: 550, step: 10, unit: ' ms', hint: 'How long Space or the pointer must be held before the timer is ready.' })}
     </div>
     ${switchCust('timer.zenMode', 'Zen mode', 'Hide the top bar, scramble and panels while the timer is running.', t.zenMode)}
+  </section>
+
+  <section class="form-section">
+    <h4 class="subhead">Scrambles</h4>
+    ${switchField('dejaVuScrambles', 'Déjà vu / throwback scrambles', 'Occasionally bring back an old Timer scramble (at least two weeks old). Off = always fresh.', previewPrefs.dejaVuScrambles, 'data-pref')}
   </section>
 
   <section class="form-section">
@@ -874,7 +895,7 @@ function renderAudioPanel(c) {
     </div>
     ${switchAttr('data-audio-alerts', 'Inspection warning beeps (8 s / 12 s)', 'Play beeps during WCA inspection in Timer and Trainer.', true)}
     ${switchCust('audio.click', 'Subtle timer click', 'A quiet click the moment a Timer or Trainer run starts.', c.audio.click)}
-    ${switchCust('audio.pbChime', 'New personal best chime', 'Play a short rising chime when a solve or Trainer rep beats your best in the session.', c.audio.pbChime)}
+    ${switchCust('audio.pbChime', 'New personal best chime', 'Play a short rising chime when a Timer solve beats your session best or a Trainer rep beats your best for that mode.', c.audio.pbChime)}
   </section>
 
   <section class="form-section">
@@ -903,7 +924,7 @@ function renderDataPanel() {
 
   <section class="form-section">
     <h4 class="subhead">Theme presets</h4>
-    <p class="section-sub">Share your theme, accent, background settings, cube palette and timer colors as a JSON file. Local background image files stay on this PC and are left out of exports.</p>
+    <p class="section-sub">Share your theme, fonts, layout, background, cube look, timer and audio styles as a JSON file. Local background image files stay on this PC and are left out of exports.</p>
     <div class="row-actions">
       <button class="btn btn-ghost btn-sm" type="button" data-action="export-preset">Export theme preset (.json)</button>
       <button class="btn btn-ghost btn-sm" type="button" data-action="import-preset">Import theme preset (.json)</button>
@@ -939,7 +960,7 @@ export function renderSettingsPanel(tab, s, preferences = null, customization = 
     case 'appearance': return renderAppearancePanel(c, previewPrefs);
     case 'background': return renderBackgroundPanel(c);
     case 'cube': return renderCubePanel(c);
-    case 'timer': return renderTimerPanel(c);
+    case 'timer': return renderTimerPanel(c, previewPrefs);
     case 'audio': return renderAudioPanel(c);
     case 'data': return renderDataPanel();
     default: return '';
@@ -948,7 +969,142 @@ export function renderSettingsPanel(tab, s, preferences = null, customization = 
 
 export function renderSettingsForm(s, preferences = null, customization = null) {
   const c = sanitizeCustomization(customization || s?.customization || defaultCustomization());
-  return SETTINGS_TABS.map((tab) => `<section class="settings-panel" id="settings-panel-${tab}" data-settings-panel="${tab}" role="tabpanel" aria-labelledby="settings-tab-${tab}"${tab === 'solver' ? '' : ' hidden'}>${renderSettingsPanel(tab, s, preferences, c)}</section>`).join('\n');
+  return SETTINGS_TABS.map((tab) => `<section class="settings-panel" id="settings-panel-${tab}" data-settings-panel="${tab}" data-settings-label="${esc(SETTINGS_TAB_LABELS[tab] || tab)}" role="tabpanel" aria-labelledby="settings-tab-${tab}"${tab === 'solver' ? '' : ' hidden'}>${renderSettingsPanel(tab, s, preferences, c)}</section>`).join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// Settings search
+// ---------------------------------------------------------------------------
+
+const SEARCH_ITEM_SELECTOR = '.field, .switch-row, .theme-card, .accent-swatch, .accent-custom, .gradient-card, .preset-chip, .bg-dropzone, .update-check-row, .row-actions, .confirm-row, .form-section > .field-hint, .form-section > .btn, .form-section > p:not(.section-sub)';
+
+/** Lowercase, accent-folded text so "deja" finds "Déjà vu". */
+export function normalizeSettingsSearch(value) {
+  return String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+export function settingsSearchTokens(query) {
+  return normalizeSettingsSearch(query).split(/\s+/).filter(Boolean);
+}
+
+/** Every whitespace-separated search token must appear in the text. */
+export function matchesSettingsSearch(text, tokens) {
+  if (!Array.isArray(tokens) || !tokens.length) return true;
+  const hay = normalizeSettingsSearch(text);
+  return tokens.every((token) => hay.includes(token));
+}
+
+function settingSearchText(el) {
+  const parts = [el.textContent || ''];
+  const addAttrs = (node) => {
+    if (!node || typeof node.getAttribute !== 'function') return;
+    for (const name of ['aria-label', 'title', 'data-tooltip', 'placeholder']) {
+      const value = node.getAttribute(name);
+      if (value) parts.push(value);
+    }
+  };
+  addAttrs(el);
+  for (const node of el.querySelectorAll('[aria-label], [title], [data-tooltip], [placeholder]')) addAttrs(node);
+  return parts.join(' ');
+}
+
+function hasHiddenAncestorWithin(el, stop) {
+  for (let node = el.parentElement; node && node !== stop; node = node.parentElement) {
+    if (node.hidden) return true;
+  }
+  return false;
+}
+
+/**
+ * Filter the rendered settings form for a search query. Matching controls stay
+ * visible across every tab; non-matching controls/sections/panels get
+ * `.is-search-hidden`. An empty query clears all marks (the normal tab view
+ * takes over again through the panels' own `hidden` attributes).
+ */
+export function applySettingsSearch(form, query) {
+  if (!form) return { active: false, tokens: [], matches: 0, panels: 0 };
+  const tokens = settingsSearchTokens(query);
+  const active = tokens.length > 0;
+  form.classList.toggle('is-searching', active);
+  for (const el of form.querySelectorAll('.is-search-hidden')) el.classList.remove('is-search-hidden');
+  // Collapsed "Advanced" groups reopen when they hold a match; remember their
+  // previous state so clearing the search puts them back.
+  const detailsList = [...form.querySelectorAll('details')];
+  if (!active) {
+    for (const details of detailsList) {
+      if (details.dataset.searchWasOpen !== undefined) {
+        details.open = details.dataset.searchWasOpen === '1';
+        delete details.dataset.searchWasOpen;
+      }
+    }
+    return { active: false, tokens, matches: 0, panels: 0 };
+  }
+  for (const details of detailsList) {
+    if (details.dataset.searchWasOpen === undefined) {
+      details.dataset.searchWasOpen = details.open ? '1' : '0';
+    }
+  }
+
+  const visibleInSection = (section) => [...section.querySelectorAll(SEARCH_ITEM_SELECTOR)]
+    .filter((el) => !el.hidden && !hasHiddenAncestorWithin(el, section));
+
+  let matches = 0;
+  let panels = 0;
+  for (const panel of form.querySelectorAll('[data-settings-panel]')) {
+    const panelLabel = panel.dataset.settingsLabel || '';
+    const panelSectionItems = () => {
+      const out = [];
+      for (const section of panel.querySelectorAll('.form-section')) {
+        if (section.hidden) continue;
+        out.push(...visibleInSection(section));
+      }
+      return out;
+    };
+    if (matchesSettingsSearch(panelLabel, tokens)) {
+      // Tab name matched (e.g. "timer") - treat the whole tab as a hit.
+      matches += Math.max(1, panelSectionItems().length);
+      panels++;
+      continue;
+    }
+    let panelMatches = 0;
+    for (const section of panel.querySelectorAll('.form-section')) {
+      if (section.hidden) continue;
+      const heading = [...section.querySelectorAll('h3, h4')]
+        .filter((el) => !el.closest('.field, .switch-row'))
+        .map((el) => el.textContent || '')
+        .join(' ');
+      const sub = section.querySelector(':scope > .section-sub')?.textContent || '';
+      const candidates = visibleInSection(section);
+      if (matchesSettingsSearch(`${heading} ${sub}`, tokens)) {
+        panelMatches += Math.max(1, candidates.length);
+        continue;
+      }
+      let sectionMatches = 0;
+      for (const item of candidates) {
+        if (matchesSettingsSearch(settingSearchText(item), tokens)) {
+          sectionMatches++;
+        } else {
+          item.classList.add('is-search-hidden');
+        }
+      }
+      if (sectionMatches > 0) panelMatches += sectionMatches;
+      else section.classList.add('is-search-hidden');
+    }
+    if (panelMatches > 0) {
+      matches += panelMatches;
+      panels++;
+    } else {
+      panel.classList.add('is-search-hidden');
+    }
+  }
+  for (const details of detailsList) {
+    const hasMatch = [...details.querySelectorAll(SEARCH_ITEM_SELECTOR)].some((el) => (
+      !el.hidden && !el.classList.contains('is-search-hidden')
+      && !el.closest('.is-search-hidden')
+    ));
+    if (hasMatch) details.open = true;
+  }
+  return { active: true, tokens, matches, panels };
 }
 
 /** Read customization inputs from the drawer form (data-cust controls). */
@@ -990,6 +1146,8 @@ export function readPreferencesForm(form, basePreferences) {
       out.cubeStyle = el.value === 'stickerless' ? 'stickerless' : 'stickered';
     } else if (path === 'reduceMotion') {
       out.reduceMotion = Boolean(el.checked);
+    } else if (path === 'dejaVuScrambles') {
+      out.dejaVuScrambles = Boolean(el.checked);
     }
   }
   return sanitizePreferences(out);

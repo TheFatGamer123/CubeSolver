@@ -7,7 +7,7 @@
 //   so forward and backward steps animate at display refresh rate.
 // - Active pieces (the "will move" set for the remaining algorithm) stay at
 //   full brightness with a flush mint outline on the sticker edge while the
-//   rest of the cube dims back; level and outline fade smoothly (~170 ms).
+//   rest of the cube dims back; level and outline fade smoothly (~300 ms).
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { FACE_ORDER, CORNER_DEFS, EDGE_DEFS, NORMAL } from '../core/cubeState.js';
@@ -37,7 +37,7 @@ const STICKERLESS_OFFSET = HALF + 0.0012;
 const RING_OFFSET = HALF + 0.0045;
 const STICKERLESS_RING_OFFSET = HALF + 0.0027;
 const HIGHLIGHT_COLOR = 0x3ecf8e;
-const HIGHLIGHT_FADE_MS = 170;
+const HIGHLIGHT_FADE_MS = 300;
 const RING_INSET = 0.04;
 // Frame-time clamp for rAF-driven motion: a slow frame or screenshot pause
 // advances a turn by at most this much, so the slice never jumps mid-turn.
@@ -174,7 +174,7 @@ export class CubeView {
     container.appendChild(renderer.domElement);
     renderer.domElement.classList.add('cube-canvas');
     if (this.interactive) {
-      renderer.domElement.setAttribute('aria-label', '3D Rubik\'s cube view. Drag to rotate the view.');
+      renderer.domElement.setAttribute('aria-label', '3D Rubik\'s cube view. Drag to rotate, scroll to zoom, double-click to reset the view.');
     } else {
       renderer.domElement.setAttribute('aria-hidden', 'true');
       renderer.domElement.style.pointerEvents = 'none';
@@ -243,13 +243,20 @@ export class CubeView {
     this.baseOrbit = baseOrbit;
     this.orbit = { ...baseOrbit };
     this.targetOrbit = { ...baseOrbit };
-    // Whole-cube orientation: white-cross solves are turned 180 degrees around
-    // the front-back axis (z2) so yellow is up, green faces the viewer and
-    // orange is on the right (white cross underneath). Yellow-cross solves stay
-    // white-up, green-front.
-    this.roll = 0;
-    this.targetRoll = 0;
-    this.crossColor = null;
+    // Whole-cube orientation: keep the cross being solved facing down by
+    // default. `baseColor` is the colour on top at roll 0 (the solver and
+    // trainer use white-up WCA states; the library uses yellow-up frames), and
+    // `crossColor` selects which cross is being solved. A 180-degree roll
+    // around the front-back axis (z2) flips top and bottom without changing
+    // the front face. `crossFaceDown: false` flips the cube the other way so
+    // the cross faces up.
+    this.baseColor = opts.baseColor === 'yellow' ? 'yellow' : 'white';
+    this.crossColor = opts.crossColor === 'white' || opts.crossColor === 'yellow' ? opts.crossColor : null;
+    this.crossFaceDown = opts.crossFaceDown === undefined ? true : Boolean(opts.crossFaceDown);
+    this.roll = this._targetRollForOrientation();
+    this.targetRoll = this.roll;
+    this.cubeRoot.rotation.x = 0;
+    this.cubeRoot.rotation.z = this.roll;
     this._motionQuery?.addEventListener?.('change', this._onMotionPreferenceChange);
     this._applyCamera();
     if (this.interactive) this._bindPointer();
@@ -445,24 +452,62 @@ export class CubeView {
     this._needsRender = true;
   }
 
+  /** Target roll (0 or π) that puts the active cross on the requested face. */
+  _targetRollForOrientation() {
+    if (!this.crossColor) return 0;
+    const crossOnTopAtRoll0 = this.crossColor === this.baseColor;
+    const wantCrossOnTop = !this.crossFaceDown;
+    return crossOnTopAtRoll0 !== wantCrossOnTop ? Math.PI : 0;
+  }
+
+  _updateOrientation({ snap = false } = {}) {
+    const next = this._targetRollForOrientation();
+    const changed = this.targetRoll !== next;
+    this.targetRoll = next;
+    if (snap) {
+      this.roll = next;
+      this.cubeRoot.rotation.x = 0;
+      this.cubeRoot.rotation.z = this.roll;
+      this._needsRender = true;
+    } else if (changed) {
+      this._needsRender = true;
+    }
+  }
+
+  /** Colour shown on top at roll 0 ('white' WCA frame or 'yellow' library frame). */
+  setBaseColor(color) {
+    const next = color === 'yellow' ? 'yellow' : 'white';
+    if (this.baseColor === next) return;
+    this.baseColor = next;
+    this._updateOrientation();
+  }
+
+  /** Flip the cube so the active cross faces down (default) or up. */
+  setCrossFaceDown(on = true) {
+    const next = Boolean(on);
+    if (this.crossFaceDown === next) return;
+    this.crossFaceDown = next;
+    this._updateOrientation();
+  }
+
   /**
-   * Pick the canonical orientation for the active cross colour. White-cross
-   * solves turn 180 degrees around the front-back axis (z2): yellow on top,
-   * green facing the viewer, orange on the right (white cross underneath).
-   * Yellow-cross solves stay white-up with green facing the viewer.
+   * Pick the active cross colour and roll the cube so it faces down (or up
+   * when `crossFaceDown` is off). Changing colour also resets the camera;
+   * keeping the same colour still re-checks the orientation.
    */
   setCrossColor(color) {
     const next = color === 'white' || color === 'yellow' ? color : null;
-    if (this.crossColor === next) return;
+    const changed = this.crossColor !== next;
     this.crossColor = next;
-    this.resetView();
+    if (changed) this.resetView();
+    else this._updateOrientation();
   }
 
   resetView() {
     this.targetOrbit.theta = this.baseOrbit.theta;
     this.targetOrbit.phi = this.baseOrbit.phi;
     this.targetOrbit.radius = this.baseOrbit.radius;
-    this.targetRoll = this.crossColor === 'white' ? Math.PI : 0;
+    this.targetRoll = this._targetRollForOrientation();
     this._needsRender = true;
   }
 
@@ -584,6 +629,9 @@ export class CubeView {
         o[key] += d * k;
         moved = true;
       } else {
+        // Draw the final snapped step too; otherwise the last painted frame
+        // keeps a sub-1e-4 offset from the canonical pose.
+        if (o[key] !== t[key]) moved = true;
         o[key] = t[key];
       }
     }
@@ -595,6 +643,7 @@ export class CubeView {
       this.cubeRoot.rotation.z = this.roll;
       moved = true;
     } else {
+      if (this.roll !== this.targetRoll) moved = true;
       this.roll = this.targetRoll;
       this.cubeRoot.rotation.x = 0;
       this.cubeRoot.rotation.z = this.roll;
@@ -767,6 +816,7 @@ export class CubeView {
       if (hl.thickness !== undefined) this.setHighlightThickness(hl.thickness);
       if (hl.dimLevel !== undefined) this.setDimLevel(hl.dimLevel);
     }
+    if (cube.crossFaceDown !== undefined) this.setCrossFaceDown(cube.crossFaceDown);
   }
 
   /** Snap all cubies to the given facelet string (no animation). */
@@ -831,7 +881,7 @@ export class CubeView {
    * Non-empty keys: members stay at full brightness with a mint edge ring and
    * every other cubie dims. Empty keys: the whole cube eases back to full
    * brightness with no rings (solved state). Pass `{ immediate: true }` to
-   * snap instead of fading over ~170 ms.
+   * snap instead of fading over ~300 ms.
    */
   setHighlight(keys = [], { immediate = false } = {}) {
     const nextSet = keys instanceof Set ? new Set(keys) : new Set(keys || []);
@@ -884,7 +934,7 @@ export class CubeView {
       anim.elapsed = Math.min(anim.dur, anim.elapsed + dt);
     }
     const raw = anim.dur > 0 ? Math.min(1, Math.max(0, anim.elapsed / anim.dur)) : 1;
-    const t = 1 - Math.pow(1 - raw, 3);
+    const t = easeInOut(raw);
     for (const c of this.cubies.values()) {
       if (raw >= 1) {
         c.curBright = c.targetBright;

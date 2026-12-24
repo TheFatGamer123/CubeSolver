@@ -6,7 +6,8 @@ import {
   generateScramble, makeRng, parseAlg, invertAlg,
 } from '../src/cube/engine.js';
 import {
-  cubiesFromFacelets, simulateTurn, moveRotation, cubiesByHome, stagePieces, willMoveCubieIds,
+  cubiesFromFacelets, simulateTurn, moveRotation, cubiesByHome, stagePieces,
+  willMoveCubieIds, highlightKeysForStage, stageActiveMoveIndex,
 } from '../src/app/model.js';
 
 const eq = (a, b) => a.every((v, i) => v === b[i]);
@@ -169,17 +170,104 @@ console.log('double-turn animation direction ok');
 // 3) Highlight helpers
 {
   const a = stagePieces(1, { type: 'f2l', slot: 'BL' });
-  if (a.join(',') !== 'c6,e10') throw new Error('stagePieces f2l BL wrong: ' + a.join(','));
+  if (a.join(',') !== 'c6,e10,m3') throw new Error('stagePieces f2l BL wrong: ' + a.join(','));
   const b = stagePieces(1, { type: 'cross' });
-  if (b.join(',') !== 'e4,e5,e6,e7') throw new Error('stagePieces cross yellow wrong');
+  if (b.join(',') !== 'e4,e5,e6,e7,m3') throw new Error('stagePieces cross yellow wrong: ' + b.join(','));
+  const bWhite = stagePieces(0, { type: 'cross' });
+  if (bWhite.join(',') !== 'e0,e1,e2,e3,m0') throw new Error('stagePieces cross white wrong: ' + bWhite.join(','));
   const c = stagePieces(0, { type: 'oll' });
-  if (c.join(',') !== 'c4,e4,c5,e5,c6,e6,c7,e7,m3') throw new Error('stagePieces white LL wrong: ' + c.join(','));
+  if (c.join(',') !== 'c4,e4,c5,e5,c6,e6,c7,e7,m0') throw new Error('stagePieces white LL wrong: ' + c.join(','));
   const d = stagePieces(1, { type: 'pll' });
-  if (d.join(',') !== 'c0,e0,c1,e1,c2,e2,c3,e3,m0') throw new Error('stagePieces yellow LL wrong: ' + d.join(','));
+  if (d.join(',') !== 'c0,e0,c1,e1,c2,e2,c3,e3,m3') throw new Error('stagePieces yellow LL wrong: ' + d.join(','));
   const byHome = cubiesByHome(new Cube().toFacelets().join(''));
   if (byHome.size !== 26) throw new Error('expected 26 cubies');
 }
 console.log('helpers ok');
+
+// 3b) Cross/F2L always highlight only their own pieces, in every mode
+{
+  const solved = new Cube().toFacelets().join('');
+  const moves = ['R', 'U', 'R', 'U', 'R', 'U'];
+  const stages = [
+    { type: 'cross', moveStart: 0, moveCount: 2 },
+    { type: 'f2l', slot: 'FR', moveStart: 2, moveCount: 2 },
+    { type: 'oll', moveStart: 4, moveCount: 1 },
+    { type: 'pll', moveStart: 5, moveCount: 1 },
+  ];
+  const plan = { crossColor: 'white', moves, states: moves.map(() => ({ facelets: solved })), stages };
+  const expectIds = (got, expected, label) => {
+    if (got.slice().sort().join(',') !== expected) throw new Error(`${label}: got ${got.join(',')}`);
+  };
+  const WHITE_CROSS = 'e0,e1,e2,e3,m0';
+  const YELLOW_CROSS = 'e4,e5,e6,e7,m3';
+  if (highlightKeysForStage(null, 0, 0).length !== 0) throw new Error('null plan highlights nothing');
+  if (highlightKeysForStage(plan, 0, 0, 'off').length !== 0) throw new Error('off mode highlights nothing');
+  if (highlightKeysForStage({ stages: [] }, 0, 0).length !== 0) throw new Error('empty plan highlights nothing');
+  for (const mode of ['remaining', 'next', 'all']) {
+    // Mid-stage: the turn R would also move many other pieces, but Cross/F2L
+    // must still outline only the cross edges + white centre / F2L pair + centre.
+    expectIds(highlightKeysForStage(plan, 0, 0, mode), WHITE_CROSS, `white cross mode ${mode}`);
+    expectIds(highlightKeysForStage(plan, 0, 1, mode), WHITE_CROSS, `white cross mid mode ${mode}`);
+    expectIds(highlightKeysForStage(plan, 1, 2, mode), 'c0,e8,m0', `white F2L FR mode ${mode}`);
+    expectIds(highlightKeysForStage(plan, 1, 3, mode), 'c0,e8,m0', `white F2L FR late mode ${mode}`);
+  }
+  const yellow = { ...plan, crossColor: 'yellow', stages: [
+    { type: 'cross', moveStart: 0, moveCount: 2 },
+    { type: 'f2l', slot: 'BL', moveStart: 2, moveCount: 2 },
+  ] };
+  expectIds(highlightKeysForStage(yellow, 0, 0, 'remaining'), YELLOW_CROSS, 'yellow cross');
+  expectIds(highlightKeysForStage(yellow, 1, 2, 'next'), 'c6,e10,m3', 'yellow F2L BL');
+  // Stage index clamps to the available stages (no crash on stale indices).
+  expectIds(highlightKeysForStage(yellow, 99, 0, 'remaining'), 'c6,e10,m3', 'clamped stage index');
+
+  // OLL/PLL outline only the single active notation's moved cubies plus the
+  // cross-coloured centre, in every non-off highlight mode.
+  const withCenter = (ids, center) => (ids.includes(center) ? ids.slice() : [...ids, center]);
+  const sorted = (ids) => ids.slice().sort().join(',');
+  const rKeys = withCenter(willMoveCubieIds(solved, [moves[4]]), 'm0');
+  const uKeys = withCenter(willMoveCubieIds(solved, [moves[5]]), 'm0');
+  for (const mode of ['remaining', 'next', 'all']) {
+    expectIds(highlightKeysForStage(plan, 2, 4, mode), sorted(rKeys), `OLL active move mode ${mode}`);
+    expectIds(highlightKeysForStage(plan, 2, 5, mode), sorted(rKeys), `OLL after its move mode ${mode}`);
+    expectIds(highlightKeysForStage(plan, 3, 6, mode), sorted(uKeys), `PLL active last move mode ${mode}`);
+  }
+  expectIds(highlightKeysForStage(plan, 2, 6, 'next'), sorted(rKeys), 'next mode past move keeps last active notation');
+
+  // Multi-move OLL stage: active notation follows moveIndex and activeMove override.
+  const ollMoves = ['R', 'U', 'F'];
+  const ollPlan = {
+    crossColor: 'white',
+    moves: ollMoves,
+    states: ollMoves.map(() => ({ facelets: solved })),
+    stages: [{ type: 'oll', moveStart: 0, moveCount: ollMoves.length }],
+  };
+  const ollStage = ollPlan.stages[0];
+  if (stageActiveMoveIndex(ollStage, 0, 3) !== 0) throw new Error('active move at stage start');
+  if (stageActiveMoveIndex(ollStage, 1, 3) !== 0) throw new Error('active move after first turn');
+  if (stageActiveMoveIndex(ollStage, 2, 3) !== 1) throw new Error('active move mid stage');
+  if (stageActiveMoveIndex({ moveStart: 2, moveCount: 3 }, 0, 6) !== 2) throw new Error('active move clamps to stage start');
+  if (stageActiveMoveIndex({ moveStart: 2, moveCount: 3 }, 5, 6) !== 4) throw new Error('active move at stage end');
+  if (stageActiveMoveIndex({ moveStart: 0, moveCount: 0 }, 0, 3) !== -1) throw new Error('zero-move stage has no active move');
+  const rOnly = sorted(withCenter(willMoveCubieIds(solved, [ollMoves[0]]), 'm0'));
+  const uOnly = sorted(withCenter(willMoveCubieIds(solved, [ollMoves[1]]), 'm0'));
+  const fOnly = sorted(withCenter(willMoveCubieIds(solved, [ollMoves[2]]), 'm0'));
+  expectIds(highlightKeysForStage(ollPlan, 0, 1, 'remaining'), rOnly, 'OLL moveIndex 1 shows move 0');
+  expectIds(highlightKeysForStage(ollPlan, 0, 2, 'remaining'), uOnly, 'OLL moveIndex 2 shows move 1');
+  expectIds(highlightKeysForStage(ollPlan, 0, 2, 'remaining', 2), fOnly, 'explicit activeMove overrides default');
+  if (highlightKeysForStage(ollPlan, 0, 2, 'remaining', -1).length !== 0) throw new Error('negative activeMove highlights nothing');
+  if (highlightKeysForStage(ollPlan, 0, 0, 'off', 0).length !== 0) throw new Error('off mode ignores activeMove');
+  const zeroPlan = { crossColor: 'white', moves: [], states: [{ facelets: solved }], stages: [{ type: 'oll', moveStart: 0, moveCount: 0 }] };
+  if (highlightKeysForStage(zeroPlan, 0, 0, 'remaining').length !== 0) throw new Error('zero-move OLL stage highlights nothing');
+  // A whole-cube rotation active notation leaves only the cross centre.
+  const rotPlan = {
+    crossColor: 'white',
+    moves: ["x'"],
+    states: [{ facelets: solved }, { facelets: solved }],
+    stages: [{ type: 'pll', moveStart: 0, moveCount: 1 }],
+  };
+  expectIds(highlightKeysForStage(rotPlan, 0, 0, 'remaining'), 'm0', 'rotation active notation keeps cross centre');
+}
+console.log('stage highlight keys ok');
 
 // 4) Dynamic "will move" highlight keys
 {

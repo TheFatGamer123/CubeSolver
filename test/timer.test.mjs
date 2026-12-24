@@ -676,7 +676,7 @@ try {
     eq(reloaded.sessions[0].solves[0].timeMs, 9870, 'localStorage solve reloaded');
   }
 
-  // Electron bridge: existing timer.json is read and stale legacy key cleared.
+  // Tauri bridge: existing timer.json is read and stale legacy key cleared.
   {
     const legacy = makeLocalStorage({ 'cubesolver.timer.v1': JSON.stringify({ sessions: [{ id: 'old', name: 'Old', solves: [] }] }) });
     const saves = [];
@@ -700,7 +700,7 @@ try {
     eq((await store.loadTimerStore()).activeSessionId, 'session-a', 'cache reflects saved store');
   }
 
-  // Electron bridge: first run migrates legacy localStorage once.
+  // Tauri bridge: first run migrates legacy localStorage once.
   {
     const legacyStore = {
       settings: { inspection: true, holdDelayMs: 700 },

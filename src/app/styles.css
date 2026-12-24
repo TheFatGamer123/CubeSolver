@@ -90,19 +90,42 @@ a { color: var(--accent); }
 .muted { color: var(--muted); }
 .spacer { flex: 1 1 auto; }
 
-/* Scrollbars */
-* { scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; }
-::-webkit-scrollbar { width: 10px; height: 10px; }
-::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 99px; border: 2px solid transparent; background-clip: padding-box; }
-::-webkit-scrollbar-thumb:hover { background: var(--muted); background-clip: padding-box; border: 2px solid transparent; }
+/* Scrollbars: slim dark pill thumb with an accent active state. Chromium and
+   WebView2 use the ::-webkit-scrollbar rules; Firefox gets the standard
+   thin/colour fallback. Keep the standard properties out of Chromium, where
+   setting scrollbar-width/scrollbar-color disables the custom WebKit thumb. */
+::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:active {
+  background: color-mix(in srgb, var(--accent) 78%, transparent);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.28) transparent; }
+}
 
 /* ------------------------------------------------------------------ top bar
    The top bar doubles as the window title bar: in the desktop build it carries
    data-tauri-drag-region (blank areas drag the window, controls opt out) and
    custom caption buttons sit at the top right. */
 .topbar {
-  position: sticky; top: 0; z-index: 40;
+  /* Above the drawer backdrop (70) so the frameless titlebar and its controls
+     are never veiled while Settings is open, but below the drawer (75). */
+  position: sticky; top: 0; z-index: 72;
   flex: 0 0 auto;
   background: var(--bg-top);
   /* Draw the divider inside the 48px titlebar with an inset shadow instead of
@@ -440,7 +463,6 @@ body:not([data-view="solver"]) #scramble-form { display: none; }
   padding: 12px 16px 0 16px;
   background: var(--card);
 }
-.transport-buttons { display: flex; align-items: center; gap: 5px; }
 .t-btn {
   flex: 0 0 auto; width: 26px; height: 26px; padding: 0;
   display: inline-grid; place-items: center;
@@ -785,7 +807,6 @@ body:not([data-view="solver"]) #scramble-form { display: none; }
   background: var(--elev); color: var(--text); white-space: nowrap;
   transition: background-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
 }
-.note-text { font-size: 11.5px; line-height: 1.6; color: var(--text-soft); overflow-wrap: anywhere; padding-top: 1px; transition: color var(--t-fast) var(--ease-out); }
 .note-tags { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; padding-top: 2px; }
 .note-row.is-done { opacity: 0.68; }
 .note-row.is-current,
@@ -796,7 +817,6 @@ body:not([data-view="solver"]) #scramble-form { display: none; }
   border-left-color: var(--accent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 8%, transparent);
 }
-.note-row.is-current .note-text, .note-row.is-next .note-text { color: var(--text); }
 .note-row.is-current .note-move, .note-row.is-next .note-move { background: #2B333A; color: var(--text); }
 .note-row.is-current .note-idx, .note-row.is-next .note-idx { color: var(--text-soft); }
 .no-moves { padding: 11px 13px; border-radius: 10px; background: var(--inset); border: 1px solid var(--border-soft); color: var(--muted); font-size: 12.5px; line-height: 1.55; }
@@ -992,7 +1012,7 @@ body:not([data-view="solver"]) #scramble-form { display: none; }
 .collapse-inner { min-height: 0; overflow: hidden; }
 .collapse-inner > .mini-sub { padding-top: 8px; }
 .mini-sub { margin: 0; font-size: 11px; line-height: 1.55; color: var(--muted); }
-.mini-list { list-style: none; margin: 9px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 316px; overflow-y: auto; padding-right: 2px; }
+.mini-list { list-style: none; margin: 9px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 316px; overflow-y: auto; padding-right: 2px; scrollbar-gutter: stable; }
 
 .cross-item {
   display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 8px; align-items: center;
@@ -1049,7 +1069,6 @@ body:not([data-view="solver"]) #scramble-form { display: none; }
   backdrop-filter: blur(3px);
   opacity: 0;
   transform: scale(1.02);
-  will-change: opacity, transform;
   transition: opacity 150ms cubic-bezier(0.4, 0, 1, 1), transform 150ms cubic-bezier(0.4, 0, 1, 1);
 }
 .backdrop.is-closing { pointer-events: none; }
@@ -1068,13 +1087,18 @@ body:not([data-view="solver"]) #scramble-form { display: none; }
   box-shadow: -24px 0 60px rgba(0, 0, 0, 0.52);
   opacity: 0;
   transform: translate3d(102%, 0, 0);
-  will-change: opacity, transform;
+  /* No persistent will-change / GPU layer here: promoting the open drawer
+     rasterises its text on the compositor and makes it look hazy. The 0.7.2
+     fix removed will-change: transform for the same reason. */
   transition: opacity 150ms cubic-bezier(0.4, 0, 1, 1), transform 150ms cubic-bezier(0.4, 0, 1, 1);
   -webkit-app-region: no-drag; app-region: no-drag;
 }
 .drawer.is-open {
   opacity: 1;
-  transform: translate3d(0, 0, 0);
+  /* Settle on the layout grid: no residual translate3d layer, solid backdrop. */
+  transform: none;
+  will-change: auto;
+  background-color: var(--card);
   transition: opacity 200ms cubic-bezier(0.16, 1, 0.3, 1), transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .drawer.is-closing { pointer-events: none; }
@@ -1088,11 +1112,90 @@ body:not([data-view="solver"]) #scramble-form { display: none; }
   border-bottom: 1px solid var(--border-soft);
 }
 .drawer-head h2 { margin: 4px 0 0; font-size: 20px; font-weight: 700; letter-spacing: -0.015em; }
-.drawer-body { flex: 1 1 auto; overflow-y: auto; padding: 16px 20px 22px; }
+.drawer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px 22px;
+  background-color: var(--card);
+  /* Keep the scrollbar lane reserved inside the body, below the header and
+     above the footer, so switching settings tabs never shifts the layout. */
+  scrollbar-gutter: stable;
+}
 .drawer-foot { display: flex; align-items: center; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--border-soft); background: var(--bg); flex-wrap: wrap; }
 .drawer-foot .btn { height: 38px; padding: 0 13px; font-size: 12.5px; border-radius: 10px; }
 .update-check-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .update-check-status { font-size: 11px; line-height: 1.4; color: var(--muted); min-width: 0; }
+
+/* ---------------------------------------------------------- settings search */
+.settings-search-row {
+  flex: 0 0 auto;
+  padding: 10px 16px 4px;
+  background: var(--card);
+}
+.drawer.is-searching .settings-search-row {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.settings-search {
+  display: flex; align-items: center; gap: 8px;
+  height: 36px; padding: 0 6px 0 10px;
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--muted);
+  transition: border-color var(--t-fast) var(--ease-out), box-shadow var(--t-fast) var(--ease-out);
+}
+.settings-search:focus-within {
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.settings-search-icon { width: 15px; height: 15px; flex: 0 0 auto; }
+.settings-search-input {
+  flex: 1 1 auto; min-width: 0; height: 100%;
+  border: 0; outline: 0; background: transparent;
+  color: var(--text); font-size: 12.5px;
+}
+.settings-search-input::placeholder { color: var(--muted); opacity: 0.85; }
+.settings-search-input::-webkit-search-cancel-button,
+.settings-search-input::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
+.settings-search-clear {
+  flex: 0 0 auto; width: 24px; height: 24px; padding: 0;
+  display: inline-grid; place-items: center;
+  border: 0; border-radius: 7px; background: transparent;
+  color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer;
+}
+.settings-search-clear:hover { background: var(--elev); color: var(--text); }
+.settings-search-clear[hidden] { display: none; }
+.settings-search-empty {
+  flex: 1 1 auto;
+  margin: 0; padding: 28px 20px;
+  color: var(--muted); font-size: 12.5px; text-align: center;
+  background: var(--card);
+}
+.settings-search-empty[hidden] { display: none; }
+.settings-search-count { font-size: 11.5px; color: var(--muted); }
+.drawer.is-searching .settings-tabs { display: none; }
+
+#settings-form.is-searching .settings-panel {
+  /* No slide-in transform while results from several tabs are shown together:
+     keep every result panel on the layout grid, free of GPU layers. */
+  animation: none;
+  transform: none;
+}
+#settings-form.is-searching .settings-panel[hidden] { display: block !important; }
+#settings-form.is-searching .settings-panel.is-search-hidden { display: none !important; }
+#settings-form.is-searching .settings-panel::before {
+  content: attr(data-settings-label);
+  display: block; margin: 0 0 10px;
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--accent);
+}
+#settings-form.is-searching .settings-panel + .settings-panel {
+  margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border-soft);
+}
+#settings-form.is-search-empty { display: none; }
+#settings-form.is-searching .is-search-hidden { display: none !important; }
 
 /* ------------------------------------------------------------------ update toast */
 .update-toast {
@@ -1150,8 +1253,6 @@ body:not([data-view="solver"]) #scramble-form { display: none; }
 }
 .field-input-wrap .unit { padding-right: 10px; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
 .field-hint { font-size: 10.5px; line-height: 1.4; color: var(--muted-2); }
-.preset-row { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
-.preset-row label { font-size: 12px; font-weight: 600; color: var(--text-soft); white-space: nowrap; }
 .select {
   flex: 1 1 auto; height: 34px; padding: 0 9px; border-radius: 9px;
   background: var(--field); border: 1px solid var(--border); color: var(--text); font-size: 12.5px;
@@ -1404,7 +1505,6 @@ details.advanced[open] > summary { margin-bottom: 10px; color: var(--text-soft);
   .sd-stats > div { padding: 7px 7px 6px; min-width: 0; }
   .note-row { grid-template-columns: 30px minmax(0, 1fr) auto; padding: 9px 8px; }
   .note-idx { display: none; }
-  .note-text { grid-column: 2 / -1; }
   .note-tags { grid-column: 3; grid-row: 1; align-self: center; padding-top: 0; }
   .note-row.cross-row { grid-template-columns: 38px minmax(0, 1fr) auto; row-gap: 4px; }
   .cross-row .note-move { grid-column: 1; grid-row: 1; }
@@ -1597,8 +1697,6 @@ html[data-borders="borderless"] .case-card { box-shadow: none; }
   white-space: nowrap;
   background: var(--card);
   border-bottom: 1px solid var(--border-soft);
-  scrollbar-width: thin;
-  scrollbar-color: var(--scroll-thumb) transparent;
   -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 14px, #000 calc(100% - 20px), transparent 100%);
   mask-image: linear-gradient(90deg, transparent 0, #000 14px, #000 calc(100% - 20px), transparent 100%);
 }
@@ -1614,13 +1712,6 @@ html[data-borders="borderless"] .case-card { box-shadow: none; }
     opacity 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .settings-tab-thumb.is-no-anim { transition: none !important; }
-.settings-tabs::-webkit-scrollbar { height: 6px; }
-.settings-tabs::-webkit-scrollbar-track { background: transparent; }
-.settings-tabs::-webkit-scrollbar-thumb {
-  background: var(--scroll-thumb); border-radius: 999px; border: 0; min-width: 32px;
-}
-.settings-tabs::-webkit-scrollbar-thumb:hover { background: var(--muted); }
-.settings-tabs::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
 .settings-tab {
   position: relative; z-index: 1; flex: 0 0 auto;
   height: 42px; padding: 0 11px;

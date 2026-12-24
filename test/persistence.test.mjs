@@ -5,11 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createRequire } from 'node:module';
+import { createStorage, STORES } from './harness.mjs';
 
-const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const { createStorage, STORES } = require('./storage-helper.cjs');
 
 let checks = 0;
 function ok(cond, label) {
@@ -504,7 +502,10 @@ try {
   ok(workflow.includes('cargo test --manifest-path src-tauri/Cargo.toml'), 'workflow runs the Rust test suite');
   ok(workflow.includes('npm run build:dir'), 'workflow builds the unpacked Tauri app');
   ok(!workflow.includes('electron-builder'), 'workflow no longer uses electron-builder');
-  ok(workflow.includes('Tauri'), 'workflow release notes describe the Tauri build');
+  const releaseNotes = fs.readFileSync(path.join(root, '.github', 'release-notes.md'), 'utf8');
+  ok(releaseNotes.trim().length > 0, 'hand-written release notes file is present');
+  ok(workflow.includes('.github/release-notes.md'), 'workflow reads the hand-written release notes file');
+  ok(!workflow.includes('polishes the Tauri desktop Timer'), 'workflow no longer hard-codes release notes');
   ok(workflow.includes('dotnet tool install -g vpk'), 'workflow installs Velopack CLI');
   ok(workflow.includes('vpk download github'), 'workflow downloads previous Velopack release');
   ok(workflow.includes('scripts/pack-velopack.mjs'), 'workflow packs with vpk');

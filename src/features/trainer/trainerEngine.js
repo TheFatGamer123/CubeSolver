@@ -408,6 +408,33 @@ export function buildReplayStates(scramble, moves) {
   return { moves: list, states, startFacelets };
 }
 
+/**
+ * Which move token a 3D replay should highlight.
+ * While a move is being turned, the active token stays highlighted and the
+ * moves already applied dim. Once the replay reaches the end there is no
+ * active move and no dimmed tokens: every move returns to normal brightness
+ * (the same state as when no replay is running).
+ */
+export function replayTokenState({
+  total = 0, key = '', index = 0, animating = false, animTo = -1, shownIndex = 0,
+} = {}) {
+  const count = Math.max(0, Number(total) || 0);
+  const tokenKey = String(key || '');
+  const to = Number(animTo);
+  let stateIndex = Number(index) || 0;
+  if (animating && Number.isFinite(to) && to >= 0) {
+    const shown = Number(shownIndex) || 0;
+    if (to > shown && count > 0) {
+      const active = Math.max(0, Math.min(count - 1, to - 1));
+      return { key: tokenKey, active, done: active, total: count };
+    }
+    stateIndex = to;
+  }
+  const done = Math.max(0, Math.min(count, stateIndex));
+  if (done >= count) return { key: tokenKey, active: -1, done: 0, total: count };
+  return { key: tokenKey, active: done, done, total: count };
+}
+
 // ---------------------------------------------------------------------------
 // Cross + 1 target pair models (WCA frame)
 // ---------------------------------------------------------------------------
@@ -447,7 +474,7 @@ export function pairBadgeFor(crossColor, slot, palette = 'standard') {
   return `${titleCase(names[faces[0]])}–${titleCase(names[faces[1]])}`;
 }
 
-/** CubeView highlight keys for the target pair plus the 4 cross edges. */
+/** CubeView highlight keys for the target pair plus the 4 cross edges and cross centre. */
 export function pairHighlightKeys(crossColor, slot) {
   const model = pairModelFor(crossColor, slot);
   const pdb = getCrossPdb(model.crossFace);
@@ -455,6 +482,7 @@ export function pairHighlightKeys(crossColor, slot) {
     `c${model.cornerPiece}`,
     `e${model.edgePiece}`,
     ...pdb.targetEdges.map((e) => `e${e}`),
+    crossColor === 'yellow' ? 'm3' : 'm0',
   ];
 }
 
@@ -1028,7 +1056,7 @@ export function buildF2LDrill(opts = {}) {
 
   const pairName = pairBadgeFor(crossColor, effectiveSlot, crossColor === 'white' ? 'library' : 'standard');
   const pairKeys = [`c${4 + effectiveSlotIndex}`, `e${8 + effectiveSlotIndex}`];
-  const crossKeys = ['e4', 'e5', 'e6', 'e7'];
+  const crossKeys = ['e4', 'e5', 'e6', 'e7', 'm3'];
   const maskKeys = [...pairKeys, ...crossKeys];
   const adjusted = kEff !== 0;
 

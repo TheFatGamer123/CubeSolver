@@ -37,8 +37,8 @@ function previousArg(previous) {
 if (isTauriRuntime) {
   document.documentElement.classList.add('is-tauri');
 
-  // Same shape as electron/preload.cjs. Keep these methods in sync with the
-  // store keys and Tauri commands in src-tauri/src/commands.rs.
+  // window.cubesolver API. Keep these methods in sync with the store keys and
+  // Tauri commands in src-tauri/src/commands.rs.
   window.cubesolver = {
     nextScramble: () => invoke('next_scramble'),
 
@@ -60,7 +60,7 @@ if (isTauriRuntime) {
     chooseBackground: (previous) => invoke('choose_background', { previous: previousArg(previous) }),
     // WebView2 does not expose a filesystem path for an HTML5 File, so dropped
     // images arrive through Tauri's native drag-drop event and
-    // importBackgroundPath instead. Keep the Electron-era method as a safe
+    // importBackgroundPath instead. importBackgroundFile stays as a safe
     // failure for any caller still passing a File.
     importBackgroundFile: (file, previous) => {
       let sourcePath = '';
@@ -274,8 +274,7 @@ export function initTauriShell({ onDropBackgroundPath, isDrawerOpen } = {}) {
   );
 
   // ------------------------------------------------------------- desktop guards
-  // Packaged desktop app: no reload / devtools shortcuts (matches Electron's
-  // packaged before-input-event guard).
+  // Packaged desktop app: block reload and devtools shortcuts.
   document.addEventListener(
     'keydown',
     (event) => {

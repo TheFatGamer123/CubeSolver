@@ -480,6 +480,16 @@ export class TimerView {
     const next = sanitizePreferences(preferences);
     const prev = this.preferences;
     this.preferences = next;
+    if (prev.dejaVuScrambles && !next.dejaVuScrambles) {
+      // Turning throwback scrambles off also drops a queued rematch so the
+      // next solve cannot unexpectedly open a Déjà vu card.
+      this.currentRematch = null;
+      if (this.scramblePos >= 0 && this.scramblePos < this.scrambleRematches.length) {
+        this.scrambleRematches[this.scramblePos] = null;
+      }
+      this._dejaVuCooldown = 0;
+      this._recentDejaVuKeys = [];
+    }
     if (next.cubeStyle !== prev.cubeStyle) {
       try { this.previewCube?.setCubeStyle?.(next.cubeStyle); } catch { /* ignore */ }
       try { this.expandedCube?.setCubeStyle?.(next.cubeStyle); } catch { /* ignore */ }
@@ -766,11 +776,14 @@ export class TimerView {
     // Occasionally bring back an old Timer scramble (two weeks or older) once
     // enough history exists. It is swapped in silently; the Déjà vu card
     // appears after the solve. A miss keeps the normal WCA generator path.
-    const rematch = maybeDejaVuScramble(this.store, Date.now(), Math.random, {
-      cooldownRemaining: this._dejaVuCooldown,
-      exclude: this._recentDejaVuKeys,
-    });
-    if (this._dejaVuCooldown > 0) this._dejaVuCooldown--;
+    // The Timer > Scrambles preference can turn this off completely.
+    const rematch = this.preferences.dejaVuScrambles
+      ? maybeDejaVuScramble(this.store, Date.now(), Math.random, {
+        cooldownRemaining: this._dejaVuCooldown,
+        exclude: this._recentDejaVuKeys,
+      })
+      : null;
+    if (this.preferences.dejaVuScrambles && this._dejaVuCooldown > 0) this._dejaVuCooldown--;
     let text = '';
     if (rematch) {
       text = rematch.scramble;
@@ -1693,6 +1706,7 @@ export class TimerView {
   }
 
   _maybeShowDejaVuCard(solve) {
+    if (!this.preferences.dejaVuScrambles) return false;
     const rematch = this.currentRematch;
     if (!solve || !rematch || rematch.consumed || !this.dejaVuCard) return false;
     if (normalizeScramble(rematch.scramble) !== normalizeScramble(solve.scramble)) return false;
