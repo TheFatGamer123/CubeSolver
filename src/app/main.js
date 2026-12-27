@@ -26,6 +26,7 @@ import {
   defaultCustomization, defaultBackground, sanitizeCustomization, applyCustomization as applyCustomizationDom,
   accentColor, cubeAppearanceFor, highlightColorFor, buildThemePresetExport, parseThemePresetImport,
   backgroundUrl, BACKGROUND_EXTENSIONS, WCA_PALETTE, PALETTE_PRESETS, FACE_KEYS, normalizeHex,
+  refreshBackgroundContrast,
 } from '../core/customization.js';
 import { caseDisplay, renderCaseModal } from './library.js';
 import { createTooltips } from './tooltip.js';
@@ -3100,7 +3101,11 @@ function resetSettingsTab(tab = state.settingsTab) {
     next = { ...state.customization, cube: d.cube };
   } else if (tab === 'timer') {
     next = { ...state.customization, timer: d.timer };
-    applyPreferences({ ...state.preferences, dejaVuScrambles: defaultPreferences().dejaVuScrambles }, { persist: true });
+    applyPreferences({
+      ...state.preferences,
+      dejaVuScrambles: defaultPreferences().dejaVuScrambles,
+      autoNewScramble: defaultPreferences().autoNewScramble,
+    }, { persist: true });
   } else if (tab === 'audio') {
     next = { ...state.customization, audio: d.audio };
     try { timerView?.setAudioAlerts?.(true); } catch { /* ignore */ }
@@ -3225,6 +3230,12 @@ function commitSettingsFromSearch() {
   }
 }
 
+function syncSettingsButton(open) {
+  if (!els.btnSettings) return;
+  els.btnSettings.setAttribute('aria-expanded', open ? 'true' : 'false');
+  els.btnSettings.classList.toggle('is-active', open);
+}
+
 function openSettings() {
   clearTimeout(drawerTimer);
   state.customization = sanitizeCustomization(state.settings.customization || state.customization);
@@ -3232,6 +3243,7 @@ function openSettings() {
   if (els.settingsSearch) els.settingsSearch.value = '';
   els.settingsForm.innerHTML = renderSettingsForm(state.settings, state.preferences, state.customization);
   setSettingsTab(state.settingsTab || 'solver');
+  syncSettingsButton(true);
   els.drawerBackdrop.hidden = false;
   els.settingsDrawer.hidden = false;
   els.settingsDrawer.classList.remove('is-closing');
@@ -3253,6 +3265,7 @@ function closeSettings() {
   if (els.settingsDrawer.hidden || els.settingsDrawer.classList.contains('is-closing')) return;
   if (isSettingsSearching()) clearSettingsSearch();
   persistPendingCustomization();
+  syncSettingsButton(false);
   els.settingsDrawer.setAttribute('aria-hidden', 'true');
   els.settingsDrawer.classList.remove('is-open');
   els.drawerBackdrop.classList.remove('is-open');
@@ -3262,6 +3275,7 @@ function closeSettings() {
     els.drawerBackdrop.hidden = true;
     els.settingsDrawer.classList.remove('is-closing');
     els.drawerBackdrop.classList.remove('is-closing');
+    syncSettingsButton(false);
   };
   clearTimeout(drawerTimer);
   if (prefersReducedMotion()) {
@@ -3276,6 +3290,15 @@ function closeSettings() {
 
 function isDrawerOpen() {
   return !els.settingsDrawer.hidden && !els.settingsDrawer.classList.contains('is-closing');
+}
+
+// Header Settings button toggles the drawer through the same close path as
+// Cancel / X / backdrop. Clicks that land while the drawer is still sliding
+// shut are ignored so a backdrop close cannot immediately reopen it.
+function toggleSettings() {
+  if (!els.settingsDrawer || els.settingsDrawer.classList.contains('is-closing')) return;
+  if (isDrawerOpen()) closeSettings();
+  else openSettings();
 }
 
 function bindSettingsEvents() {
@@ -3903,6 +3926,7 @@ function setAppView(view, options = {}) {
   const prev = state.view;
   state.view = next;
   document.body.dataset.view = next;
+  refreshBackgroundContrast(document.documentElement, state.customization);
 
   for (const btn of els.modeButtons || []) {
     const active = btn.dataset.mode === next;
@@ -3992,7 +4016,7 @@ function bindEvents() {
     setHighlight(!state.highlight);
     blurOnPointer(e, els.highlightPill);
   });
-  els.btnSettings.addEventListener('click', openSettings);
+  els.btnSettings.addEventListener('click', toggleSettings);
   els.btnResetView.addEventListener('click', (e) => {
     cubeView.resetView();
     blurOnPointer(e, els.btnResetView);
@@ -4236,6 +4260,7 @@ async function init() {
     onLearnedChange: (stage) => {
       if (!stage || stage === 'f2l') trainerView?.onLearnedChanged?.();
     },
+    onPreferencesChange: (next) => applyPreferences(next, { persist: true }),
   });
   timerView = new TimerView(els.timerView, {
     tooltips,

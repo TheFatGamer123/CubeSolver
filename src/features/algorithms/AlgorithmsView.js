@@ -19,14 +19,17 @@ import {
 import { parseAlg, centersReturnHome } from '../../core/cubeState.js';
 import { CaseCard } from '../../components/CaseCard.js';
 import { FollowAlongView } from '../../components/FollowAlongView.js';
+import { PLL_LEGEND_ROWS, pllLegendSwatch } from '../../components/CaseSvgIcon.js';
 import { CaseHoverPreview } from './CaseHoverPreview.js';
 import { sanitizePreferences } from '../../core/preferences.js';
+import { libraryPaletteFrom } from '../../core/customization.js';
 import { blurOnPointer, escapeHtml } from './util.js';
 import './algorithms.css';
 
 const MAX_CUSTOM_ALGS = 8;
 const MAX_ALG_CHARS = 400;
 const STAGE_ORDER = LIBRARY_STAGES.map((s) => s.key);
+const PLL_ICON_MODES = ['blocks', 'both', 'arrows'];
 const CHEVRON = '<svg class="alg-cat-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 export class AlgorithmsView {
@@ -36,6 +39,7 @@ export class AlgorithmsView {
     this.getHighlight = typeof options.getHighlight === 'function' ? options.getHighlight : () => true;
     this.setHighlight = typeof options.setHighlight === 'function' ? options.setHighlight : () => {};
     this.onLearnedChange = typeof options.onLearnedChange === 'function' ? options.onLearnedChange : null;
+    this.onPreferencesChange = typeof options.onPreferencesChange === 'function' ? options.onPreferencesChange : null;
     this.active = false;
     this.destroyed = false;
     this.stage = 'f2l';
@@ -45,6 +49,7 @@ export class AlgorithmsView {
     this.progress = emptyLibraryProgress();
     this.loaded = false;
     this.follow = null;
+    this.legendOpen = false;
     this._openedCase = null;
     this._savedScroll = 0;
     this._saveChain = Promise.resolve();
@@ -53,6 +58,7 @@ export class AlgorithmsView {
     this.preferences = sanitizePreferences(options.preferences);
     this.customization = options.customization || null;
     this.accentColor = options.accentColor || null;
+    this._pllPaletteKey = this._paletteSignature();
 
     this._renderShell();
     // One shared preview viewer for the whole library. It creates its WebGL
@@ -69,11 +75,15 @@ export class AlgorithmsView {
     this._renderLibrary();
 
     this._onKeyDown = (e) => this._handleKeyDown(e);
+    this._onDocPointerDown = (e) => this._handleDocPointerDown(e);
     this._onResize = () => {
-      if (this.active) this._positionTabIndicator();
+      if (!this.active) return;
+      this._positionTabIndicator();
+      if (this.legendOpen) this._positionLegendPopover();
     };
     document.addEventListener('keydown', this._onKeyDown);
     document.addEventListener('keyup', this._onKeyUp);
+    document.addEventListener('pointerdown', this._onDocPointerDown, true);
     window.addEventListener('resize', this._onResize);
     this._loadPromise = this._loadProgress();
   }
@@ -84,6 +94,14 @@ export class AlgorithmsView {
         <span class="alg-tab-label">${escapeHtml(stage.label)}</span>
         <span class="alg-tab-count" data-tab-count="${stage.key}"></span>
       </button>`).join('');
+    const legendRows = PLL_LEGEND_ROWS.map((row) => `
+              <li class="pll-legend-row" data-legend-kind="${row.kind}">
+                ${pllLegendSwatch(row.kind)}
+                <div class="pll-legend-copy">
+                  <div class="pll-legend-title"><strong>${escapeHtml(row.name)}</strong><span class="pll-legend-tag">${escapeHtml(row.tag)}</span></div>
+                  <p class="pll-legend-desc">${escapeHtml(row.copy)}</p>
+                </div>
+              </li>`).join('');
 
     this.container.innerHTML = `
       <div class="alg-library" data-pane="library">
@@ -118,6 +136,25 @@ export class AlgorithmsView {
             <button class="alg-filter-btn" type="button" data-filter="learned" aria-pressed="false">Learned</button>
             <button class="alg-filter-btn" type="button" data-filter="to-learn" aria-pressed="false">To learn</button>
           </div>
+          <div class="pll-modes" role="group" aria-label="PLL diagram style" data-pll-modes hidden>
+            <button class="alg-filter-btn pll-mode-btn" type="button" data-pll-mode="blocks" aria-pressed="false">Blocks</button>
+            <button class="alg-filter-btn pll-mode-btn" type="button" data-pll-mode="both" aria-pressed="false">Both</button>
+            <button class="alg-filter-btn pll-mode-btn" type="button" data-pll-mode="arrows" aria-pressed="false">Arrows</button>
+          </div>
+          <div class="pll-legend" data-pll-legend hidden>
+            <button class="pll-legend-btn" type="button" data-pll-legend-btn aria-label="PLL symbol legend" aria-haspopup="dialog" aria-expanded="false" aria-controls="pll-legend-pop">
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8.75" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9.55 9.5a2.5 2.5 0 1 1 3.93 2.05c-.73.5-1.48 1.03-1.48 2.15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="16.55" r="1.05" fill="currentColor"/></svg>
+            </button>
+            <div class="pll-legend-pop" id="pll-legend-pop" data-pll-legend-pop role="dialog" aria-label="PLL symbol legend" hidden>
+              <div class="pll-legend-head">
+                <strong>PLL symbol legend</strong>
+                <span>What the dashed lines, outlines and arrows in each case icon mean.</span>
+              </div>
+              <ul class="pll-legend-list">${legendRows}
+              </ul>
+              <p class="pll-legend-foot">Front (<code>F</code>) is always at the bottom, matching the 3D preview. Outer strips show side sticker colors.</p>
+            </div>
+          </div>
           <span class="alg-count" data-count></span>
         </div>
 
@@ -142,6 +179,11 @@ export class AlgorithmsView {
     this.searchInput = q('[data-search]');
     this.clearSearchBtn = q('[data-clear-search]');
     this.filterButtons = [...this.container.querySelectorAll('[data-filter]')];
+    this.pllModesEl = q('[data-pll-modes]');
+    this.pllModeButtons = this.pllModesEl ? [...this.pllModesEl.querySelectorAll('[data-pll-mode]')] : [];
+    this.pllLegendEl = q('[data-pll-legend]');
+    this.pllLegendBtn = q('[data-pll-legend-btn]');
+    this.pllLegendPop = q('[data-pll-legend-pop]');
     this.countEl = q('[data-count]');
     this.groupsEl = q('[data-groups]');
     this.emptyEl = q('[data-empty]');
@@ -181,6 +223,18 @@ export class AlgorithmsView {
         blurOnPointer(e, btn);
       });
     }
+
+    this.pllModesEl?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-pll-mode]');
+      if (!btn) return;
+      this._setPllMode(btn.dataset.pllMode);
+      blurOnPointer(e, btn);
+    });
+
+    this.pllLegendBtn?.addEventListener('click', (e) => {
+      this._toggleLegend();
+      blurOnPointer(e, this.pllLegendBtn);
+    });
 
     this.resetFiltersBtn.addEventListener('click', (e) => {
       this.filter = 'all';
@@ -306,13 +360,33 @@ export class AlgorithmsView {
     return (this.stage === 'oll' || this.stage === 'pll') && this._hoverPreviewEnabled();
   }
 
-  /** Apply new app preferences (preview on/off, motion, reduced motion). */
+  _libraryPalette() {
+    const palette = this.customization && this.customization.cube ? this.customization.cube.palette : null;
+    return libraryPaletteFrom(palette || undefined);
+  }
+
+  _paletteSignature() {
+    const palette = this._libraryPalette();
+    return ['U', 'D', 'F', 'B', 'L', 'R'].map((face) => String(palette[face] || '').toUpperCase()).join(',');
+  }
+
+  _setPllMode(mode) {
+    if (!PLL_ICON_MODES.includes(mode) || mode === this.preferences.pllIconMode) return;
+    const next = sanitizePreferences({ ...this.preferences, pllIconMode: mode });
+    this.preferences = next;
+    this._syncToolbar();
+    if (!this.follow) this._renderGroups();
+    this.onPreferencesChange?.(next);
+  }
+
+  /** Apply new app preferences (preview on/off, motion, reduced motion, PLL mode). */
   setPreferences(preferences) {
     const next = sanitizePreferences(preferences);
     if (JSON.stringify(next) === JSON.stringify(this.preferences)) return;
     this.preferences = next;
     this.hoverPreview?.setPreferences(next);
     this.follow?.setPreferences?.(next);
+    this._syncToolbar();
     if (!this.follow) this._renderGroups();
   }
 
@@ -322,6 +396,11 @@ export class AlgorithmsView {
     if (accentColor) this.accentColor = accentColor;
     this.hoverPreview?.setAppearance?.(this.customization, this.accentColor);
     this.follow?.setAppearance?.(this.customization, this.accentColor);
+    const key = this._paletteSignature();
+    if (key !== this._pllPaletteKey) {
+      this._pllPaletteKey = key;
+      if (!this.follow) this._renderGroups();
+    }
   }
 
   _customAlgs(stage, id) {
@@ -426,6 +505,57 @@ export class AlgorithmsView {
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
+    if (this.pllModesEl) {
+      this.pllModesEl.hidden = this.stage !== 'pll';
+      const mode = this.preferences.pllIconMode;
+      for (const btn of this.pllModeButtons) {
+        const active = btn.dataset.pllMode === mode;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      }
+    }
+    if (this.pllLegendEl) {
+      const onPll = this.stage === 'pll';
+      this.pllLegendEl.hidden = !onPll;
+      if (!onPll && this.legendOpen) this._toggleLegend(false);
+    }
+  }
+
+  _toggleLegend(force) {
+    const next = force === undefined ? !this.legendOpen : Boolean(force);
+    const open = next && this.stage === 'pll' && Boolean(this.pllLegendPop);
+    this.legendOpen = open;
+    if (this.pllLegendPop) this.pllLegendPop.hidden = !open;
+    if (this.pllLegendBtn) {
+      this.pllLegendBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      this.pllLegendBtn.classList.toggle('is-active', open);
+    }
+    if (open) {
+      this.hoverPreview?.hideNow();
+      this._positionLegendPopover();
+    }
+  }
+
+  _closeLegend() {
+    if (this.legendOpen) this._toggleLegend(false);
+  }
+
+  _handleDocPointerDown(e) {
+    if (this.destroyed || !this.legendOpen) return;
+    const wrap = this.pllLegendEl;
+    if (wrap && e.target instanceof Node && wrap.contains(e.target)) return;
+    this._toggleLegend(false);
+  }
+
+  _positionLegendPopover() {
+    const pop = this.pllLegendPop;
+    if (!pop || pop.hidden) return;
+    pop.style.right = '0px';
+    const margin = 12;
+    const viewport = document.documentElement.clientWidth || window.innerWidth;
+    const rect = pop.getBoundingClientRect();
+    if (rect.left < margin) pop.style.right = `${rect.left - margin}px`;
+    else if (rect.right > viewport - margin) pop.style.right = `${rect.right - (viewport - margin)}px`;
   }
 
   _setQuery(value) {
@@ -466,6 +596,9 @@ export class AlgorithmsView {
     const query = normalizeQuery(this.query);
     const filtering = this.filter !== 'all';
     const forceOpen = Boolean(query) || filtering;
+    const pllOpts = this.stage === 'pll'
+      ? { pllMode: this.preferences.pllIconMode, palette: this._libraryPalette() }
+      : {};
     let visible = 0;
     const parts = [];
 
@@ -489,6 +622,7 @@ export class AlgorithmsView {
         learned: learnedSet.has(c.id),
         customAlgs: this._customAlgs(this.stage, c.id),
         hoverPreview: this._hoverPreviewForCurrentStage(),
+        ...pllOpts,
       })).join('');
       parts.push(`<section class="alg-cat${collapsed ? ' is-collapsed' : ''}" data-group-key="${escapeHtml(key)}">
         <button class="alg-cat-toggle" type="button" data-group-toggle="${escapeHtml(key)}" aria-expanded="${collapsed ? 'false' : 'true'}">
@@ -528,9 +662,11 @@ export class AlgorithmsView {
 
   setStage(stage) {
     if (!LIBRARY_STAGE_BY_KEY[stage] || stage === this.stage) return;
+    this._closeLegend();
     this.hoverPreview?.hideNow();
     this.stage = stage;
     this._syncTabs();
+    this._syncToolbar();
     this._renderGroups();
     if (this.groupsEl) {
       this.groupsEl.classList.remove('is-stage-enter');
@@ -545,6 +681,7 @@ export class AlgorithmsView {
     const stageData = LIBRARY_STAGE_BY_KEY[stage];
     const item = stageData && stageData.cases.find((c) => c.id === id);
     if (!item || this.follow) return;
+    this._closeLegend();
     this.hoverPreview?.hideNow();
     this.tooltips?.hideNow?.();
     this._openedCase = { stage, id };
@@ -612,6 +749,13 @@ export class AlgorithmsView {
   _handleKeyDown(e) {
     if (this.destroyed || !this.active) return;
     if (document.body.dataset.view !== 'algorithms') return;
+    if (e.key === 'Escape' && this.legendOpen) {
+      e.preventDefault();
+      const restoreFocus = Boolean(this.pllLegendEl?.contains(document.activeElement));
+      this._toggleLegend(false);
+      if (restoreFocus) this.pllLegendBtn?.focus({ preventScroll: true });
+      return;
+    }
     if (this.follow) {
       this.follow.handleKeyDown(e);
       return;
@@ -643,6 +787,7 @@ export class AlgorithmsView {
   hide() {
     if (this.destroyed) return;
     this.active = false;
+    this._closeLegend();
     this.hoverPreview?.hideNow();
     if (this.follow) this._destroyFollow(false);
     this.tooltips?.hideNow?.();
@@ -651,6 +796,7 @@ export class AlgorithmsView {
 
   destroy() {
     if (this.destroyed) return;
+    this._closeLegend();
     this.destroyed = true;
     this.hoverPreview?.destroy();
     this.hoverPreview = null;
@@ -660,6 +806,7 @@ export class AlgorithmsView {
     }
     document.removeEventListener('keydown', this._onKeyDown);
     document.removeEventListener('keyup', this._onKeyUp);
+    document.removeEventListener('pointerdown', this._onDocPointerDown, true);
     window.removeEventListener('resize', this._onResize);
     this.container.innerHTML = '';
   }

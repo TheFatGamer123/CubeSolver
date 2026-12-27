@@ -3,7 +3,11 @@
 // F2L slot/pre-AUF/y-rotation drills, case selection and session stats.
 // Run: node test/trainer.test.mjs
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Cube, makeRng, parseAlg, invertAlg, formatAlg } from '../src/core/cubeState.js';
+import { CubeView } from '../src/components/CubeViewport3D.js';
 import { loadCore } from './harness.mjs';
 import {
   CROSS_FACES, SLOTS, DEPTH_RANGES,
@@ -647,6 +651,103 @@ function crossEdgesDSolved(cube) {
   ok(typeof rep.timestamp === 'number' && rep.timestamp > 0, 'makeTrainerRep stamps time');
   eq(rep.timeMs, 1234, 'makeTrainerRep keeps fields');
   eq(rep.scramble, 'R U', 'makeTrainerRep keeps scramble');
+}
+
+// ----------------------------------------- trainer orientation reset contract
+{
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const read = (...parts) => fs.readFileSync(path.join(rootDir, ...parts), 'utf8');
+  const viewJs = read('src', 'features', 'trainer', 'TrainerView.js');
+  const cubeJs = read('src', 'components', 'CubeViewport3D.js');
+  const show = viewJs.slice(viewJs.indexOf('show() {'), viewJs.indexOf('hide() {'));
+  ok(show.includes('this._pendingCubeReset = true'), 're-entering Trainer requests a default-view reset');
+  const setMode = viewJs.slice(viewJs.indexOf('_setMode(mode) {'), viewJs.indexOf('_renderModeTabs() {'));
+  ok(setMode.includes('this._pendingCubeReset = true'), 'switching Trainer tabs requests a default-view reset');
+  ok(setMode.includes('{ ...this.store.settings, activeMode: mode }'), 'tab switch only updates activeMode and preserves saved history/settings');
+  ok(setMode.includes('this.mode = mode'), 'tab switch updates active mode');
+  const syncCube = viewJs.slice(viewJs.indexOf('_syncCube() {'), viewJs.indexOf('// ------------------------------------------------------------- r3 replay'));
+  ok(syncCube.includes('if (this._pendingCubeReset) this._resetCubeView();'), 'syncCube applies the pending reset after cube spec orientation');
+  ok(syncCube.indexOf('cube.setCrossColor') === -1 || syncCube.indexOf('if (this._pendingCubeReset)') > syncCube.indexOf('_ensureCube()'), 'reset happens after cube spec/cross orientation');
+  const resetFn = viewJs.slice(viewJs.indexOf('_resetCubeView() {'), viewJs.indexOf('_cubeSpec() {'));
+  ok(resetFn.includes('this.cube?.resetView?.()'), 'Trainer reset calls CubeView.resetView');
+  const action = viewJs.slice(viewJs.indexOf('_handleAction(action, el = null) {'), viewJs.indexOf('_toggleCube() {'));
+  ok(action.includes("case 'reset-view': this._resetCubeView(); break;"), 'Reset view button still works');
+  const keyDown = viewJs.slice(viewJs.indexOf('_handleKeyDown(e) {'), viewJs.indexOf('_handleKeyUp(e) {'));
+  ok(keyDown.includes("if (lower === 'r')") && keyDown.includes('this._revealKey()'), 'R key keeps its reveal shortcut');
+
+  // resetView snaps orbit/zoom/roll, clears look target and cancels active drag.
+  const calls = { render: 0, release: [], removed: [] };
+  const el = {
+    classList: { remove(name) { calls.removed.push(name); } },
+    releasePointerCapture(id) { calls.release.push(id); },
+  };
+  let cameraPos = null;
+  const fake = {
+    baseOrbit: { theta: 0.62, phi: 0.95, radius: 10.9 },
+    orbit: { theta: 2.4, phi: 1.7, radius: 4.2 },
+    targetOrbit: { theta: 2.4, phi: 1.7, radius: 4.2 },
+    baseColor: 'white',
+    crossColor: 'yellow',
+    crossFaceDown: false,
+    cubeRoot: { rotation: { x: 0.7, z: 0.7 } },
+    _lookTarget: { x: 0.8, y: -0.5 },
+    _drag: { active: true, pointerId: 11, lastX: 3, lastY: 4, el },
+    _needsRender: false,
+    _active: true,
+    camera: {
+      position: { set(x, y, z) { cameraPos = { x, y, z }; } },
+      lookAt() {},
+      quaternion: {},
+    },
+    lightRig: { position: { copy() {} }, quaternion: { copy() {} } },
+    renderer: { render() { calls.render += 1; } },
+    scene: {},
+  };
+  for (const name of ['_endDrag', '_targetRollForOrientation', '_applyCamera', 'resetView']) {
+    fake[name] = CubeView.prototype[name].bind(fake);
+  }
+  fake.resetView();
+  eq(fake.orbit, { theta: 0.62, phi: 0.95, radius: 10.9 }, 'resetView snaps orbit and zoom to base');
+  eq(fake.targetOrbit, { theta: 0.62, phi: 0.95, radius: 10.9 }, 'resetView snaps target orbit');
+  eq(fake.roll, Math.PI, 'resetView applies cross-face-down=false roll');
+  eq(fake.targetRoll, Math.PI, 'resetView sets target roll');
+  eq(fake.cubeRoot.rotation.z, Math.PI, 'resetView snaps cube roll rotation');
+  eq(fake.cubeRoot.rotation.x, 0, 'resetView clears cube x tilt');
+  eq(fake._lookTarget, { x: 0, y: 0 }, 'resetView clears cursor look target');
+  eq(fake._drag.active, false, 'resetView cancels active drag');
+  eq(fake._drag.pointerId, null, 'resetView clears drag pointer id');
+  eq(calls.release, [11], 'resetView releases pointer capture');
+  eq(calls.removed, ['dragging'], 'resetView removes dragging class');
+  eq(calls.render, 1, 'resetView draws the canonical frame immediately');
+  ok(cameraPos && Number.isFinite(cameraPos.x), 'camera is repositioned from base orbit');
+  fake.resetView();
+  eq(calls.release, [11], 'inactive drag does not release capture twice');
+
+  fake.crossFaceDown = true;
+  fake.orbit.theta = 2;
+  fake.targetOrbit.theta = 2;
+  fake.resetView();
+  eq(fake.roll, 0, 'resetView respects Settings > Cube cross-face-down orientation');
+  ok(cubeJs.includes('this._drag = { active: false, pointerId: null'), 'cube stores instance drag state');
+  ok(cubeJs.includes('_endDrag() {'), 'cube exposes drag cancellation helper');
+  ok(cubeJs.includes('this._drag.theta') === false, 'drag state remains separate from orbit values');
+  const resetDef = cubeJs.slice(cubeJs.indexOf('resetView() {'), cubeJs.indexOf('/** Move the camera straight back'));
+  ok(resetDef.includes('this._endDrag();'), 'resetView ends active drag');
+  ok(resetDef.includes('this.roll = this.targetRoll;'), 'resetView snaps roll');
+}
+
+// ------------------------------------------------- depth breakdown markup
+{
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const viewJs = fs.readFileSync(path.join(rootDir, 'src', 'features', 'trainer', 'TrainerView.js'), 'utf8');
+  const depthFn = viewJs.slice(viewJs.indexOf('_depthBreakdownHtml(reps) {'), viewJs.indexOf('_caseTableHtml() {'));
+  ok(depthFn.includes('for (let depth = 1; depth <= 8; depth++)'), 'depth breakdown lists all 8 depth slots');
+  ok(depthFn.includes('class="trainer-depth-grid"') && depthFn.includes('class="trainer-depth-row"'), 'depth slots render as rows inside the grid');
+  ok((depthFn.match(/trainer-depth-row/g) || []).length === 1, 'one depth row template feeds all 8 slots');
+  const rowTpl = depthFn.slice(depthFn.indexOf('rows.push('), depthFn.indexOf('const note ='));
+  ok(rowTpl.indexOf('trainer-depth-label') < rowTpl.indexOf('trainer-depth-bar')
+    && rowTpl.indexOf('trainer-depth-bar') < rowTpl.indexOf('trainer-depth-count'), 'each depth slot keeps label, bar and count together in order');
+  ok(rowTpl.includes('Depth ${depth}') && rowTpl.includes('style="width:${pct}%"') && rowTpl.includes('${count}</span></div>'), 'depth row fills label, bar width and count per slot');
 }
 
 console.log(`trainer tests passed (${checks} checks)`);

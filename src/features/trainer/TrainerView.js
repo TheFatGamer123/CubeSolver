@@ -177,6 +177,7 @@ export class TrainerView {
     this.cubeKey = '';
     this.cubeFailed = false;
     this._cubeState = { facelets: '', highlight: '', dim: '' };
+    this._pendingCubeReset = false;
     this.replay = null;
     this._replayTimer = 0;
     this._replayAnimToken = 0;
@@ -574,6 +575,8 @@ export class TrainerView {
     if (this.destroyed) return;
     this.active = true;
     this.container.hidden = false;
+    // Re-entering the Trainer always starts from the active tab's default view.
+    this._pendingCubeReset = true;
     this._modeThumbReady = false;
     this._syncEngineConfig();
     if (this.hydrated) {
@@ -783,6 +786,7 @@ export class TrainerView {
       try { old.dispose(); } catch { /* ignore */ }
       if (this.cubeMountEl) this.cubeMountEl.innerHTML = '';
     }
+    this._pendingCubeReset = true;
     this._syncEngineConfig();
     this._ensureCurrent(this.mode);
     this._renderAll();
@@ -877,6 +881,9 @@ export class TrainerView {
     if (st !== S.IDLE && st !== S.STOPPED) return;
     this._stopReplay();
     this.mode = mode;
+    // Switching tabs drops temporary orbit/zoom/roll state; the cube is reset
+    // once the incoming tab's spec and orientation have been applied.
+    this._pendingCubeReset = true;
     this.store.settings = sanitizeTrainerSettings({ ...this.store.settings, activeMode: mode });
     this._persist();
     if (this._pumpTimer) { clearTimeout(this._pumpTimer); this._pumpTimer = 0; }
@@ -1561,6 +1568,7 @@ export class TrainerView {
 
   // ------------------------------------------------------- 3D preview
   _resetCubeView() {
+    this._pendingCubeReset = false;
     try { this.cube?.resetView?.(); } catch { /* ignore */ }
   }
 
@@ -1745,6 +1753,7 @@ export class TrainerView {
       cache.highlight = keySig;
       try { cube.setHighlight?.(keys, { immediate: true }); } catch { /* ignore */ }
     }
+    if (this._pendingCubeReset) this._resetCubeView();
     if (show && !wasShown) {
       requestAnimationFrame(() => {
         if (!this.active || this.destroyed || !this._cubeShouldShow()) return;

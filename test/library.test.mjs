@@ -5,6 +5,9 @@
 //  - static SVG icons: OLL with side strips, F2L with blacked-out non-pair stickers
 //  - search, progress sanitising and case-state helpers
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   Cube, parseAlg, invertAlg, invertMove, centersReturnHome, FACE_ORDER, FACE_START, CORNER_FACELETS, EDGE_FACELETS,
   ALL_MOVES, ROTATION_MOVES,
@@ -15,6 +18,7 @@ import {
   caseMatchesQuery, compactQuery, normalizeQuery, caseLabel,
 } from '../src/features/algorithms/data/index.js';
 import { OLL_NICKNAMES, ollNickname } from '../src/features/algorithms/ollNicknames.js';
+import { PLL_CUES, pllCue } from '../src/features/algorithms/pllCues.js';
 import { libraryLookup, caseDisplay, renderCaseModal } from '../src/app/library.js';
 import {
   buildAlgorithmStates, caseStartCube, f2lTargetFacelets, f2lFaceletRoles, pllSideStrips,
@@ -22,7 +26,9 @@ import {
   LIBRARY_COLORS, LIBRARY_COLOR_NAMES, PLL_CANONICAL_STATES, canonicalPllCube, pllArrows,
   PLL_POINTS, PLL_GRID_POINTS, pllGridPoint,
 } from '../src/features/algorithms/caseState.js';
-import { CaseSvgIcon, clearCaseIconCache } from '../src/components/CaseSvgIcon.js';
+import {
+  CaseSvgIcon, clearCaseIconCache, pllOverlayModel, PLL_LEGEND_ROWS, pllLegendSwatch,
+} from '../src/components/CaseSvgIcon.js';
 import { CaseCard } from '../src/components/CaseCard.js';
 import { escapeHtml } from '../src/features/algorithms/util.js';
 import { sanitizeLibraryProgress, emptyLibraryProgress } from '../src/core/storage.js';
@@ -245,17 +251,54 @@ for (const item of stageByKey.oll.cases) {
   eq((svg.match(/<rect /g) || []).length, 22, `${item.id} icon cell count`);
 }
 for (const item of stageByKey.pll.cases) {
+  // Default mode is Blocks: side stickers + derived outlines, no arrows.
   const svg = CaseSvgIcon('pll', item);
   ok(svg.startsWith('<svg') && svg.includes('case-svg-pll'), `${item.id} PLL svg`);
-  ok(svg.includes('pll-arrows'), `${item.id} arrows rendered`);
-  ok(!svg.includes('#3ECF8E'), `${item.id} PLL icon uses dark charcoal arrows, not mint`);
-  eq((svg.match(/<marker /g) || []).length, 1, `${item.id} single arrow marker`);
-  ok(svg.includes('orient="auto-start-reverse"'), `${item.id} marker flips for double heads`);
-  ok(svg.includes('markerUnits="userSpaceOnUse"'), `${item.id} marker scales with viewBox`);
-  ok(svg.includes('refX="10"'), `${item.id} marker tip aligns with path end`);
-  ok(svg.includes('fill="#111315"'), `${item.id} charcoal arrowheads`);
-  ok(svg.includes('stroke="#111315"'), `${item.id} charcoal arrow shafts`);
-  ok(svg.includes('stroke-linecap="round"'), `${item.id} rounded arrow strokes`);
+  ok(svg.includes('data-pll-mode="blocks"'), `${item.id} PLL defaults to blocks mode`);
+  ok(!svg.includes('pll-arrows'), `${item.id} blocks mode has no arrows`);
+  ok(!svg.includes('<marker '), `${item.id} blocks mode has no arrow marker`);
+  ok(svg.includes('pll-side-strip'), `${item.id} side stickers rendered`);
+  eq((svg.match(/class="pll-side-strip"/g) || []).length, 12, `${item.id} 12 outer side strips`);
+  ok(svg.includes('class="pll-top-cell is-muted"'), `${item.id} top cells muted in blocks mode`);
+  ok(svg.includes('stroke-width="0.9"'), `${item.id} crisp top cell border`);
+  ok(!svg.includes('#3ECF8E'), `${item.id} PLL icon uses no mint`);
+  // Thickened side strips: outer edge 13, inner ~19.4 / 76.6.
+  const strip = svg.match(/<rect class="pll-side-strip"[^>]*x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)"/);
+  ok(strip, `${item.id} strip rect present`);
+  const dims = strip.slice(1).map(Number);
+  ok(dims[0] >= 12.9 && dims[1] >= 12.9, `${item.id} strip starts at outer edge`);
+  ok(Math.abs(dims[2] - 6.4) < 0.01 || Math.abs(dims[3] - 6.4) < 0.01, `${item.id} strip thickened to 6.4`);
+  // Every PLL except E has at least one block or headlight pair; E has none.
+  if (item.id === 'E') {
+    ok(!svg.includes('class="pll-blocks"') && !svg.includes('class="pll-headlights"'), 'E has no block or headlight overlay');
+  } else {
+    ok(svg.includes('class="pll-blocks"') || svg.includes('class="pll-headlights"'), `${item.id} overlay cues rendered`);
+  }
+
+  // Arrows mode keeps the classic bright cells + crisp charcoal arrows.
+  const arrowsSvg = CaseSvgIcon('pll', item, { pllMode: 'arrows' });
+  ok(arrowsSvg.includes('data-pll-mode="arrows"'), `${item.id} arrows mode attr`);
+  ok(arrowsSvg.includes('pll-arrows'), `${item.id} arrows rendered`);
+  ok(!arrowsSvg.includes('class="pll-blocks"') && !arrowsSvg.includes('class="pll-headlights"'), `${item.id} arrows mode has no block outlines`);
+  ok(!arrowsSvg.includes('pll-top-cell is-muted'), `${item.id} arrows mode keeps full-strength top cells`);
+  eq((arrowsSvg.match(/<marker /g) || []).length, 1, `${item.id} single arrow marker`);
+  ok(arrowsSvg.includes('orient="auto-start-reverse"'), `${item.id} marker flips for double heads`);
+  ok(arrowsSvg.includes('markerUnits="userSpaceOnUse"'), `${item.id} marker scales with viewBox`);
+  ok(arrowsSvg.includes('refX="10"'), `${item.id} marker tip aligns with path end`);
+  ok(arrowsSvg.includes('fill="#111315"'), `${item.id} charcoal arrowheads`);
+  ok(arrowsSvg.includes('stroke="#111315"'), `${item.id} charcoal arrow shafts`);
+  ok(arrowsSvg.includes('stroke-linecap="round"'), `${item.id} rounded arrow strokes`);
+
+  // Both mode: derived outlines + thinner, 55%-opacity arrows.
+  const bothSvg = CaseSvgIcon('pll', item, { pllMode: 'both' });
+  ok(bothSvg.includes('data-pll-mode="both"'), `${item.id} both mode attr`);
+  ok(bothSvg.includes('pll-arrows is-soft'), `${item.id} both mode soft arrows group`);
+  ok(bothSvg.includes('opacity="0.55"'), `${item.id} both mode arrow opacity`);
+  ok(bothSvg.includes('stroke-width="1.5"'), `${item.id} both mode thinner arrow stroke`);
+  ok(bothSvg.includes('class="pll-blocks"') || bothSvg.includes('class="pll-headlights"') || item.id === 'E', `${item.id} both mode keeps overlays`);
+  ok(bothSvg.includes('pll-top-cell is-muted'), `${item.id} both mode keeps muted top cells`);
+  eq(arrowsSvg, CaseSvgIcon('pll', item, { pllMode: 'arrows' }), `${item.id} arrows svg cached`);
+  eq(bothSvg, CaseSvgIcon('pll', item, { pllMode: 'both' }), `${item.id} both svg cached`);
 }
 
 // ------------------------------------------------------------------ PLL diagrams (Western yellow-top palette)
@@ -383,7 +426,7 @@ for (const item of stageByKey.pll.cases) {
   }
   ok(solvedByPrimary, `${item.id} canonical state matches primary algorithm`);
   // SVG icon audit: one shaft per arrow, same count as the data, unique paths.
-  const svg = CaseSvgIcon('pll', item);
+  const svg = CaseSvgIcon('pll', item, { pllMode: 'arrows' });
   const shaftPaths = [...svg.matchAll(/<path d="([^"]+)" class="pll-arrow" data-kind="([^"]+)" data-from="([^"]+)" data-to="([^"]+)" data-both="([^"]+)"[^>]*\/>/g)];
   eq(shaftPaths.length, arrows.length, `${item.id} icon renders merged arrows`);
   eq(new Set(shaftPaths.map((m) => m[1])).size, shaftPaths.length, `${item.id} icon arrow paths are unique`);
@@ -413,7 +456,7 @@ for (const item of stageByKey.pll.cases) {
   // reference diagrams, never just running through the middle of the face.
   const iconArrows = (itemId, kind) => {
     const it = stageByKey.pll.cases.find((c) => c.id === itemId);
-    const svg2 = CaseSvgIcon('pll', it);
+    const svg2 = CaseSvgIcon('pll', it, { pllMode: 'arrows' });
     return [...svg2.matchAll(/<path d="M ([\d.-]+) ([\d.-]+) Q ([\d.-]+) ([\d.-]+) ([\d.-]+) ([\d.-]+)" class="pll-arrow" data-kind="([^"]+)" data-from="([^"]+)" data-to="([^"]+)" data-both="([^"]+)"/g)]
       .filter((mm) => mm[7] === kind);
   };
@@ -457,7 +500,7 @@ for (const item of stageByKey.pll.cases) {
     { kind: 'edge', from: [2, 1], to: [1, 2], both: true },
     { kind: 'edge', from: [0, 1], to: [1, 0], both: true },
   ], 'Z arrows: UF<->UR and UB<->UL grid pairs');
-  const zSvg = CaseSvgIcon('pll', zItem);
+  const zSvg = CaseSvgIcon('pll', zItem, { pllMode: 'arrows' });
   const zPaths = [...zSvg.matchAll(/<path d="([^"]+)" class="pll-arrow" [^>]*>/g)];
   eq(zPaths.length, 2, 'Z icon has exactly two arrows');
   ok(zPaths.every((m) => m[1].includes(' L ') && !m[1].includes(' Q ')), 'Z arrows are straight double-headed lines');
@@ -481,6 +524,316 @@ for (const item of stageByKey.pll.cases) {
   ok(!zSvg.includes('#3ECF8E') && zSvg.includes('orient="auto-start-reverse"'), 'Z arrows use charcoal auto-reversing markers');
   // Strip fills in the rendered SVG.
   for (const color of [GREEN, ORANGE, RED, BLUE]) ok(zSvg.includes(`fill="${color}"`), `Z svg strip colour ${color}`);
+  // Default blocks mode for Z: two corner blocks + four headlights, no arrows.
+  const zBlocksSvg = CaseSvgIcon('pll', zItem);
+  ok(!zBlocksSvg.includes('pll-arrows'), 'Z blocks mode has no arrows');
+  eq((zBlocksSvg.match(/class="pll-headlight"/g) || []).length, 4, 'Z has four headlight pairs');
+  eq((zBlocksSvg.match(/class="pll-block"/g) || []).length, 0, 'Z has no blocks');
+}
+
+// ------------------------------------------------------------- PLL overlay model
+{
+  const ORIGIN = 20;
+  const PITCH = 19;
+  const CELL = 18;
+  const FACE_END = 76;
+  const CENTER_CELL = '1,1';
+  const rectCells = (r) => {
+    const cells = [];
+    for (let row = 0; row < 3; row++) {
+      for (let col = 0; col < 3; col++) {
+        const x1 = ORIGIN + col * PITCH;
+        const y1 = ORIGIN + row * PITCH;
+        if (Math.min(r.x2, x1 + CELL) - Math.max(r.x1, x1) > 0.01
+          && Math.min(r.y2, y1 + CELL) - Math.max(r.y1, y1) > 0.01) {
+          cells.push(`${row},${col}`);
+        }
+      }
+    }
+    return cells;
+  };
+  const blockIds = [];
+  const mergedIds = [];
+  for (const item of stageByKey.pll.cases) {
+    const strips = pllSideStrips(canonicalPllCube(item).toFacelets());
+    const model = pllOverlayModel(strips);
+    // Headlights strictly match 0===2 && 0!==1 on each outer side.
+    const expectedHeads = [];
+    for (const side of ['top', 'right', 'bottom', 'left']) {
+      const c = strips[side];
+      if (c[0] === c[2] && c[0] !== c[1]) expectedHeads.push({ side, code: c[0] });
+    }
+    eq(model.headlights, expectedHeads, `${item.id} headlights derived from side stickers`);
+    ok(model.blocks.length + model.headlights.length > 0 || item.id === 'E',
+      `${item.id} has at least one block/pair or headlights`);
+    const seenCells = new Map();
+    model.blocks.forEach((block, blockIndex) => {
+      if (block.runs.length > 1) {
+        if (block.kind === 'block') blockIds.push(item.id);
+        else mergedIds.push(item.id);
+      }
+      const isBlock = block.kind === 'block';
+      ok(block.rects.length === (isBlock ? 1 : block.runs.length), `${item.id} block rect count matches its runs`);
+      if (isBlock) {
+        ok(block.runs.length === 2 && block.runs.every((r) => r.len === 2), `${item.id} 2x2 block joins two corner pairs`);
+      } else if (block.runs.length > 1) {
+        eq(block.kind, 'merged', `${item.id} L-shaped merged kind`);
+      } else {
+        eq(block.kind, block.runs[0].len === 3 ? 'bar' : 'pair', `${item.id} single-run kind`);
+      }
+      // Every outline rectangle is built from whole top-face cells only (side
+      // strips excluded), so pairs stay slim 2x1 rectangles and bars 3x1.
+      for (const r of block.rects) {
+        ok(r.x1 >= ORIGIN && r.y1 >= ORIGIN && r.x2 <= FACE_END && r.y2 <= FACE_END,
+          `${item.id} ${block.kind} rect stays on the top face`);
+        ok((r.x1 - ORIGIN) % PITCH === 0 && (r.y1 - ORIGIN) % PITCH === 0, `${item.id} ${block.kind} rect starts on a face cell`);
+        ok((r.x2 - CELL - ORIGIN) % PITCH === 0 && (r.y2 - CELL - ORIGIN) % PITCH === 0, `${item.id} ${block.kind} rect ends on a face cell`);
+        ok(r.x2 - r.x1 >= CELL - 0.01 && r.y2 - r.y1 >= CELL - 0.01, `${item.id} ${block.kind} rect covers at least one cell`);
+        const cells = rectCells(r);
+        const cols = new Set(cells.map((c) => Number(c.split(',')[1]))).size;
+        const rows = new Set(cells.map((c) => Number(c.split(',')[0]))).size;
+        eq(cells.length, rows * cols, `${item.id} ${block.kind} rect is a solid cell rectangle`);
+        ok(rows === 1 || cols === 1 || (rows === 2 && cols === 2), `${item.id} ${block.kind} rect is one cell deep or a 2x2 block`);
+        for (const cell of cells) {
+          if (seenCells.has(cell)) {
+            eq(seenCells.get(cell), blockIndex, `${item.id} blocks do not overlap on cell ${cell}`);
+          } else {
+            seenCells.set(cell, blockIndex);
+          }
+        }
+      }
+      if (isBlock) {
+        const r = block.rects[0];
+        eq([r.x2 - r.x1, r.y2 - r.y1], [37, 37], `${item.id} 2x2 block is a four-cell square`);
+      } else {
+        block.runs.forEach((run, i) => {
+          const r = block.rects[i];
+          const vertical = run.side === 'left' || run.side === 'right';
+          const depth = vertical ? r.x2 - r.x1 : r.y2 - r.y1;
+          const along = vertical ? r.y2 - r.y1 : r.x2 - r.x1;
+          eq(depth, CELL, `${item.id} ${run.side} outline is exactly one cell deep`);
+          eq(along, run.len === 2 ? 37 : 56, `${item.id} ${run.side} outline spans ${run.len} cells along its edge`);
+        });
+      }
+    });
+    // The centre cell is reserved for the genuine 2x2 corner blocks; no pair,
+    // bar or merged L block ever crosses it.
+    if (['Aa', 'Ab', 'V'].includes(item.id)) {
+      ok(seenCells.has(CENTER_CELL), `${item.id} 2x2 block fills the inner corner cell including the centre`);
+    } else {
+      ok(!seenCells.has(CENTER_CELL), `${item.id} blocks never cross the centre cell`);
+    }
+    // SVG overlays match the derived model counts and render top-face-only
+    // closed outlines with crisp dashed headlight lines.
+    const svg = CaseSvgIcon('pll', item);
+    eq((svg.match(/class="pll-block"/g) || []).length, model.blocks.length, `${item.id} block count in svg`);
+    eq((svg.match(/class="pll-headlight"/g) || []).length, model.headlights.length, `${item.id} headlight count in svg`);
+    const paths = [...svg.matchAll(/<path class="pll-block-outline" d="([^"]+)"/g)];
+    ok(paths.length === model.blocks.length && paths.every((m) => m[1].startsWith('M ') && m[1].endsWith(' Z')), `${item.id} block outlines are closed paths`);
+    ok(svg.includes('class="pll-block-casing"') || model.blocks.length === 0, `${item.id} block casing`);
+    eq((svg.match(/<rect class="pll-headlight/g) || []).length, 0, `${item.id} headlights are not chunky rect capsules`);
+    eq((svg.match(/<circle/g) || []).length, 0, `${item.id} headlights have no dot circles`);
+    eq((svg.match(/class="pll-headlight-casing"/g) || []).length, model.headlights.length, `${item.id} one thin casing line per headlight`);
+    eq((svg.match(/class="pll-headlight-line"/g) || []).length, model.headlights.length, `${item.id} one thin dashed line per headlight`);
+    ok(!svg.includes('pll-headlight-bracket') && !svg.includes('pll-headlight-dot'), `${item.id} old beaded headlight markup removed`);
+    ok(!svg.includes('stroke-dasharray="2.4 2.6"'), `${item.id} old chunky headlight dash removed`);
+    for (const hm of svg.matchAll(/<line class="pll-headlight-line" ([^>]+)\/>/g)) {
+      ok(hm[1].includes('stroke-width="1.5"'), `${item.id} headlight line is thin (1.5px)`);
+      ok(/stroke-dasharray="[\d.]+ [\d.]+"/.test(hm[1]), `${item.id} headlight line is dashed`);
+    }
+    for (const head of model.headlights) {
+      const group = svg.match(new RegExp(`<g class="pll-headlight" data-side="${head.side}" data-code="${head.code}">([\\s\\S]*?)</g>`));
+      ok(group, `${item.id} ${head.side} headlight group rendered once`);
+      ok(group[1].includes('stroke-dasharray="3 2.6"') && group[1].includes('stroke-width="1.5"'),
+        `${item.id} ${head.side} headlight uses a crisp thin dashed line`);
+      const line = group[1].match(/<line class="pll-headlight-line" x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="([\d.]+)"/);
+      ok(line, `${item.id} ${head.side} headlight line has geometry`);
+      const [x1, y1, x2, y2] = line.slice(1).map(Number);
+      const horizontal = head.side === 'top' || head.side === 'bottom';
+      ok(horizontal ? y1 === y2 && x1 === 20 && x2 === 76 : x1 === x2 && y1 === 20 && y2 === 76, `${item.id} ${head.side} headlight line tracks its edge`);
+      eq(horizontal ? y1 : x1, { top: 13, bottom: 83, left: 13, right: 83 }[head.side], `${item.id} ${head.side} headlight line hugs the side strip edge`);
+    }
+  }
+  eq([...new Set(blockIds)].sort(), ['Aa', 'Ab', 'V'], 'Aa/Ab/V are the only 2x2 corner blocks');
+  eq([...new Set(mergedIds)].sort(), ['Ja', 'Jb'], 'only Ja/Jb keep an L-shaped merged outline');
+  // Ja/Jb merge the 3x1 bar and its attached 2x1 pair into one continuous
+  // six-corner L outline: no interior seam or divider where the two meet.
+  for (const [id, expectedPath] of [
+    ['Ja', 'M 21.6 21.6 L 74.4 21.6 L 74.4 36.4 L 36.4 36.4 L 36.4 55.4 L 21.6 55.4 L 21.6 21.6 Z'],
+    ['Jb', 'M 21.6 21.6 L 55.4 21.6 L 55.4 36.4 L 36.4 36.4 L 36.4 74.4 L 21.6 74.4 L 21.6 21.6 Z'],
+  ]) {
+    const item = stageByKey.pll.cases.find((c) => c.id === id);
+    const model = pllOverlayModel(pllSideStrips(canonicalPllCube(item).toFacelets()));
+    const merged = model.blocks.filter((b) => b.kind === 'merged');
+    eq(merged.length, 1, `${id} has one merged L block`);
+    eq(merged[0].rects.length, 2, `${id} merged L joins a bar rect and a pair rect`);
+    const svg = CaseSvgIcon('pll', item);
+    const groups = [...svg.matchAll(/<g class="pll-block" data-kind="([^"]+)" data-sides="([^"]+)" data-lens="([^"]+)">([\s\S]*?)<\/g>/g)];
+    const group = groups.find((g) => g[1] === 'merged');
+    ok(group, `${id} renders the merged L block`);
+    const ds = [...group[4].matchAll(/<path class="pll-block-(?:casing|outline)" d="([^"]+)"/g)].map((m) => m[1]);
+    eq(ds.length, 2, `${id} merged L draws one casing path + one outline path`);
+    eq(ds[0], expectedPath, `${id} merged casing is one continuous six-corner L`);
+    eq(ds[1], expectedPath, `${id} merged outline is one continuous six-corner L`);
+    eq((ds[1].match(/ L /g) || []).length, 6, `${id} merged outline has six corners and no internal divider`);
+    // The shared corner cell's inner edges (x=36.4 between y 21.6-36.4 and
+    // y=36.4 between x 21.6-36.4) never appear as outline segments.
+    ok(!ds[1].includes('L 36.4 21.6') && !ds[1].includes('36.4 36.4 L 21.6 36.4'), `${id} merged outline leaves the bar/pair overlap seamless`);
+  }
+  for (const blockId of ['Aa', 'Ab', 'V']) {
+    const item = stageByKey.pll.cases.find((c) => c.id === blockId);
+    const svg = CaseSvgIcon('pll', item);
+    ok(svg.includes('data-kind="block"'), `${blockId} renders a 2x2 block`);
+    const d = svg.match(/<path class="pll-block-outline" d="([^"]+)"/)[1];
+    eq((d.match(/ L /g) || []).length, 4, `${blockId} 2x2 outline is a clean four-corner square (no L notch)`);
+    eq(d, 'M 21.6 40.6 L 55.4 40.6 L 55.4 74.4 L 21.6 74.4 L 21.6 40.6 Z', `${blockId} 2x2 block spans the front-left four cells`);
+  }
+  // Rb's left pair is the same slim 2x1 shape as Ra's top pair, rotated.
+  const raItem = stageByKey.pll.cases.find((c) => c.id === 'Ra');
+  const rbItem = stageByKey.pll.cases.find((c) => c.id === 'Rb');
+  const raRect = pllOverlayModel(pllSideStrips(canonicalPllCube(raItem).toFacelets())).blocks[0].rects[0];
+  const rbRect = pllOverlayModel(pllSideStrips(canonicalPllCube(rbItem).toFacelets())).blocks[0].rects[0];
+  eq([raRect.x2 - raRect.x1, raRect.y2 - raRect.y1], [37, 18], 'Ra top pair is a slim 2x1 horizontal rectangle');
+  eq([rbRect.x2 - rbRect.x1, rbRect.y2 - rbRect.y1], [18, 37], 'Rb left pair is a slim 2x1 vertical rectangle, not a 2x2 square');
+  // Ga-Gd and Rb are single slim corner pairs, never bars or 2x2 blocks.
+  for (const id of ['Ga', 'Gb', 'Gc', 'Gd', 'Rb']) {
+    const item = stageByKey.pll.cases.find((c) => c.id === id);
+    const model = pllOverlayModel(pllSideStrips(canonicalPllCube(item).toFacelets()));
+    eq(model.blocks.length, 1, `${id} has one pair`);
+    eq(model.blocks[0].kind, 'pair', `${id} is a pair`);
+    const r = model.blocks[0].rects[0];
+    const w = r.x2 - r.x1;
+    const h = r.y2 - r.y1;
+    ok((w === 37 && h === 18) || (w === 18 && h === 37), `${id} pair is a slim 2x1 rectangle`);
+  }
+  // Na and Nb share the same four corner pairs but wind in opposite directions.
+  const naBlocks = pllOverlayModel(pllSideStrips(canonicalPllCube(stageByKey.pll.cases.find((c) => c.id === 'Na')).toFacelets())).blocks;
+  const nbBlocks = pllOverlayModel(pllSideStrips(canonicalPllCube(stageByKey.pll.cases.find((c) => c.id === 'Nb')).toFacelets())).blocks;
+  eq(naBlocks.map((b) => `${b.runs[0].side}:${b.runs[0].start}`), ['top:0', 'right:0', 'bottom:1', 'left:1'], 'Na pairs start clockwise from each corner');
+  eq(nbBlocks.map((b) => `${b.runs[0].side}:${b.runs[0].start}`), ['top:1', 'right:1', 'bottom:0', 'left:0'], 'Nb pairs start counter-clockwise from each corner');
+}
+
+// --------------------------------------------------- PLL palette + mode caching
+{
+  const h = stageByKey.pll.cases.find((c) => c.id === 'H');
+  clearCaseIconCache();
+  const def = CaseSvgIcon('pll', h);
+  const customPalette = { U: '#112233', D: '#445566', F: '#778899', B: '#aabbcc', L: '#ddeeff', R: '#123123' };
+  const custom = CaseSvgIcon('pll', h, { palette: customPalette });
+  ok(custom !== def, 'palette is part of the PLL cache key');
+  ok(custom.includes(`fill="${customPalette.F}"`), 'PLL side stickers use custom palette');
+  ok(!custom.includes('fill="#1f50c4"'), 'default palette colours replaced by custom palette');
+  // Muted top cell is a mix of palette U, not the raw U fill.
+  ok(!custom.includes(`fill="${customPalette.U}"`), 'muted top cells use a matte mix of palette U');
+  eq(custom, CaseSvgIcon('pll', h, { palette: { ...customPalette } }), 'same palette signature cache hit');
+  const arrows = CaseSvgIcon('pll', h, { pllMode: 'arrows', palette: customPalette });
+  ok(arrows.includes('fill="#111315"'), 'arrowheads remain charcoal with custom palette');
+  ok(arrows.includes(`fill="${customPalette.F}"`), 'arrows mode side stickers use custom palette');
+  ok(!arrows.includes('pll-top-cell is-muted'), 'arrows mode bright top cells');
+  // Non-PLL cache keys ignore PLL options.
+  const oll = stageByKey.oll.cases[0];
+  eq(CaseSvgIcon('oll', oll, { pllMode: 'arrows', palette: customPalette }), CaseSvgIcon('oll', oll), 'OLL icon unaffected by PLL options');
+}
+
+// ------------------------------------------------------------- PLL recognition cues
+{
+  eq(Object.keys(PLL_CUES).sort(), stageByKey.pll.cases.map((c) => c.id).sort(), 'cue for every PLL case');
+  for (const [id, cue] of Object.entries(PLL_CUES)) {
+    const words = cue.trim().split(/\s+/).length;
+    ok(words >= 3 && words <= 6, `${id} cue is 3-6 words (${words})`);
+  }
+  eq(PLL_CUES.E, 'No bars, no headlights', 'E cue is trimmed');
+  eq(PLL_CUES.Ga, 'Left headlights, front-right pair', 'Ga cue names front-right pair');
+  eq(PLL_CUES.Gb, 'Left headlights, upper-right pair', 'Gb cue names upper-right pair');
+  eq(PLL_CUES.Gc, 'Left headlights, back-right pair', 'Gc cue names back-right pair');
+  eq(PLL_CUES.Gd, 'Left headlights, lower-right pair', 'Gd cue names lower-right pair');
+  eq(PLL_CUES.Na, 'Four pairs, clockwise windmill', 'Na cue describes clockwise windmill');
+  eq(PLL_CUES.Nb, 'Four pairs, counter-clockwise windmill', 'Nb cue describes counter-clockwise windmill');
+  eq(PLL_CUES.Aa, 'Front-left 2×2 block, headlights back', 'Aa cue names the 2×2 block and back headlights');
+  eq(PLL_CUES.Ab, 'Front-left 2×2 block, headlights right', 'Ab cue names the 2×2 block and right headlights');
+  eq(PLL_CUES.V, 'Front-left 2×2 block, no headlights', 'V cue names the 2×2 block with no headlights');
+  eq(PLL_CUES.Ua, 'Front bar, edges cycle counter-clockwise', 'Ua cue names the counter-clockwise edge cycle');
+  eq(PLL_CUES.Ub, 'Front bar, edges cycle clockwise', 'Ub cue names the clockwise edge cycle');
+  for (const id of ['Ua', 'Ub']) {
+    ok(PLL_CUES[id].includes('edges cycle'), `${id} cue says edges cycle, not headlights cycle`);
+    ok(!/headlights cycle/i.test(PLL_CUES[id]), `${id} cue does not claim only headlights cycle`);
+  }
+  eq(new Set(Object.values(PLL_CUES)).size, Object.keys(PLL_CUES).length, 'every PLL cue is distinct');
+  eq(new Set([PLL_CUES.Ga, PLL_CUES.Gb, PLL_CUES.Gc, PLL_CUES.Gd]).size, 4, 'Ga-Gd cues are all distinct');
+  ok([PLL_CUES.Ga, PLL_CUES.Gb, PLL_CUES.Gc, PLL_CUES.Gd].every((cue) => !/right edge/i.test(cue)), 'Ga-Gd cues never share a generic right-edge wording');
+  for (const id of ['Aa', 'Ab', 'V']) {
+    ok(PLL_CUES[id].includes('2×2 block'), `${id} cue uses 2×2 block wording`);
+    ok(!PLL_CUES[id].includes('L block'), `${id} cue no longer says L block`);
+    const item = stageByKey.pll.cases.find((c) => c.id === id);
+    const model = pllOverlayModel(pllSideStrips(canonicalPllCube(item).toFacelets()));
+    eq(model.blocks.length, 1, `${id} has one merged corner block`);
+    eq(model.blocks[0].kind, 'block', `${id} corner block is a true 2x2`);
+    const r = model.blocks[0].rects[0];
+    eq([r.x1, r.y1, r.x2, r.y2], [20, 39, 57, 76], `${id} 2x2 block sits in the front-left corner cells`);
+    const headSides = model.headlights.map((h) => h.side);
+    const expectedHeads = id === 'Aa' ? 'back' : id === 'Ab' ? 'right' : 'no';
+    ok(PLL_CUES[id].includes(id === 'V' ? 'no headlights' : `headlights ${expectedHeads}`), `${id} cue headlights match the derived ${headSides.join(',') || 'none'} sides`);
+  }
+  // Ga-Gd all share left headlights; each names a different pair position
+  // derived from the canonical side runs.
+  for (const [id, cueWord, side, start] of [
+    ['Ga', 'front-right', 'bottom', 1],
+    ['Gb', 'upper-right', 'right', 0],
+    ['Gc', 'back-right', 'top', 1],
+    ['Gd', 'lower-right', 'right', 1],
+  ]) {
+    const item = stageByKey.pll.cases.find((c) => c.id === id);
+    const model = pllOverlayModel(pllSideStrips(canonicalPllCube(item).toFacelets()));
+    eq(model.headlights.map((h) => h.side), ['left'], `${id} has left headlights`);
+    eq(model.blocks.length, 1, `${id} has one pair block`);
+    eq(model.blocks[0].runs[0].side, side, `${id} pair is on the ${side} side`);
+    eq(model.blocks[0].runs[0].start, start, `${id} pair starts at ${start}`);
+    ok(PLL_CUES[id].includes(cueWord), `${id} cue names the ${cueWord} pair`);
+  }
+  ok(!/right edge/i.test([PLL_CUES.Gb, PLL_CUES.Gd].join(' ')), 'Gb/Gd cues do not overlap on a generic right edge');
+  // Ua/Ub share the front bar and three-side headlights; only the edge-cycle
+  // direction separates them. Verify each cue against the canonical arrows.
+  for (const [id, expectedWord] of [['Ua', 'counter-clockwise'], ['Ub', 'clockwise']]) {
+    const item = stageByKey.pll.cases.find((c) => c.id === id);
+    const cube = canonicalPllCube(item);
+    const model = pllOverlayModel(pllSideStrips(cube.toFacelets()));
+    eq(model.blocks.map((b) => `${b.kind}:${b.runs[0].side}:${b.runs[0].start}:${b.runs[0].len}`), ['bar:bottom:0:3'], `${id} has a front bar`);
+    eq(model.headlights.map((h) => h.side).sort(), ['left', 'right', 'top'], `${id} has headlights on three sides`);
+    const edges = pllArrows(cube).filter((a) => a.kind === 'edge');
+    const next = new Map(edges.map((a) => [a.from.join(','), a.to.join(',')]));
+    const cycle = [];
+    let cur = '2,1';
+    for (let i = 0; i < 3; i++) {
+      ok(next.has(cur), `${id} edge cycle continues from ${cur}`);
+      cycle.push(cur);
+      cur = next.get(cur);
+    }
+    eq(cur, '2,1', `${id} edge arrows form a 3-cycle`);
+    const turn = cycle.reduce((sum, key, i) => {
+      const [x1, y1] = key.split(',').map(Number);
+      const [x2, y2] = cycle[(i + 1) % 3].split(',').map(Number);
+      return sum + (x1 * y2 - x2 * y1);
+    }, 0);
+    // Screen coordinates have y down: a negative shoelace sum turns counter-clockwise.
+    eq(turn < 0 ? 'counter-clockwise' : 'clockwise', expectedWord, `${id} canonical edge cycle turns ${expectedWord}`);
+    ok(PLL_CUES[id].includes(expectedWord), `${id} cue matches the canonical edge cycle`);
+  }
+  ok(PLL_CUES.Ua !== PLL_CUES.Ub, 'Ua and Ub cues are distinct');
+  ok(!/counter-clockwise/.test(PLL_CUES.Ub), 'Ub cue is not counter-clockwise');
+  eq(pllCue('Aa'), PLL_CUES.Aa, 'pllCue id');
+  eq(pllCue('Aa-Perm'), PLL_CUES.Aa, 'pllCue label form');
+  eq(pllCue(' aa '), PLL_CUES.Aa, 'pllCue case/trim tolerant');
+  eq(pllCue('T-Perm'), PLL_CUES.T, 'pllCue T-Perm');
+  eq(pllCue('nope'), '', 'pllCue unknown');
+  eq(pllCue(null), '', 'pllCue null');
+  const tCard = CaseCard('pll', stageByKey.pll.cases.find((c) => c.id === 'T'));
+  ok(tCard.includes(`<span class="case-card-cue">${escapeHtml(PLL_CUES.T)}</span>`), 'PLL card renders cue');
+  ok(!CaseCard('oll', stageByKey.oll.cases[0]).includes('case-card-cue'), 'OLL card has no cue');
+  ok(!CaseCard('f2l', stageByKey.f2l.cases[0]).includes('case-card-cue'), 'F2L card has no cue');
+  const bothCard = CaseCard('pll', stageByKey.pll.cases.find((c) => c.id === 'T'), { pllMode: 'both', palette: { F: '#000001' } });
+  ok(bothCard.includes('data-pll-mode="both"') && bothCard.includes('fill="#000001"'), 'CaseCard forwards PLL mode and palette');
+  const defCard = CaseCard('pll', stageByKey.pll.cases.find((c) => c.id === 'T'));
+  ok(defCard.includes('data-pll-mode="blocks"'), 'CaseCard PLL defaults to blocks');
 }
 for (const item of stageByKey.f2l.cases) {
   const svg = CaseSvgIcon('f2l', item);
@@ -785,5 +1138,78 @@ for (const item of stageByKey.f2l.cases) {
   eq(viewerStates.states[1], EXPECTED[1].join('').replaceAll('/', ''), 'viewer state 1');
   eq(viewerStates.states[2], EXPECTED[2].join('').replaceAll('/', ''), 'viewer state 2');
   eq(viewerStates.states[11], FACE_ORDER.map((face) => face.repeat(9)).join(''), 'viewer state 11 solved facelets');
+}
+
+// ------------------------------------------------------- PLL legend popover
+{
+  // Legend rows cover every PLL diagram cue in a fixed, compact order and
+  // carry the short explanations + named examples users see in the popover.
+  eq(PLL_LEGEND_ROWS.map((r) => r.kind), ['headlights', 'bar', 'pair', 'block', 'arrows'], 'legend rows cover all five PLL cues in order');
+  eq(PLL_LEGEND_ROWS.map((r) => r.name), ['Headlights', 'Solved bar', 'Pair', 'Block', 'Piece cycle / swap'], 'legend row names');
+  eq(PLL_LEGEND_ROWS.map((r) => r.tag), ['Dashed line', 'Solid 3×1 outline', 'Solid 2×1 outline', 'Solid 2×2 outline', 'Arrows'], 'legend symbol tags');
+  const legendCopy = Object.fromEntries(PLL_LEGEND_ROWS.map((r) => [r.kind, r.copy]));
+  ok(legendCopy.headlights.includes('Matching corners on a side, different middle edge') && legendCopy.headlights.includes('H, Z, G-Perms'), 'headlights row explains matching corners + examples H, Z, G-Perms');
+  ok(legendCopy.bar.includes('Three matching stickers in a row') && legendCopy.bar.includes('F, Ua, Ub'), 'solved bar row explains three matching stickers + examples F, Ua, Ub');
+  ok(legendCopy.pair.includes('Two adjacent matching stickers') && legendCopy.pair.includes('G-Perms, Ra, Rb, T'), 'pair row explains two adjacent stickers + examples G-Perms, Ra, Rb, T');
+  ok(legendCopy.block.includes('Solved corner plus two adjacent edges') && legendCopy.block.includes('Aa, Ab, V'), 'block row explains corner + two edges + examples Aa, Ab, V');
+  ok(legendCopy.arrows.includes('Both and Arrows modes'), 'arrows row notes it is shown in Both and Arrows modes');
+
+  // Swatches reuse the exact card stroke/dash/arrow constants (verified
+  // against real CaseSvgIcon output, not just duplicated literals).
+  const hItem = stageByKey.pll.cases.find((c) => c.id === 'H');
+  const aaItem = stageByKey.pll.cases.find((c) => c.id === 'Aa');
+  const realBlocks = CaseSvgIcon('pll', hItem);
+  const realAa = CaseSvgIcon('pll', aaItem);
+  const realArrows = CaseSvgIcon('pll', hItem, { pllMode: 'arrows' });
+  for (const [kind, cols, rows] of [['bar', 3, 1], ['pair', 2, 1], ['block', 2, 2]]) {
+    const swatch = pllLegendSwatch(kind);
+    ok(swatch.startsWith(`<svg class="pll-legend-swatch" data-legend-swatch="${kind}" data-cols="${cols}" data-rows="${rows}" viewBox="0 0 56 36"`), `${kind} swatch is a compact 56x36 legend svg`);
+    ok(swatch.includes('aria-hidden="true" focusable="false"'), `${kind} swatch is decorative`);
+    eq((swatch.match(/class="pll-legend-fill"/g) || []).length, 1, `${kind} swatch has one seamless muted-top fill`);
+    ok(swatch.includes('fill="#2B3036"') && !swatch.includes('pll-legend-cell') && (swatch.match(/<rect /g) || []).length === 3 && !swatch.includes('<line ') && !swatch.includes('<path '), `${kind} swatch has no internal cell seams or divider lines — only seamless fill, casing and outer outline`);
+    eq((swatch.match(/class="pll-legend-casing"/g) || []).length, 1, `${kind} swatch has one casing`);
+    eq((swatch.match(/class="pll-legend-outline"/g) || []).length, 1, `${kind} swatch has one outline`);
+    ok(swatch.includes('stroke="#0B0D10" stroke-opacity="0.82" stroke-width="3"'), `${kind} swatch casing matches card block casing`);
+    ok(swatch.includes('stroke="#F4F7FB" stroke-width="1.6"'), `${kind} swatch outline matches card block outline`);
+    ok(realAa.includes('stroke="#0B0D10" stroke-opacity="0.82" stroke-width="3"') && realAa.includes('stroke="#F4F7FB" stroke-width="1.6"'), `${kind} swatch constants equal the real icon block constants`);
+  }
+  const headSwatch = pllLegendSwatch('headlights');
+  ok(headSwatch.includes('viewBox="0 0 56 36"') && headSwatch.includes('stroke-dasharray="3 2.6"'), 'headlight swatch uses the card dashed-line pattern');
+  ok(headSwatch.includes('stroke="#0B0D10" stroke-opacity="0.72" stroke-width="3"'), 'headlight swatch casing matches card casing');
+  ok(headSwatch.includes('stroke="#F4F7FB" stroke-width="1.5"') && headSwatch.includes('stroke-linecap="round"'), 'headlight swatch light line matches card width and round caps');
+  ok(realBlocks.includes('stroke-dasharray="3 2.6"') && realBlocks.includes('stroke="#F4F7FB" stroke-width="1.5"'), 'headlight swatch constants equal real icon headlight constants');
+  const arrowSwatch = pllLegendSwatch('arrows');
+  ok(arrowSwatch.includes('viewBox="0 0 56 36"') && arrowSwatch.includes('markerWidth="7"') && arrowSwatch.includes('markerHeight="7"'), 'arrows swatch reuses the card arrowhead size');
+  ok(arrowSwatch.includes('<path d="M0 1 L10 5 L0 9 Z" fill="#111315"/>') && realArrows.includes('<path d="M0 1 L10 5 L0 9 Z" fill="#111315"/>'), 'arrows swatch reuses the exact arrowhead shape and ink');
+  ok(arrowSwatch.includes('stroke="#DCE3EA" stroke-opacity="0.85" stroke-width="4"') && realArrows.includes('stroke="#DCE3EA" stroke-opacity="0.85" stroke-width="4"'), 'arrows swatch halo matches the card halo');
+  ok(arrowSwatch.includes('stroke="#111315" stroke-width="2.3"') && arrowSwatch.includes('marker-start="url(#pll-legend-arrowhead)"') && arrowSwatch.includes('marker-end="url(#pll-legend-arrowhead)"'), 'arrows swatch is a double-headed 2.3px charcoal arrow');
+  ok(arrowSwatch.includes('fill="#f4cb1b"'), 'arrows swatch draws on bright default U sticker cells so the ink stays readable');
+  eq(pllLegendSwatch('unknown'), '', 'unknown swatch kind renders nothing');
+
+  // AlgorithmsView markup + dismissal wiring (read as source; the view needs a
+  // browser DOM and CSS imports so it is not instantiated in Node tests).
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const algView = fs.readFileSync(path.join(rootDir, 'src', 'features', 'algorithms', 'AlgorithmsView.js'), 'utf8');
+  const algCss = fs.readFileSync(path.join(rootDir, 'src', 'features', 'algorithms', 'algorithms.css'), 'utf8');
+  ok(algView.includes("import { PLL_LEGEND_ROWS, pllLegendSwatch } from '../../components/CaseSvgIcon.js';"), 'AlgorithmsView renders legend swatches from CaseSvgIcon');
+  ok(algView.includes('class="pll-modes" role="group" aria-label="PLL diagram style" data-pll-modes hidden') && algView.includes('class="pll-legend" data-pll-legend hidden'), 'legend wrapper sits beside .pll-modes and starts hidden');
+  const modesAt = algView.indexOf('data-pll-modes hidden');
+  const legendAt = algView.indexOf('data-pll-legend hidden');
+  ok(modesAt > 0 && legendAt > modesAt && legendAt - modesAt < 900, 'legend trigger is placed directly after the Blocks/Both/Arrows toggle');
+  ok(algView.includes('class="pll-legend-btn" type="button" data-pll-legend-btn aria-label="PLL symbol legend" aria-haspopup="dialog" aria-expanded="false" aria-controls="pll-legend-pop"'), 'legend trigger has accessible label, expanded state and popover reference');
+  ok(algView.includes('class="pll-legend-pop" id="pll-legend-pop" data-pll-legend-pop role="dialog" aria-label="PLL symbol legend" hidden'), 'legend popover is a hidden labelled dialog');
+  ok(algView.includes('<strong>PLL symbol legend</strong>') && algView.includes('<ul class="pll-legend-list">${legendRows}'), 'popover renders the legend heading and row list');
+  ok(algView.includes('Front (<code>F</code>) is always at the bottom, matching the 3D preview. Outer strips show side sticker colors.'), 'legend footer explains front orientation and outer strip colours');
+  ok(/this\.pllLegendEl\.hidden = !onPll;/.test(algView) && algView.includes('if (!onPll && this.legendOpen) this._toggleLegend(false);'), 'legend is visible on PLL only and closes on F2L/OLL');
+  ok(/this\.pllLegendBtn\?\.addEventListener\('click',[\s\S]{0,120}this\._toggleLegend\(\);/.test(algView), 'clicking ? toggles the legend');
+  ok(/this\.pllLegendPop\.hidden = !open;/.test(algView) && /this\.pllLegendBtn\.setAttribute\('aria-expanded', open \? 'true' : 'false'\)/.test(algView), 'toggle syncs popover hidden and aria-expanded');
+  ok(algView.includes("document.addEventListener('pointerdown', this._onDocPointerDown, true)") && algView.includes("document.removeEventListener('pointerdown', this._onDocPointerDown, true)"), 'outside-click pointerdown listener is installed and removed');
+  ok(/if \(this\.destroyed \|\| !this\.legendOpen\) return;[\s\S]{0,220}wrap\.contains\(e\.target\)[\s\S]{0,80}this\._toggleLegend\(false\);/.test(algView), 'pointerdown outside the legend wrapper closes it');
+  ok(/if \(e\.key === 'Escape' && this\.legendOpen\) \{[\s\S]{0,220}e\.preventDefault\(\);[\s\S]{0,220}this\._toggleLegend\(false\);/.test(algView), 'Escape closes an open legend');
+  ok(/setStage\(stage\) \{[\s\S]{0,160}this\._closeLegend\(\);/.test(algView), 'switching tabs closes the legend');
+  ok(/openCase\(stage, id\) \{[\s\S]{0,300}this\._closeLegend\(\);/.test(algView), 'opening a follow-along case closes the legend');
+  ok(/hide\(\) \{[\s\S]{0,140}this\._closeLegend\(\);/.test(algView), 'leaving the algorithms view closes the legend');
+  ok(/pop\.style\.right = '0px';/.test(algView) && /rect\.left < margin/.test(algView) && /rect\.right > viewport - margin/.test(algView), 'popover right-aligns under the trigger and clamps inside the viewport');
+  ok(/\.pll-legend\s*\{[^}]*position:\s*relative;/.test(algCss) && /\.pll-legend-pop\s*\{[^}]*position:\s*absolute;[^}]*right:\s*0;/.test(algCss), 'legend popover anchors beneath the ? button');
 }
 console.log(`library tests passed (${checks} checks)`);

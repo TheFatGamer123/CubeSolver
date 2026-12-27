@@ -1,5 +1,5 @@
 // Small app-level preferences (library hover preview, cube style, reduced
-// motion and Timer Déjà vu rematches).
+// motion, PLL diagram mode, Timer Déjà vu rematches and auto-new scramble).
 //
 // In the desktop app the renderer goes through the Tauri bridge and the Rust
 // side writes preferences.json under the CubeSolver data folder with a
@@ -24,9 +24,15 @@ export const DEFAULT_PREFERENCES = {
   // 'stickerless' = flush coloured plastic tiles with narrow dark seams.
   cubeStyle: 'stickered',
   reduceMotion: false,
+  // PLL diagram style: 'blocks' = block/bar/headlight outlines only,
+  // 'both' = outlines + soft arrows, 'arrows' = classic arrows.
+  pllIconMode: 'blocks',
   // Timer-only throwback: occasionally bring back an old Timer scramble as a
   // Déjà vu rematch. Off keeps every scramble a fresh random WCA scramble.
   dejaVuScrambles: true,
+  // Load the next scramble as soon as a solve is saved so it is ready for the
+  // next Space press. Never advances on Escape/cancel.
+  autoNewScramble: true,
 };
 
 export function defaultPreferences() {
@@ -48,9 +54,13 @@ export function sanitizePreferences(raw) {
     },
     cubeStyle: src.cubeStyle === 'stickerless' ? 'stickerless' : 'stickered',
     reduceMotion: src.reduceMotion === true,
+    pllIconMode: ['blocks', 'both', 'arrows'].includes(src.pllIconMode) ? src.pllIconMode : DEFAULT_PREFERENCES.pllIconMode,
     dejaVuScrambles: src.dejaVuScrambles === undefined
       ? DEFAULT_PREFERENCES.dejaVuScrambles
       : Boolean(src.dejaVuScrambles),
+    autoNewScramble: src.autoNewScramble === undefined
+      ? DEFAULT_PREFERENCES.autoNewScramble
+      : Boolean(src.autoNewScramble),
   };
 }
 

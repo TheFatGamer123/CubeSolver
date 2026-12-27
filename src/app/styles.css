@@ -35,6 +35,7 @@
   --stage-b: #121518;
   --panel-opacity: 1;
   --panel-blur: 12px;
+  --divider-on-bg: var(--border-soft);
   /* One accent hue; stage groups are only tinted by opacity. */
   --cross-rgb: 62, 207, 142;
   --f2l-rgb: 62, 207, 142;
@@ -81,7 +82,7 @@ button, input, select { font: inherit; color: inherit; }
 button { -webkit-tap-highlight-color: transparent; }
 a { color: var(--accent); }
 
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+:focus-visible { outline: 2px solid var(--fg-on-bg-link, var(--accent)); outline-offset: 2px; border-radius: 6px; }
 
 .sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
@@ -123,9 +124,10 @@ a { color: var(--accent); }
    data-tauri-drag-region (blank areas drag the window, controls opt out) and
    custom caption buttons sit at the top right. */
 .topbar {
-  /* Above the drawer backdrop (70) so the frameless titlebar and its controls
-     are never veiled while Settings is open, but below the drawer (75). */
-  position: sticky; top: 0; z-index: 72;
+  /* Above the drawer backdrop (70) and above the drawer's cast shadow; the
+     drawer itself starts below the titlebar, so the frameless titlebar and
+     its caption buttons stay clear and clickable while Settings is open. */
+  position: sticky; top: 0; z-index: 76;
   flex: 0 0 auto;
   background: var(--bg-top);
   /* Draw the divider inside the 48px titlebar with an inset shadow instead of
@@ -182,7 +184,7 @@ html.is-tauri .window-controls {
 }
 .win-btn:hover { background: var(--elev); color: var(--text); }
 .win-btn:active { background: var(--inset); }
-.win-btn:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+.win-btn:focus-visible { outline: 1px solid var(--fg-on-bg-link, var(--accent)); outline-offset: -2px; }
 .win-btn.win-close:hover { background: #C42B1C; color: #FFFFFF; }
 .win-btn.win-close:active { background: #A5261A; color: #FFFFFF; }
 .win-btn .ic-restore { display: none; }
@@ -260,6 +262,11 @@ body:not([data-view="solver"]) #scramble-form { display: none; }
 .btn-ghost:hover { background: var(--elev); }
 .btn-sm { height: 32px; padding: 0 12px; font-size: 12px; border-radius: 9px; }
 .settings-btn { margin-left: auto; flex: 0 0 auto; padding: 0 14px 0 11px; gap: 8px; }
+.settings-btn[aria-expanded="true"] {
+  background: var(--elev);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
 .help-btn { margin-left: auto; flex: 0 0 auto; padding: 0 14px 0 11px; gap: 8px; }
 .help-btn svg { width: 15px; height: 15px; flex: 0 0 auto; display: block; }
 .help-btn + .settings-btn { margin-left: 0; }
@@ -1056,10 +1063,10 @@ body:not([data-view="solver"]) #scramble-form { display: none; }
 .footer {
   max-width: 1560px; margin: 0 auto; padding: 16px 16px 28px;
   display: flex; justify-content: space-between; gap: 8px 20px; flex-wrap: wrap;
-  font-size: 10.5px; color: var(--muted-2); line-height: 1.6;
+  font-size: 10.5px; color: var(--fg-on-bg-subtle); line-height: 1.6;
   border-top: 1px solid var(--border-soft);
 }
-.footer-credit a { color: var(--accent); text-decoration: none; }
+.footer-credit a { color: var(--fg-on-bg-link); text-decoration: none; }
 .footer-credit a:hover { text-decoration: underline; }
 
 /* ------------------------------------------------------------------ drawer */
@@ -1072,6 +1079,9 @@ body:not([data-view="solver"]) #scramble-form { display: none; }
   transition: opacity 150ms cubic-bezier(0.4, 0, 1, 1), transform 150ms cubic-bezier(0.4, 0, 1, 1);
 }
 .backdrop.is-closing { pointer-events: none; }
+/* The Settings drawer starts below the titlebar (same as the backdrop) so the
+   window controls stay visible and clickable; modals still cover the window. */
+#drawer-backdrop { top: var(--topbar-h); }
 #modal-backdrop { z-index: 84; }
 .backdrop.is-open {
   opacity: 1;
@@ -1079,7 +1089,7 @@ body:not([data-view="solver"]) #scramble-form { display: none; }
   transition: opacity 200ms cubic-bezier(0.16, 1, 0.3, 1), transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .drawer {
-  position: fixed; top: 0; right: 0; bottom: 0; height: 100%; z-index: 75;
+  position: fixed; top: var(--topbar-h); right: 0; bottom: 0; height: auto; z-index: 75;
   width: min(580px, 92vw);
   display: flex; flex-direction: column;
   background: var(--card);
@@ -1108,7 +1118,7 @@ body:not([data-view="solver"]) #scramble-form { display: none; }
 }
 .drawer-head {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: calc(var(--topbar-h) + 16px) 20px 14px;
+  padding: 18px 20px 14px;
   border-bottom: 1px solid var(--border-soft);
 }
 .drawer-head h2 { margin: 4px 0 0; font-size: 20px; font-weight: 700; letter-spacing: -0.015em; }
@@ -1562,6 +1572,14 @@ html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after 
   will-change: filter, transform;
 }
 .app-bg-dim { position: absolute; inset: 0; pointer-events: none; }
+/* One subtle full-window tint (never a boxed slab) only while adaptive
+   contrast reports a busy or low-contrast wallpaper. Transparent otherwise. */
+.app-background::after {
+  content: "";
+  position: absolute; inset: 0;
+  pointer-events: none;
+  background: var(--fg-on-bg-tint, transparent);
+}
 
 #solver-view, #timer-view, #trainer-view, #algorithms-view {
   position: relative; z-index: 1;
@@ -1587,10 +1605,86 @@ body[data-bg-scope="timer"]:not([data-view="timer"]) .app-background { display: 
 body[data-bg-scope="timer"]:not([data-view="timer"]) .timer-view { background: var(--bg); }
 body[data-bg-scope="timer"]:not([data-view="timer"]) .trainer-view { background: var(--bg); }
 
-/* Frosted translucent panels */
+/* Single background polarity flag (`data-bg-tone="light"|"dark"` on the root
+   and body): the titlebar turns into a frosted plate over custom wallpapers
+   and switches every direct ink token to the same tone. */
+[data-bg-tone] .topbar {
+  background: var(--fg-on-bg-plate);
+  -webkit-backdrop-filter: blur(18px) saturate(1.08);
+  backdrop-filter: blur(18px) saturate(1.08);
+  box-shadow: inset 0 -1px 0 var(--divider-on-bg);
+}
+[data-bg-tone] .brand-text h1 { color: var(--fg-on-bg); }
+[data-bg-tone] .footer { border-top-color: var(--divider-on-bg); }
+/* On a light wallpaper the green icon gets a dark rounded backing so the
+   bright logo colours stay crisp without changing the topbar layout. */
+[data-bg-tone="light"] .brand-mark {
+  background: var(--card-2);
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px var(--border-soft);
+}
+[data-bg-tone] .win-btn { color: var(--fg-on-bg-muted); }
+[data-bg-tone] .win-btn:hover {
+  background: color-mix(in srgb, var(--fg-on-bg) 14%, transparent);
+  color: var(--fg-on-bg);
+}
+[data-bg-tone] .win-btn:active { background: color-mix(in srgb, var(--fg-on-bg) 20%, transparent); }
+[data-bg-tone] .win-btn.win-close:hover { background: #C42B1C; color: #FFFFFF; }
+[data-bg-tone] .win-btn.win-close:active { background: #A5261A; color: #FFFFFF; }
+
+/* Panels that paint their own surface keep surface-paired text even when the
+   page behind them uses adaptive ink (light wallpaper => dark page ink). */
+.card,
+.cross-tabs,
+.drawer,
+.modal-card,
+.update-toast,
+.case-card,
+.case-hover-preview-card,
+.alg-cat,
+.alg-progress,
+.alg-toolbar,
+.alg-filters,
+.pll-modes,
+.pll-legend-pop,
+.mode-tabs,
+.topbar .btn,
+.trainer-config,
+.trainer-mode-tabs,
+.trainer-panel,
+.trainer-pair-badge,
+.trainer-info-pill,
+.trainer-route,
+.trainer-selector-row,
+.trainer-cube-panel,
+.trainer-replay-viewport,
+.trainer-replay-bar,
+.timer-preview-panel,
+.timer-solve-tile,
+.timer-session-select,
+.timer-session-rename,
+.timer-hold-select,
+.timer-manual-input,
+.timer-note-input,
+.timer-settings-pop,
+.timer-modal-card,
+.scramble-field {
+  --fg-on-bg: var(--text);
+  --fg-on-bg-soft: var(--text-soft);
+  --fg-on-bg-muted: var(--muted);
+  --fg-on-bg-subtle: var(--muted-2);
+  --divider-on-bg: var(--border-soft);
+  --fg-on-bg-link: var(--accent);
+  --fg-on-bg-accent: var(--accent);
+  --fg-on-bg-halo: none;
+  --fg-on-bg-tint: transparent;
+  --fg-on-bg-plate: transparent;
+}
+
+/* Frosted translucent panels (category accordions stay opaque so a light
+   wallpaper never bleeds through their dark group surface). */
 body.panel-translucent .card,
 body.panel-translucent .cross-tabs,
-body.panel-translucent .alg-cat,
 body.panel-translucent .case-card,
 body.panel-translucent .timer-preview-panel,
 body.panel-translucent .trainer-cube-panel,
@@ -1665,6 +1759,7 @@ html[data-borders="borderless"] .timer-chip,
 html[data-borders="borderless"] .timer-solve-tile,
 html[data-borders="borderless"] .timer-preview-panel,
 html[data-borders="borderless"] .alg-cat,
+html[data-borders="borderless"] .pll-legend-pop,
 html[data-borders="borderless"] .case-card,
 html[data-borders="borderless"] .summary-details,
 html[data-borders="borderless"] .drawer,
@@ -1677,6 +1772,7 @@ html[data-borders="borderless"] .topbar { border-color: transparent; }
 html[data-borders="borderless"] .card,
 html[data-borders="borderless"] .cross-tabs,
 html[data-borders="borderless"] .alg-cat,
+html[data-borders="borderless"] .pll-legend-pop,
 html[data-borders="borderless"] .case-card { box-shadow: none; }
 
 /* ================================================================== settings drawer */

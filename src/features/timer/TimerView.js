@@ -15,6 +15,9 @@ import {
   DEJA_VU_COOLDOWN_SCRAMBLES, maybeDejaVuScramble, buildDejaVuComparison, normalizeScramble,
 } from './dejaVu.js';
 import {
+  captureSolvedScramble, dejaVuRematchForSolve, shouldAutoAdvanceScramble,
+} from './solveScrambleFlow.js';
+import {
   TimerEngine, TIMER_STATES as S, formatTime, formatSolveResult, parseManualTime,
   scrambleFacelets, solveEffectiveMs, DEFAULT_HOLD_DELAY_MS, MIN_HOLD_DELAY_MS, MAX_HOLD_DELAY_MS,
 } from './timerEngine.js';
@@ -1281,11 +1284,12 @@ export class TimerView {
     if (!result) return;
     this._keyHolding = false;
     this._pointerHolding = false;
+    const solved = captureSolvedScramble(this.currentScramble, this.currentRematch);
     const isPb = this._isNewPersonalBest(result.timeMs, result.penalty);
     const solve = this._addSolve({
       timeMs: result.timeMs,
       penalty: result.penalty,
-      scramble: this.currentScramble,
+      scramble: solved.scramble,
       comment: '',
     });
     if (isPb && this.store.settings.audioAlerts && this.customization.audio.pbChime) this.audio.pbChime();
@@ -1293,7 +1297,10 @@ export class TimerView {
     this._afterStateChange(prev, this.engine.state, now);
     this._renderSolveData();
     this._persist();
-    this._maybeShowDejaVuCard(solve);
+    // Open the Déjà vu card from the captured rematch before loading the next
+    // scramble underneath it, so the card always shows the solved scramble.
+    this._maybeShowDejaVuCard(solve, solved);
+    this._maybeAutoNewScramble();
   }
 
   _cancelTimer() {
@@ -1475,10 +1482,11 @@ export class TimerView {
       // Manual entry is only available between solves; keep the engine base
       // state untouched so the next Space press behaves normally.
     }
+    const solved = captureSolvedScramble(this.currentScramble, this.currentRematch);
     const solve = this._addSolve({
       timeMs: ms,
       penalty: 'none',
-      scramble: this.currentScramble,
+      scramble: solved.scramble,
       comment: '',
     });
     this.lastShownSolveId = solve.id;
@@ -1487,8 +1495,20 @@ export class TimerView {
     this._renderClock(performance.now());
     this._persist();
     this._setStatus('Added manual solve', 'info', 1600);
-    const cardShown = this._maybeShowDejaVuCard(solve);
+    const cardShown = this._maybeShowDejaVuCard(solve, solved);
+    this._maybeAutoNewScramble();
     if (!cardShown) this.manualInput.focus({ preventScroll: true });
+  }
+
+  /** After a saved solve, load the prefetched next scramble right away. */
+  _maybeAutoNewScramble() {
+    if (!shouldAutoAdvanceScramble({
+      autoNewScramble: this.preferences?.autoNewScramble,
+      busy: this._scrambleBusy,
+      destroyed: this.destroyed,
+    })) return false;
+    this._newScramble();
+    return true;
   }
 
   // ------------------------------------------------------------- settings UI
@@ -1705,11 +1725,12 @@ export class TimerView {
     return null;
   }
 
-  _maybeShowDejaVuCard(solve) {
-    if (!this.preferences.dejaVuScrambles) return false;
-    const rematch = this.currentRematch;
-    if (!solve || !rematch || rematch.consumed || !this.dejaVuCard) return false;
-    if (normalizeScramble(rematch.scramble) !== normalizeScramble(solve.scramble)) return false;
+  _maybeShowDejaVuCard(solve, solved = null) {
+    const enabled = Boolean(this.preferences.dejaVuScrambles);
+    if (!enabled) return false;
+    const context = solved || captureSolvedScramble(this.currentScramble, this.currentRematch);
+    const rematch = dejaVuRematchForSolve(solve, context, enabled);
+    if (!rematch || !this.dejaVuCard) return false;
     const comparison = buildDejaVuComparison(solve, this.store, {
       fallbackFirstAttempt: rematch.firstAttempt,
     });

@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use image::ImageReader;
+
 pub const BACKGROUND_SCHEME: &str = "cubesolver-bg";
 pub const BACKGROUND_HOST: &str = "local";
 pub const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
@@ -187,6 +189,100 @@ pub fn remove_background_file(dir: &Path, name: &str) -> bool {
         Some(path) => fs::remove_file(path).is_ok(),
         None => false,
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BackgroundLuminance {
+    pub width: u32,
+    pub height: u32,
+    pub r: f64,
+    pub g: f64,
+    pub b: f64,
+    pub luminance: f64,
+    pub min_luminance: f64,
+    pub max_luminance: f64,
+}
+
+fn srgb_to_linear(channel: f64) -> f64 {
+    let c = (channel / 255.0).clamp(0.0, 1.0);
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn relative_luminance(r: f64, g: f64, b: f64) -> f64 {
+    0.2126 * srgb_to_linear(r) + 0.7152 * srgb_to_linear(g) + 0.0722 * srgb_to_linear(b)
+}
+
+/// Average colour and luminance range of a stored background image (first
+/// frame for GIFs), decoded on the Rust side so the renderer never needs to
+/// read pixels from the custom protocol. Transparent pixels composite over
+/// black, matching how a missing area falls back to the dark theme base.
+pub fn background_luminance(dir: &Path, name: &str) -> Result<BackgroundLuminance, String> {
+    let path = resolve_background_path(dir, name)
+        .ok_or_else(|| "Invalid background name.".to_string())?;
+    let meta = fs::metadata(&path)
+        .map_err(|_| "That background image could not be read.".to_string())?;
+    if !meta.is_file() {
+        return Err("That background image could not be read.".to_string());
+    }
+    if meta.len() == 0 {
+        return Err("That background image is empty.".to_string());
+    }
+    if meta.len() > MAX_BACKGROUND_BYTES {
+        return Err("That background image is larger than 128 MB.".to_string());
+    }
+    let reader = ImageReader::open(&path)
+        .map_err(|_| "That background image could not be read.".to_string())?
+        .with_guessed_format()
+        .map_err(|_| "That background image could not be read.".to_string())?;
+    let img = reader
+        .decode()
+        .map_err(|_| "That background image could not be decoded.".to_string())?;
+    let (width, height) = (img.width(), img.height());
+    if width == 0 || height == 0 {
+        return Err("That background image has no pixels.".to_string());
+    }
+    // Downsample first so very large wallpapers only need a tiny pixel loop.
+    let small = img.thumbnail(128, 128).to_rgba8();
+    let mut sum = [0.0f64; 3];
+    let mut count = 0u64;
+    let mut min_lum = f64::INFINITY;
+    let mut max_lum = f64::NEG_INFINITY;
+    for pixel in small.pixels() {
+        let alpha = pixel[3] as f64 / 255.0;
+        let r = pixel[0] as f64 * alpha;
+        let g = pixel[1] as f64 * alpha;
+        let b = pixel[2] as f64 * alpha;
+        sum[0] += r;
+        sum[1] += g;
+        sum[2] += b;
+        let lum = relative_luminance(r, g, b);
+        if lum < min_lum {
+            min_lum = lum;
+        }
+        if lum > max_lum {
+            max_lum = lum;
+        }
+        count += 1;
+    }
+    if count == 0 {
+        return Err("That background image has no pixels.".to_string());
+    }
+    let n = count as f64;
+    let (r, g, b) = (sum[0] / n, sum[1] / n, sum[2] / n);
+    Ok(BackgroundLuminance {
+        width,
+        height,
+        r,
+        g,
+        b,
+        luminance: relative_luminance(r, g, b),
+        min_luminance: min_lum,
+        max_luminance: max_lum,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -526,5 +622,36 @@ mod tests {
         // Missing directory still 404s.
         let missing = serve_background_request(&base.path.join("no-such-dir"), &format!("cubesolver-bg://local/{name}"));
         assert_eq!(missing.status, 404);
+    }
+
+    #[test]
+    fn background_luminance_reads_images_and_rejects_bad_names() {
+        let base = TempDir::new("luminance");
+        let white = image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 255, 255, 255]));
+        white.save(base.path.join("white.png")).unwrap();
+        let black = image::RgbaImage::from_pixel(3, 3, image::Rgba([0, 0, 0, 255]));
+        black.save(base.path.join("black.png")).unwrap();
+        let transparent = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 255, 255, 0]));
+        transparent.save(base.path.join("clear.png")).unwrap();
+
+        let light = background_luminance(&base.path, "white.png").unwrap();
+        assert_eq!((light.width, light.height), (4, 4));
+        assert!((light.r - 255.0).abs() < 0.01 && (light.g - 255.0).abs() < 0.01 && (light.b - 255.0).abs() < 0.01);
+        assert!(light.luminance > 0.99, "{light:?}");
+        assert!(light.min_luminance > 0.99 && light.max_luminance > 0.99, "{light:?}");
+
+        let dark = background_luminance(&base.path, "black.png").unwrap();
+        assert!(dark.luminance < 0.001, "{dark:?}");
+        assert!(dark.min_luminance < 0.001 && dark.max_luminance < 0.001, "{dark:?}");
+
+        let clear = background_luminance(&base.path, "clear.png").unwrap();
+        assert!(clear.r < 0.01 && clear.luminance < 0.001, "transparent composites over black: {clear:?}");
+
+        assert!(background_luminance(&base.path, "../white.png").is_err());
+        assert!(background_luminance(&base.path, "white.exe").is_err());
+        assert!(background_luminance(&base.path, "missing.png").is_err());
+        let junk = b"not an image".to_vec();
+        fs::write(base.path.join("junk.png"), junk).unwrap();
+        assert!(background_luminance(&base.path, "junk.png").is_err());
     }
 }

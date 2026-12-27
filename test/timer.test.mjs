@@ -2,6 +2,9 @@
 // inspection penalties, WCA averages and the durable timer store.
 // Run: node test/timer.test.mjs
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   TIMER_STATES as S, DEFAULT_HOLD_DELAY_MS, INSPECTION_MS, INSPECTION_DNF_MS,
   INSPECTION_WARNINGS_MS, PLUS_TWO_PENALTY_MS, MANUAL_MAX_MS,
@@ -13,6 +16,9 @@ import { buildTrendChart } from '../src/features/timer/components/StatsPanel.js'
 import { createAudioAlerts, AUDIO_SOUNDS } from '../src/features/timer/audioAlerts.js';
 import { Cube } from '../src/core/cubeState.js';
 import { createScramblePrefetcher } from '../src/app/scramblePrefetch.js';
+import {
+  captureSolvedScramble, dejaVuRematchForSolve, shouldAutoAdvanceScramble,
+} from '../src/features/timer/solveScrambleFlow.js';
 
 let checks = 0;
 function ok(cond, label) {
@@ -910,6 +916,54 @@ try {
   await new Promise((r) => setTimeout(r, 0));
   fail = false;
   eq(await flaky.next(), 'F2 D', 'failed prefetch falls through when the next request retries');
+}
+
+// ------------------------------------------- auto-new scramble after solves
+{
+  eq(captureSolvedScramble(null, null), { scramble: '', rematch: null }, 'capture handles missing values');
+  const rematch = { key: 'R U', scramble: 'R U', consumed: false };
+  const captured = captureSolvedScramble('R U', rematch);
+  eq(captured.scramble, 'R U', 'capture keeps the solved scramble');
+  ok(captured.rematch === rematch, 'capture keeps rematch metadata');
+  const solved = { id: 'now', timeMs: 9000, penalty: 'none', scramble: 'R U', timestamp: 1, comment: '' };
+  ok(dejaVuRematchForSolve(solved, captured, true) === rematch, 'matching solve returns rematch');
+  eq(dejaVuRematchForSolve(solved, captured, false), null, 'disabled throwback ignores rematch');
+  eq(dejaVuRematchForSolve({ ...solved, scramble: 'F2 D' }, captured, true), null, 'next scramble does not match solved rematch');
+  rematch.consumed = true;
+  eq(dejaVuRematchForSolve(solved, captured, true), null, 'consumed rematch never opens twice');
+  rematch.consumed = false;
+  eq(dejaVuRematchForSolve(solved, { scramble: 'R U', rematch: null }, true), null, 'no rematch metadata means no card');
+  eq(dejaVuRematchForSolve(null, captured, true), null, 'missing solve means no card');
+
+  eq(shouldAutoAdvanceScramble({ autoNewScramble: true }), true, 'auto-new on advances after a save');
+  eq(shouldAutoAdvanceScramble({ autoNewScramble: false }), false, 'auto-new off leaves scramble unchanged');
+  eq(shouldAutoAdvanceScramble({ autoNewScramble: true, busy: true }), false, 'in-flight scramble is not replaced');
+  eq(shouldAutoAdvanceScramble({ autoNewScramble: true, destroyed: true }), false, 'destroyed timer never advances');
+  eq(shouldAutoAdvanceScramble(), false, 'missing options defaults to no advance');
+
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const read = (...parts) => fs.readFileSync(path.join(rootDir, ...parts), 'utf8');
+  const viewJs = read('src', 'features', 'timer', 'TimerView.js');
+  const settingsJs = read('src', 'app', 'settings.js');
+  const mainJs = read('src', 'app', 'main.js');
+  const stopRun = viewJs.slice(viewJs.indexOf('_stopRun() {'), viewJs.indexOf('_cancelTimer() {'));
+  ok(stopRun.includes('captureSolvedScramble(this.currentScramble, this.currentRematch)'), 'timer stop captures solved scramble and rematch');
+  ok(stopRun.indexOf('_maybeShowDejaVuCard(solve, solved)') >= 0, 'DejaVu card is opened from captured solve context');
+  ok(stopRun.indexOf('_maybeShowDejaVuCard(solve, solved)') < stopRun.indexOf('_maybeAutoNewScramble()'), 'DejaVu card is bound before next scramble loads');
+  ok(stopRun.indexOf('_maybeAutoNewScramble()') >= 0, 'timer stop auto-loads the next scramble');
+  const manualStart = viewJs.indexOf('_submitManual(e) {');
+  const autoStart = viewJs.indexOf('_maybeAutoNewScramble() {');
+  const manual = viewJs.slice(manualStart, autoStart);
+  ok(manual.includes('captureSolvedScramble(this.currentScramble, this.currentRematch)'), 'manual entry captures solved scramble');
+  ok(manual.indexOf('_maybeShowDejaVuCard(solve, solved)') < manual.indexOf('_maybeAutoNewScramble()'), 'manual entry keeps DejaVu ordering');
+  const cancel = viewJs.slice(viewJs.indexOf('_cancelTimer() {'), viewJs.indexOf('_handleStagePointerDown('));
+  ok(!cancel.includes('_maybeAutoNewScramble') && !cancel.includes('_newScramble'), 'Esc/cancel never changes the scramble');
+  const auto = viewJs.slice(autoStart, viewJs.indexOf('_toggleTimerSettings(force)', autoStart));
+  ok(auto.includes('shouldAutoAdvanceScramble') && auto.includes('this._newScramble()'), 'auto-new loads via _newScramble exactly once');
+  ok(settingsJs.includes('data-pref="autoNewScramble"') || settingsJs.includes("switchField('autoNewScramble'"), 'Timer settings renders auto-new scramble toggle');
+  ok(settingsJs.includes("path === 'autoNewScramble'"), 'readPreferencesForm maps auto-new scramble');
+  ok(mainJs.includes('autoNewScramble: defaultPreferences().autoNewScramble'), 'Timer settings reset restores auto-new scramble default');
+  ok(mainJs.includes('return scramblePrefetcher.next()'), 'auto-new uses the shared scramble prefetcher');
 }
 
 console.log(`timer tests passed (${checks} checks)`);

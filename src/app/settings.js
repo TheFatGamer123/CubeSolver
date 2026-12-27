@@ -738,6 +738,7 @@ function renderBackgroundPanel(c) {
       ${selectField('background.mode', 'Background type', bg.mode, modeOptions, { hint: 'Default uses the active theme’s base color.' })}
       ${selectField('background.scope', 'Apply background to', bg.scope, [['all', 'All views'], ['timer', 'Timer only']], { hint: 'Timer only keeps the Solver, Algorithms, and Trainer in the theme color.' })}
     </div>
+    ${switchCust('background.autoTextContrast', 'Readability tint', 'Text and icons over a custom background always switch between crisp dark and light ink. Turn this on to add one subtle full-window tint on busy or low-contrast images.', bg.autoTextContrast)}
   </section>
 
   <section class="form-section" data-bg-section="solid"${bg.mode === 'solid' ? '' : ' hidden'}>
@@ -868,6 +869,7 @@ function renderTimerPanel(c, previewPrefs) {
 
   <section class="form-section">
     <h4 class="subhead">Scrambles</h4>
+    ${switchField('autoNewScramble', 'Auto-new scramble', 'Load the next scramble as soon as a solve is saved so it is ready for your next Space press. Never advances when you cancel with Esc.', previewPrefs.autoNewScramble, 'data-pref')}
     ${switchField('dejaVuScrambles', 'Déjà vu / throwback scrambles', 'Occasionally bring back an old Timer scramble (at least two weeks old). Off = always fresh.', previewPrefs.dejaVuScrambles, 'data-pref')}
   </section>
 
@@ -1148,6 +1150,8 @@ export function readPreferencesForm(form, basePreferences) {
       out.reduceMotion = Boolean(el.checked);
     } else if (path === 'dejaVuScrambles') {
       out.dejaVuScrambles = Boolean(el.checked);
+    } else if (path === 'autoNewScramble') {
+      out.autoNewScramble = Boolean(el.checked);
     }
   }
   return sanitizePreferences(out);

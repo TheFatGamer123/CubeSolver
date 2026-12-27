@@ -243,6 +243,9 @@ export class CubeView {
     this.baseOrbit = baseOrbit;
     this.orbit = { ...baseOrbit };
     this.targetOrbit = { ...baseOrbit };
+    // Active pointer drag state lives on the instance so resetView() can end
+    // an in-flight drag cleanly (e.g. when switching Trainer tabs mid-orbit).
+    this._drag = { active: false, pointerId: null, lastX: 0, lastY: 0, el: null };
     // Whole-cube orientation: keep the cross being solved facing down by
     // default. `baseColor` is the colour on top at roll 0 (the solver and
     // trainer use white-up WCA states; the library uses yellow-up frames), and
@@ -401,36 +404,33 @@ export class CubeView {
 
   _bindPointer() {
     const el = this.renderer.domElement;
-    let dragging = false;
-    let lastX = 0;
-    let lastY = 0;
-    let pointerId = null;
+    const drag = this._drag;
+    drag.el = el;
     el.style.touchAction = 'none';
     el.addEventListener('pointerdown', (e) => {
       if (e.button !== undefined && e.button !== 0) return;
-      dragging = true;
-      pointerId = e.pointerId;
-      lastX = e.clientX;
-      lastY = e.clientY;
-      el.setPointerCapture?.(e.pointerId);
+      drag.active = true;
+      drag.pointerId = e.pointerId;
+      drag.lastX = e.clientX;
+      drag.lastY = e.clientY;
+      drag.el = el;
+      try { el.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
       el.classList.add('dragging');
     });
     el.addEventListener('pointermove', (e) => {
-      if (!dragging || e.pointerId !== pointerId) return;
-      const dx = e.clientX - lastX;
-      const dy = e.clientY - lastY;
-      lastX = e.clientX;
-      lastY = e.clientY;
+      if (!drag.active || e.pointerId !== drag.pointerId) return;
+      const dx = e.clientX - drag.lastX;
+      const dy = e.clientY - drag.lastY;
+      drag.lastX = e.clientX;
+      drag.lastY = e.clientY;
       this.targetOrbit.theta -= dx * 0.0085;
       this.targetOrbit.phi = Math.max(0.22, Math.min(Math.PI - 0.22, this.targetOrbit.phi - dy * 0.0085));
       this._needsRender = true;
       this.onOrbit?.();
     });
     const end = (e) => {
-      if (e.pointerId !== pointerId) return;
-      dragging = false;
-      pointerId = null;
-      el.classList.remove('dragging');
+      if (!drag.active || e.pointerId !== drag.pointerId) return;
+      this._endDrag();
     };
     el.addEventListener('pointerup', end);
     el.addEventListener('pointercancel', end);
@@ -442,6 +442,23 @@ export class CubeView {
       this.onOrbit?.();
     }, { passive: false });
     el.addEventListener('dblclick', () => this.resetView());
+  }
+
+  /** Cancel an in-flight pointer orbit and release capture/classes. */
+  _endDrag() {
+    const drag = this._drag;
+    if (!drag) return;
+    const wasActive = drag.active;
+    const el = drag.el;
+    const pointerId = drag.pointerId;
+    drag.active = false;
+    drag.pointerId = null;
+    if (el) {
+      if (wasActive && pointerId !== null && pointerId !== undefined) {
+        try { el.releasePointerCapture?.(pointerId); } catch { /* ignore */ }
+      }
+      el.classList.remove('dragging');
+    }
   }
 
   /** Swing the camera to the opposite side (top view <-> bottom view). */
@@ -503,12 +520,33 @@ export class CubeView {
     else this._updateOrientation();
   }
 
+  /**
+   * Restore the canonical framing and orientation immediately: cancels any
+   * active drag, clears zoom/orbit easing, resets cursor look, and snaps the
+   * whole-cube roll to the current cross-face orientation (Settings > Cube
+   * cross-face-down rule included).
+   */
   resetView() {
-    this.targetOrbit.theta = this.baseOrbit.theta;
-    this.targetOrbit.phi = this.baseOrbit.phi;
-    this.targetOrbit.radius = this.baseOrbit.radius;
+    this._endDrag();
+    const base = this.baseOrbit;
+    for (const key of ['theta', 'phi', 'radius']) {
+      this.orbit[key] = base[key];
+      this.targetOrbit[key] = base[key];
+    }
     this.targetRoll = this._targetRollForOrientation();
+    this.roll = this.targetRoll;
+    this.cubeRoot.rotation.x = 0;
+    this.cubeRoot.rotation.z = this.roll;
+    this._lookTarget.x = 0;
+    this._lookTarget.y = 0;
     this._needsRender = true;
+    this._applyCamera();
+    if (this._active) {
+      try {
+        this.renderer.render(this.scene, this.camera);
+        this._needsRender = false;
+      } catch { /* renderer may be mid-teardown */ }
+    }
   }
 
   /** Move the camera straight back to the canonical framing (no easing). */
@@ -1077,6 +1115,7 @@ export class CubeView {
 
   dispose() {
     this._active = false;
+    this._endDrag();
     cancelAnimationFrame(this._raf);
     this._raf = 0;
     this._motionQuery?.removeEventListener?.('change', this._onMotionPreferenceChange);

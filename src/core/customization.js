@@ -214,6 +214,7 @@ export function defaultBackground() {
     fit: 'cover', // cover | contain | tile
     position: 'center', // center | top | bottom
     scope: 'all', // all | timer
+    autoTextContrast: true,
     panelTranslucent: false,
     panelOpacity: 78, // 35..100 %
     panelBlur: 14, // 0..30 px
@@ -309,6 +310,7 @@ export function sanitizeCustomization(raw) {
     fit: pick(bgSrc.fit, ['cover', 'contain', 'tile'], bg.fit),
     position: pick(bgSrc.position, ['center', 'top', 'bottom'], bg.position),
     scope: pick(bgSrc.scope, ['all', 'timer'], bg.scope),
+    autoTextContrast: bool(bgSrc.autoTextContrast, bg.autoTextContrast),
     panelTranslucent: bool(bgSrc.panelTranslucent, bg.panelTranslucent),
     panelOpacity: num(bgSrc.panelOpacity, bg.panelOpacity, 35, 100),
     panelBlur: num(bgSrc.panelBlur, bg.panelBlur, 0, 30),
@@ -436,6 +438,390 @@ export function cubeAppearanceFor(customization, accentOverride = null, { librar
   };
 }
 
+// ------------------------------------------------------- adaptive contrast
+// Colours used for text/icons that sit directly on a custom wallpaper. The
+// calculation uses WCAG relative luminance so bright wallpapers switch every
+// floating element to crisp dark ink and dark wallpapers to light ink. Text is
+// never haloed; busy or low-contrast images can get one subtle full-window
+// tint layer (the Readability tint toggle).
+
+export const CONTRAST_INK_DARK = '#0B0F12';
+export const CONTRAST_INK_LIGHT = '#F3F4F6';
+// Deeper emerald used for green UI accents sitting directly on light
+// wallpapers (active pills, focus rings, the logo backing) where the bright
+// mint accent would wash out. Dark surfaces keep the normal --accent.
+export const CONTRAST_LIGHT_BG_ACCENT = '#047857';
+export const CONTRAST_LIGHT_BG_INK = Object.freeze({
+  fg: '#0B0F12',
+  soft: 'rgba(11, 15, 18, 0.86)',
+  muted: 'rgba(11, 15, 18, 0.78)',
+  subtle: 'rgba(11, 15, 18, 0.56)',
+  divider: 'rgba(11, 15, 18, 0.18)',
+  halo: 'none',
+  tint: 'rgba(255, 255, 255, 0.2)',
+  // Softened from 0.72 so the frosted header blends into flat light
+  // wallpapers instead of cutting a hard pale stripe across the top.
+  plate: 'rgba(255, 255, 255, 0.55)',
+});
+export const CONTRAST_DARK_BG_INK = Object.freeze({
+  fg: '#F3F4F6',
+  soft: 'rgba(243, 244, 246, 0.88)',
+  muted: 'rgba(243, 244, 246, 0.74)',
+  subtle: 'rgba(243, 244, 246, 0.58)',
+  divider: 'rgba(243, 244, 246, 0.18)',
+  halo: 'none',
+  tint: 'rgba(0, 0, 0, 0.22)',
+  plate: 'rgba(10, 12, 14, 0.66)',
+});
+
+const CONTRAST_LIGHT_TINT_LAYER = Object.freeze({
+  rgb: Object.freeze({ r: 255, g: 255, b: 255 }),
+  alpha: 0.2,
+});
+const CONTRAST_DARK_TINT_LAYER = Object.freeze({
+  rgb: Object.freeze({ r: 0, g: 0, b: 0 }),
+  alpha: 0.22,
+});
+const BLACK_RGB = Object.freeze({ r: 0, g: 0, b: 0 });
+
+/** sRGB channel (0..255) -> linear light (0..1). */
+export function srgbToLinearChannel(value) {
+  const c = Math.max(0, Math.min(255, Number(value) || 0)) / 255;
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+/** Linear light (0..1) -> sRGB channel (0..255). */
+export function linearToSrgbChannel(value) {
+  const c = Math.max(0, Math.min(1, Number(value) || 0));
+  const encoded = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+  return encoded * 255;
+}
+
+export function srgbToLinearRgb(rgb) {
+  return {
+    r: srgbToLinearChannel(rgb && rgb.r),
+    g: srgbToLinearChannel(rgb && rgb.g),
+    b: srgbToLinearChannel(rgb && rgb.b),
+  };
+}
+
+export function linearToSrgbRgb(lin) {
+  return {
+    r: linearToSrgbChannel(lin && lin.r),
+    g: linearToSrgbChannel(lin && lin.g),
+    b: linearToSrgbChannel(lin && lin.b),
+  };
+}
+
+export function relativeLuminanceLinear(lin) {
+  return 0.2126 * (Number(lin && lin.r) || 0)
+    + 0.7152 * (Number(lin && lin.g) || 0)
+    + 0.0722 * (Number(lin && lin.b) || 0);
+}
+
+export function relativeLuminanceRgb(rgb) {
+  return relativeLuminanceLinear(srgbToLinearRgb(rgb));
+}
+
+export function contrastRatio(lumA, lumB) {
+  const a = Math.max(0, Math.min(1, Number(lumA) || 0));
+  const b = Math.max(0, Math.min(1, Number(lumB) || 0));
+  const hi = Math.max(a, b);
+  const lo = Math.min(a, b);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/**
+ * Alpha-composite sRGB overlays over a base colour in linear light:
+ * sRGB -> linear, brightness gain, then each `{ rgb, alpha }` painted in order
+ * (the way the dim layer and readability tint sit over the backdrop), then
+ * encode back to sRGB. The returned colour's relative luminance is the real
+ * final composited luminance used for polarity.
+ */
+export function compositeLinearRgb(baseRgb, { brightness = 1, overlays = [] } = {}) {
+  const gain = Math.max(0, Number(brightness) || 0);
+  let lin = srgbToLinearRgb(baseRgb);
+  lin = {
+    r: Math.max(0, Math.min(1, lin.r * gain)),
+    g: Math.max(0, Math.min(1, lin.g * gain)),
+    b: Math.max(0, Math.min(1, lin.b * gain)),
+  };
+  for (const layer of overlays) {
+    if (!layer || !layer.rgb) continue;
+    const alpha = Math.max(0, Math.min(1, Number(layer.alpha) || 0));
+    if (!alpha) continue;
+    const top = srgbToLinearRgb(layer.rgb);
+    lin = {
+      r: top.r * alpha + lin.r * (1 - alpha),
+      g: top.g * alpha + lin.g * (1 - alpha),
+      b: top.b * alpha + lin.b * (1 - alpha),
+    };
+  }
+  return linearToSrgbRgb(lin);
+}
+
+const DARK_INK_LUMINANCE = relativeLuminanceRgb(hexToRgb(CONTRAST_INK_DARK));
+const LIGHT_INK_LUMINANCE = relativeLuminanceRgb(hexToRgb(CONTRAST_INK_LIGHT));
+// WCAG crossover where contrast(#F3F4F6) == contrast(#0B0F12): L ~= 0.1782
+// (about 0.179, sRGB grey around #757575). Above it dark ink wins, below it
+// light ink wins, so dark ink is never used below the crossover.
+export const CONTRAST_POLARITY_CROSSOVER = Math.sqrt(
+  (LIGHT_INK_LUMINANCE + 0.05) * (DARK_INK_LUMINANCE + 0.05),
+) - 0.05;
+
+function inkPolarityForLuminance(luminance) {
+  const lum = Math.max(0, Math.min(1, Number(luminance) || 0));
+  const darkContrast = contrastRatio(lum, DARK_INK_LUMINANCE);
+  const lightContrast = contrastRatio(lum, LIGHT_INK_LUMINANCE);
+  const useDarkInk = darkContrast >= lightContrast;
+  return {
+    useDarkInk,
+    best: useDarkInk ? darkContrast : lightContrast,
+    darkContrast,
+    lightContrast,
+  };
+}
+
+/** Strict WCAG polarity for a final composited luminance value. */
+export function polarityForLuminance(luminance) {
+  return inkPolarityForLuminance(luminance).useDarkInk ? 'light-background' : 'dark-background';
+}
+
+/** Average RGB of the hex stops in a gradient preset (covers + base). */
+export function gradientAverageRgb(gradientKey) {
+  const preset = GRADIENT_PRESETS[gradientKey] || GRADIENT_PRESETS.midnight;
+  const hexes = String(preset.css).match(/#[0-9a-fA-F]{6}/g) || [];
+  if (!hexes.length) return { r: 0, g: 0, b: 0 };
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  for (const hex of hexes) {
+    const c = hexToRgb(hex);
+    r += c.r;
+    g += c.g;
+    b += c.b;
+  }
+  return { r: r / hexes.length, g: g / hexes.length, b: b / hexes.length };
+}
+
+function compositeBackdropRgb(base, background) {
+  const bg = background && typeof background === 'object' ? background : defaultBackground();
+  const brightness = Math.max(0.5, Math.min(1.25, (Number(bg.brightness) || 100) / 100));
+  const dim = Math.max(0, Math.min(0.9, (Number(bg.dim) || 0) / 100));
+  return compositeLinearRgb(base, {
+    brightness,
+    overlays: dim > 0 ? [{ rgb: BLACK_RGB, alpha: dim }] : [],
+  });
+}
+
+/**
+ * Effective average backdrop colour after the CSS brightness gain and the dark
+ * dim layer are composited in linear light. `imageProbe` is the Rust luminance
+ * result (average sRGB channels 0..255, with transparent pixels composited
+ * over black). The returned values are sRGB-encoded; their WCAG relative
+ * luminance is the final linear-light composite luminance. Returns null while
+ * no base is available.
+ */
+export function effectiveBackdropRgb(background, imageProbe = null) {
+  const bg = background && typeof background === 'object' ? background : defaultBackground();
+  let base = null;
+  if (bg.mode === 'solid') base = hexToRgb(bg.solidColor);
+  else if (bg.mode === 'gradient') base = gradientAverageRgb(bg.gradient);
+  else if (bg.mode === 'image' && imageProbe
+    && Number.isFinite(Number(imageProbe.r))
+    && Number.isFinite(Number(imageProbe.g))
+    && Number.isFinite(Number(imageProbe.b))) {
+    base = { r: Number(imageProbe.r), g: Number(imageProbe.g), b: Number(imageProbe.b) };
+  }
+  if (!base) return null;
+  return compositeBackdropRgb(base, bg);
+}
+
+// The green UI accent over a light wallpaper switches to a deeper emerald
+// (default mint -> #047857). Other custom accents are darkened toward black
+// until they reach UI contrast, then fall back to the crisp ink if needed.
+function floatingAccentColor(accent, lum, ink, useDarkInk) {
+  const ratio = (hex) => contrastRatio(lum, relativeLuminanceRgb(hexToRgb(hex)));
+  if (useDarkInk) {
+    if (accent === normalizeHex(ACCENT_PRESETS.mint.color)) {
+      return ratio(CONTRAST_LIGHT_BG_ACCENT) >= 3 ? CONTRAST_LIGHT_BG_ACCENT : ink.fg;
+    }
+    for (const amount of [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]) {
+      const candidate = mixHex(accent, '#000000', amount);
+      if (ratio(candidate) >= 4.5) return candidate;
+    }
+    return ink.fg;
+  }
+  // Dark backdrops keep the bright accent; mid-tone ones lift it toward white
+  // only when the plain accent drops below 3:1.
+  if (ratio(accent) >= 3) return accent;
+  const lifted = mixHex(accent, '#FFFFFF', 0.32);
+  return ratio(lifted) >= 3 ? lifted : ink.fg;
+}
+
+/**
+ * Readable foreground tokens for an effective backdrop colour. Chooses one ink
+ * polarity by strict WCAG contrast ratio (light #F3F4F6 vs dark #0B0F12)
+ * against the final composited backdrop, including the subtle readability tint
+ * when allowed. Never returns dark ink below the L ~= 0.178 crossover. Every
+ * floating token (text, dividers, accent, pills) follows the same tone; busy or
+ * low-contrast images may get one full-window tint (never text halos or boxed
+ * slabs), controlled separately via `allowTint`.
+ */
+export function adaptiveContrastTokens(rgb, options = {}) {
+  const baseRgb = {
+    r: Number(rgb && rgb.r) || 0,
+    g: Number(rgb && rgb.g) || 0,
+    b: Number(rgb && rgb.b) || 0,
+  };
+  const baseLuminance = relativeLuminanceRgb(baseRgb);
+  const rawSpread = Number(options.spread);
+  const spread = Number.isFinite(rawSpread) ? Math.max(0, rawSpread) : 0;
+  const accent = normalizeHex(options.accent, ACCENT_PRESETS.mint.color);
+  const busy = options.busy === true || spread >= 0.3;
+  const initial = inkPolarityForLuminance(baseLuminance);
+  const needsHelp = busy || initial.best < 4.5;
+  const allowTint = options.allowTint !== false;
+
+  let pick = initial;
+  let tint = 'transparent';
+  let compositedRgb = baseRgb;
+  let finalLuminance = baseLuminance;
+  if (needsHelp && allowTint) {
+    const tintedFor = (useDarkInk) => {
+      const tintValue = useDarkInk ? CONTRAST_LIGHT_BG_INK.tint : CONTRAST_DARK_BG_INK.tint;
+      const layer = useDarkInk ? CONTRAST_LIGHT_TINT_LAYER : CONTRAST_DARK_TINT_LAYER;
+      const composited = compositeLinearRgb(baseRgb, { overlays: [layer] });
+      return {
+        tint: tintValue,
+        compositedRgb: composited,
+        finalLuminance: relativeLuminanceRgb(composited),
+      };
+    };
+    let state = tintedFor(pick.useDarkInk);
+    let after = inkPolarityForLuminance(state.finalLuminance);
+    // Tints move the backdrop away from the crossover, but re-check against
+    // the final tinted luminance so polarity can never disagree with it.
+    if (after.useDarkInk !== pick.useDarkInk) {
+      state = tintedFor(after.useDarkInk);
+      after = inkPolarityForLuminance(state.finalLuminance);
+    }
+    tint = state.tint;
+    compositedRgb = state.compositedRgb;
+    finalLuminance = state.finalLuminance;
+    pick = after;
+  }
+
+  const useDarkInk = pick.useDarkInk;
+  const ink = useDarkInk ? CONTRAST_LIGHT_BG_INK : CONTRAST_DARK_BG_INK;
+  const floatingAccent = floatingAccentColor(accent, finalLuminance, ink, useDarkInk);
+  const link = contrastRatio(finalLuminance, relativeLuminanceRgb(hexToRgb(floatingAccent))) >= 3
+    ? floatingAccent
+    : ink.fg;
+  return {
+    fg: ink.fg,
+    fgSoft: ink.soft,
+    fgMuted: ink.muted,
+    fgSubtle: ink.subtle,
+    divider: ink.divider,
+    accent: floatingAccent,
+    link,
+    halo: 'none',
+    tint,
+    plate: ink.plate,
+    tone: useDarkInk ? 'light' : 'dark',
+    direction: useDarkInk ? 'light-background' : 'dark-background',
+    luminance: finalLuminance,
+    baseLuminance,
+    contrast: pick.best,
+    busy: needsHelp,
+    compositedRgb,
+  };
+}
+
+function contrastTokensToVars(tokens) {
+  return {
+    '--fg-on-bg': tokens.fg,
+    '--fg-on-bg-soft': tokens.fgSoft,
+    '--fg-on-bg-muted': tokens.fgMuted,
+    '--fg-on-bg-subtle': tokens.fgSubtle,
+    '--divider-on-bg': tokens.divider,
+    '--fg-on-bg-link': tokens.link,
+    '--fg-on-bg-accent': tokens.accent,
+    '--fg-on-bg-halo': tokens.halo,
+    '--fg-on-bg-tint': tokens.tint,
+    '--fg-on-bg-plate': tokens.plate,
+  };
+}
+
+function defaultContrastTokens(c) {
+  const theme = (THEME_PRESETS[c.theme] || THEME_PRESETS.charcoal).vars;
+  const accent = accentColor(c);
+  return {
+    fg: theme['--text'],
+    fgSoft: theme['--text-soft'],
+    fgMuted: theme['--muted'],
+    fgSubtle: theme['--muted-2'],
+    divider: theme['--border-soft'],
+    link: accent,
+    accent,
+    halo: 'none',
+    tint: 'transparent',
+    plate: 'transparent',
+    tone: '',
+  };
+}
+
+function backgroundScale(background) {
+  const brightness = Math.max(0.5, Math.min(1.25, (Number(background.brightness) || 100) / 100));
+  const dim = Math.max(0, Math.min(0.9, (Number(background.dim) || 0) / 100));
+  return brightness * (1 - dim);
+}
+
+/**
+ * Full adaptive-contrast result for a customization: effective backdrop RGB,
+ * luminance spread (busy/mixed detection) and the CSS variables to apply.
+ * Every custom backdrop always picks one ink polarity, even when the optional
+ * readability tint toggle is off; the toggle only gates that full-window tint
+ * (or `options.allowTint` can override it explicitly). Returns null only for
+ * the theme backdrop or while an image has no effective probe colour yet.
+ */
+export function backdropContrastTokens(customization, imageProbe = null, options = {}) {
+  const c = sanitizeCustomization(customization);
+  const bg = c.background;
+  if (bg.mode === 'theme') return null;
+  const rgb = effectiveBackdropRgb(bg, imageProbe);
+  if (!rgb) return null;
+  const scale = backgroundScale(bg);
+  let spread = 0;
+  const probeMin = Number(imageProbe && imageProbe.minLuminance);
+  const probeMax = Number(imageProbe && imageProbe.maxLuminance);
+  if (bg.mode === 'image' && Number.isFinite(probeMin) && Number.isFinite(probeMax)) {
+    spread = Math.max(0, probeMax - probeMin) * scale;
+  } else if (bg.mode === 'gradient') {
+    const preset = GRADIENT_PRESETS[bg.gradient] || GRADIENT_PRESETS.midnight;
+    const hexes = String(preset.css).match(/#[0-9a-fA-F]{6}/g) || [];
+    const lums = hexes.map((hex) => relativeLuminanceRgb(compositeBackdropRgb(hexToRgb(hex), bg)));
+    if (lums.length) spread = Math.max(...lums) - Math.min(...lums);
+  }
+  const allowTint = options.allowTint === undefined ? bg.autoTextContrast !== false : Boolean(options.allowTint);
+  const tokens = adaptiveContrastTokens(rgb, { spread, accent: accentColor(c), allowTint });
+  const vars = contrastTokensToVars(tokens);
+  if (c.timer.colors.runningDefault) vars['--timer-running-color'] = tokens.fg;
+  if (c.timer.colors.readyFollow) vars['--timer-ready-color'] = tokens.accent;
+  return { vars, tokens, rgb: tokens.compositedRgb, backdropRgb: rgb, spread };
+}
+
+function defaultContrastVars(c) {
+  const theme = (THEME_PRESETS[c.theme] || THEME_PRESETS.charcoal).vars;
+  const accent = accentColor(c);
+  return {
+    ...contrastTokensToVars(defaultContrastTokens(c)),
+    '--timer-running-color': c.timer.colors.runningDefault ? theme['--text'] : c.timer.colors.running,
+    '--timer-ready-color': c.timer.colors.readyFollow ? accent : c.timer.colors.ready,
+  };
+}
+
 /** Pure CSS-variable map for a customization + preferences (testable). */
 export function themeCssVars(customization, preferences = null) {
   const c = sanitizeCustomization(customization);
@@ -463,6 +849,7 @@ export function themeCssVars(customization, preferences = null) {
     '--timer-running-color': c.timer.colors.runningDefault ? theme['--text'] : c.timer.colors.running,
     '--panel-opacity': String(c.background.panelOpacity / 100),
     '--panel-blur': `${c.background.panelBlur}px`,
+    ...contrastTokensToVars(defaultContrastTokens(c)),
   };
   return vars;
 }
@@ -503,6 +890,121 @@ let _bgPreloadToken = 0;
 let _bgLoadedUrl = '';
 const _bgFailedUrls = new Set();
 
+// Image luminance probes (average RGB + light/dark spread) come from the Rust
+// side so the renderer never reads pixels across the custom protocol origin.
+const _bgProbeCache = new Map(); // name -> { status: 'ok', data } | { status: 'failed' }
+const _bgProbePending = new Set();
+let _contrastState = null;
+
+function imageProbe(name) {
+  if (!name) return null;
+  const entry = _bgProbeCache.get(name);
+  if (!entry) {
+    if (!_bgProbePending.has(name)) {
+      const bridge = typeof window !== 'undefined' && window.cubesolver;
+      const request = bridge && typeof bridge.backgroundLuminance === 'function'
+        ? bridge.backgroundLuminance(name)
+        : null;
+      if (!request || typeof request.then !== 'function') {
+        _bgProbeCache.set(name, { status: 'failed' });
+        return null;
+      }
+      _bgProbePending.add(name);
+      request.then((res) => {
+        _bgProbePending.delete(name);
+        if (res && res.ok !== false
+          && [res.r, res.g, res.b, res.minLuminance, res.maxLuminance].every((v) => Number.isFinite(Number(v)))) {
+          _bgProbeCache.set(name, {
+            status: 'ok',
+            data: {
+              r: Number(res.r),
+              g: Number(res.g),
+              b: Number(res.b),
+              luminance: Number(res.luminance),
+              minLuminance: Number(res.minLuminance),
+              maxLuminance: Number(res.maxLuminance),
+            },
+          });
+        } else {
+          _bgProbeCache.set(name, { status: 'failed' });
+        }
+        if (_contrastState && _contrastState.c.background.mode === 'image'
+          && _contrastState.c.background.image === name) {
+          applyContrastTokens(_contrastState.c, _contrastState.root);
+        }
+      }).catch(() => {
+        _bgProbePending.delete(name);
+        _bgProbeCache.set(name, { status: 'failed' });
+      });
+    }
+    return null;
+  }
+  return entry.status === 'ok' ? entry.data : null;
+}
+
+function wallpaperVisibleInView(c) {
+  const bg = c.background;
+  if (bg.mode === 'theme') return false;
+  if (bg.scope !== 'timer') return true;
+  return typeof document !== 'undefined' && Boolean(document.body) && document.body.dataset.view === 'timer';
+}
+
+function setToneAttribute(target, tone) {
+  if (!target || !target.dataset) return;
+  if (tone) target.dataset.bgTone = tone;
+  else delete target.dataset.bgTone;
+}
+
+function applyContrastTokens(c, root) {
+  if (!root || !root.style || typeof root.style.setProperty !== 'function') return;
+  const visible = wallpaperVisibleInView(c);
+  _contrastState = { c, root };
+  for (const [key, value] of Object.entries(defaultContrastVars(c))) root.style.setProperty(key, value);
+  const bg = c.background;
+  let result = null;
+  if (visible) {
+    let probe = null;
+    let probeKnown = true;
+    if (bg.mode === 'image') {
+      const url = bg.image && isSafeBackgroundName(bg.image) ? backgroundUrl(bg.image) : '';
+      // Start the luminance probe in parallel with the image load (it is
+      // cached by file name), but only trust it while the image itself is
+      // actually painted. A failed load paints the theme fallback, so applying
+      // bright-image tokens there would put dark ink on a dark body; while
+      // loading or failed we keep the theme's own ink + opaque topbar, and
+      // onload/onerror re-run this function to settle the tokens.
+      const prefetched = url ? imageProbe(bg.image) : null;
+      const painted = Boolean(url) && !_bgFailedUrls.has(url)
+        && (typeof Image !== 'function' || _bgLoadedUrl === url);
+      if (painted && prefetched) {
+        probe = prefetched;
+      } else {
+        probeKnown = false;
+      }
+    }
+    if (probeKnown) result = backdropContrastTokens(c, probe);
+  }
+  if (result) {
+    for (const [key, value] of Object.entries(result.vars)) root.style.setProperty(key, value);
+  }
+  // One polarity flag drives every floating token in CSS: light backdrop =>
+  // dark ink (`light`), dark backdrop => light ink (`dark`). It is cleared for
+  // the theme backdrop, Timer-only views without the Timer showing, and while
+  // an image is loading or failed so the theme fallback stays coherent.
+  const tone = result ? result.tokens.tone : '';
+  setToneAttribute(root, tone);
+  if (typeof document !== 'undefined') {
+    if (document.body && document.body !== root) setToneAttribute(document.body, tone);
+    if (document.documentElement && document.documentElement !== root) setToneAttribute(document.documentElement, tone);
+  }
+}
+
+/** Re-evaluate contrast tokens after a view switch (Timer-only backdrops). */
+export function refreshBackgroundContrast(root, customization) {
+  if (!root) return;
+  applyContrastTokens(sanitizeCustomization(customization), root);
+}
+
 function applyBackgroundDom(c, root) {
   if (typeof document === 'undefined' || !document.body) return;
   const bg = c.background;
@@ -515,6 +1017,9 @@ function applyBackgroundDom(c, root) {
   // Any apply invalidates a still-pending image probe from a previous call so a
   // late load cannot overwrite the active mode/backdrop (e.g. theme ambient).
   const token = ++_bgPreloadToken;
+  // Adaptive text tokens are recomputed on every apply (mode, image, dim,
+  // brightness or toggle changes) and reset to the theme text otherwise.
+  applyContrastTokens(c, root);
   // In the Default theme, frosted panels bring up a subtle accent-tinted
   // ambient backdrop so the translucent panels and blur have a visible effect.
   const active = bg.mode !== 'theme' || bg.panelTranslucent;
@@ -607,12 +1112,17 @@ function applyBackgroundDom(c, root) {
         _bgLoadedUrl = url;
         _bgFailedUrls.delete(url);
         applyImage();
+        // Re-run contrast now that the real image pixels are on screen and the
+        // probe is allowed to drive tokens; resets a previous fallback state.
+        applyContrastTokens(c, root);
       };
       probe.onerror = () => {
         if (token !== _bgPreloadToken) return;
         _bgFailedUrls.add(url);
         if (_bgLoadedUrl === url) _bgLoadedUrl = '';
         setFallback();
+        // The fallback is the dark theme base: drop bright-image tokens/plate.
+        applyContrastTokens(c, root);
       };
       probe.src = url;
     }

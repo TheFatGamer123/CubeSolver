@@ -2,6 +2,9 @@
 // earliest-attempt lookup, comparison and card copy helpers.
 // Run: node test/dejaVu.test.mjs
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   DEJA_VU_MIN_AGE_DAYS, DEJA_VU_MIN_AGE_MS, DEJA_VU_MIN_HISTORY,
   DEJA_VU_RATE, DEJA_VU_COOLDOWN_SCRAMBLES,
@@ -10,6 +13,9 @@ import {
   formatDejaVuDelta, formatDejaVuHeadline, formatDejaVuFirstDate,
   formatDejaVuPercent, formatDejaVuAttempt,
 } from '../src/features/timer/dejaVu.js';
+import {
+  captureSolvedScramble, dejaVuRematchForSolve,
+} from '../src/features/timer/solveScrambleFlow.js';
 
 let checks = 0;
 function ok(cond, label) {
@@ -385,6 +391,63 @@ function fullEligibleStore(count = DEJA_VU_MIN_HISTORY) {
   eq(formatDejaVuHeadline(bothDnf), 'Both attempts were DNF', 'both DNF headline');
   eq(formatDejaVuHeadline({ ...base, outcome: 'unrated', deltaMs: null }), 'No time comparison', 'generic unrated headline');
   eq(formatDejaVuHeadline(null), '', 'missing comparison headline is empty');
+}
+
+// ------------------------------------- auto-new scramble + Déjà vu ordering
+{
+  const firstAttempt = mkSolve('first-old', 14000, 'R U', NOW - 30 * DAY);
+  const store = mkStore([{ solves: [firstAttempt] }]);
+  const rematch = {
+    key: 'R U',
+    scramble: 'R U',
+    firstAttempt: { ...firstAttempt },
+    consumed: false,
+  };
+  const solved = captureSolvedScramble('R U', rematch);
+  const currentSolve = mkSolve('now-rematch', 11000, 'R U', NOW);
+  store.sessions[0].solves.push(currentSolve);
+
+  // The next scramble loads underneath the card and becomes the live state.
+  const liveNext = { key: 'F2 D', scramble: 'F2 D', firstAttempt: { ...firstAttempt }, consumed: false };
+  const liveScramble = 'F2 D';
+  const liveRematch = liveNext;
+
+  const fromCaptured = dejaVuRematchForSolve(currentSolve, solved, true);
+  ok(fromCaptured === rematch, 'captured context keeps the solved rematch after auto-advance');
+  const fromLive = dejaVuRematchForSolve(
+    currentSolve,
+    captureSolvedScramble(liveScramble, liveRematch),
+    true,
+  );
+  eq(fromLive, null, 'newly loaded scramble can never hijack the Déjà vu card');
+
+  const comparison = buildDejaVuComparison(currentSolve, store, {
+    fallbackFirstAttempt: fromCaptured.firstAttempt,
+  });
+  ok(comparison, 'rematch comparison still builds after next scramble loads');
+  eq(comparison.scramble, 'R U', 'card displays/copies the just-solved rematch scramble');
+  eq(comparison.firstAttempt.id, 'first-old', 'View first attempt links to the original attempt of the rematch');
+  eq(normalizeScramble(liveScramble) === normalizeScramble(comparison.scramble), false, 'card scramble differs from the newly rolled one');
+  ok(liveNext.consumed === false, 'next scramble rematch state is untouched');
+
+  rematch.consumed = true;
+  eq(dejaVuRematchForSolve(currentSolve, solved, true), null, 'completed rematch is never shown twice');
+  ok(liveNext.consumed === false, 'marking solved rematch consumed never consumes the next rematch');
+
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const read = (...parts) => fs.readFileSync(path.join(rootDir, ...parts), 'utf8');
+  const cardJs = read('src', 'features', 'timer', 'components', 'DejaVuCard.js');
+  const viewJs = read('src', 'features', 'timer', 'TimerView.js');
+  ok(cardJs.includes('const scramble = comparison.scramble || \'\';'), 'card renders comparison scramble');
+  ok(cardJs.includes('String(comparison?.scramble || \'\').trim()'), 'card copies comparison scramble');
+  ok(cardJs.includes("closest('[data-dejavu-view-original]')") && cardJs.includes("this.comparison?.firstAttempt?.id"), 'View first attempt uses comparison firstAttempt id');
+  ok(viewJs.includes('_maybeShowDejaVuCard(solve, solved)'), 'solve saves pass captured rematch into DejaVu check');
+  ok(viewJs.includes('dejaVuRematchForSolve(solve, context, enabled)'), 'DejaVu card uses captured solve context');
+  ok(viewJs.includes('_maybeAutoNewScramble()'), 'saved solves trigger auto-new scramble');
+  const renderStart = viewJs.indexOf('_maybeShowDejaVuCard(solve, solved = null) {');
+  const render = viewJs.slice(renderStart, viewJs.indexOf('_closeDejaVuCard(', renderStart));
+  ok(render.includes('this.dejaVuCard.open(comparison'), 'card opens with comparison bound to solved scramble');
+  ok(render.includes('this._openFirstAttempt') === false, 'View first attempt stays an explicit user action');
 }
 
 console.log(`dejaVu tests passed (${checks} checks)`);

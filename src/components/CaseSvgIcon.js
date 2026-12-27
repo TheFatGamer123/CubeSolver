@@ -260,45 +260,401 @@ function pllArrowPath(arrow) {
   };
 }
 
-function pllIconSvg(item, startCube) {
+const PLL_ICON_MODES = ['blocks', 'both', 'arrows'];
+const PLL_GEOM = {
+  origin: 20,
+  cell: 18,
+  gap: 1,
+  pitch: 19,
+  stripThick: 6.4,
+  stripStart: 13, // outer edge of top/left strips
+  stripEnd: 76.6, // outer edge of bottom/right strips (96 - 13 - 6.4)
+  faceEnd: 76, // 20 + 3*18 + 2*1
+  frameFill: '#111417',
+  frameStroke: '#262C32',
+  mutedTop: '#2B3036',
+  outlineCasing: '#0B0D10',
+  outlineLight: '#F4F7FB',
+  blockInset: 1.6,
+  blockCasing: 3,
+  blockOutline: 1.6,
+  headDash: '3 2.6',
+  headWidth: 1.5,
+};
+
+// Legend rows for the Algorithms toolbar popover. The swatch builder below
+// reuses the exact PLL stroke/dash/arrow constants so the key stays 1:1 with
+// the card icons.
+export const PLL_LEGEND_ROWS = [
+  {
+    kind: 'headlights',
+    name: 'Headlights',
+    tag: 'Dashed line',
+    copy: 'Matching corners on a side, different middle edge — e.g. H, Z, G-Perms.',
+  },
+  {
+    kind: 'bar',
+    name: 'Solved bar',
+    tag: 'Solid 3×1 outline',
+    copy: 'Three matching stickers in a row — e.g. F, Ua, Ub.',
+  },
+  {
+    kind: 'pair',
+    name: 'Pair',
+    tag: 'Solid 2×1 outline',
+    copy: 'Two adjacent matching stickers — e.g. G-Perms, Ra, Rb, T.',
+  },
+  {
+    kind: 'block',
+    name: 'Block',
+    tag: 'Solid 2×2 outline',
+    copy: 'Solved corner plus two adjacent edges — e.g. Aa, Ab, V.',
+  },
+  {
+    kind: 'arrows',
+    name: 'Piece cycle / swap',
+    tag: 'Arrows',
+    copy: 'Arrows show where pieces move — shown in Both and Arrows modes.',
+  },
+];
+
+const PLL_SWATCH = {
+  width: 56,
+  height: 36,
+  cell: 13,
+  gap: 2,
+  cellRadius: 2.8,
+};
+
+function swatchFmt(value) {
+  return Number(value.toFixed(2)).toString();
+}
+
+function pllSwatchOutlineSvg(kind, cols, rows) {
+  // One seamless muted fill behind the casing/outline pair. No per-cell seams
+  // or internal dividers: the swatch reads as the same hollow outer-perimeter
+  // block outline drawn on the real PLL cards.
+  const { width, height, cell, gap, cellRadius } = PLL_SWATCH;
+  const boxW = cols * cell + (cols - 1) * gap;
+  const boxH = rows * cell + (rows - 1) * gap;
+  const x0 = (width - boxW) / 2;
+  const y0 = (height - boxH) / 2;
+  const fill = `<rect class="pll-legend-fill" x="${swatchFmt(x0)}" y="${swatchFmt(y0)}" width="${swatchFmt(boxW)}" height="${swatchFmt(boxH)}" rx="${cellRadius}" fill="${PLL_GEOM.mutedTop}"/>`;
+  const inset = PLL_GEOM.blockInset;
+  const geom = `x="${swatchFmt(x0 + inset)}" y="${swatchFmt(y0 + inset)}" width="${swatchFmt(boxW - inset * 2)}" height="${swatchFmt(boxH - inset * 2)}" fill="none" stroke-linecap="round" stroke-linejoin="round"`;
+  return `<svg class="pll-legend-swatch" data-legend-swatch="${kind}" data-cols="${cols}" data-rows="${rows}" viewBox="0 0 ${width} ${height}" aria-hidden="true" focusable="false">${fill}<rect class="pll-legend-casing" ${geom} stroke="${PLL_GEOM.outlineCasing}" stroke-opacity="0.82" stroke-width="${PLL_GEOM.blockCasing}"/><rect class="pll-legend-outline" ${geom} stroke="${PLL_GEOM.outlineLight}" stroke-width="${PLL_GEOM.blockOutline}"/></svg>`;
+}
+
+/**
+ * Compact legend swatch for a PLL diagram cue. Uses the same stroke, dash and
+ * arrow constants as pllIconSvg so the legend matches the cards 1:1.
+ * @param {'headlights'|'bar'|'pair'|'block'|'arrows'} kind
+ */
+export function pllLegendSwatch(kind) {
+  const open = (extra = '') => `<svg class="pll-legend-swatch" data-legend-swatch="${kind}"${extra} viewBox="0 0 ${PLL_SWATCH.width} ${PLL_SWATCH.height}" aria-hidden="true" focusable="false">`;
+  if (kind === 'headlights') {
+    const geom = `x1="10" y1="18" x2="46" y2="18" stroke-linecap="round" stroke-dasharray="${PLL_GEOM.headDash}"`;
+    return `${open()}<rect x="4" y="4" width="48" height="28" rx="6" fill="${PLL_GEOM.frameFill}" stroke="${PLL_GEOM.frameStroke}" stroke-width="1"/><line class="pll-legend-headlight-casing" ${geom} stroke="${PLL_GEOM.outlineCasing}" stroke-opacity="0.72" stroke-width="${PLL_GEOM.blockCasing}"/><line class="pll-legend-headlight-line" ${geom} stroke="${PLL_GEOM.outlineLight}" stroke-width="${PLL_GEOM.headWidth}"/></svg>`;
+  }
+  if (kind === 'bar') return pllSwatchOutlineSvg(kind, 3, 1);
+  if (kind === 'pair') return pllSwatchOutlineSvg(kind, 2, 1);
+  if (kind === 'block') return pllSwatchOutlineSvg(kind, 2, 2);
+  if (kind === 'arrows') {
+    const markerId = 'pll-legend-arrowhead';
+    const d = 'M 14 20 Q 28 4 42 20';
+    return `${open()}<defs><marker id="${markerId}" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="${PLL_HEAD_LEN}" markerHeight="${PLL_HEAD_LEN}" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9 Z" fill="${PLL_INK}"/></marker></defs><rect class="pll-legend-cell" x="8" y="10" width="16" height="16" rx="3" fill="${faceColorHex('U')}"/><rect class="pll-legend-cell" x="32" y="10" width="16" height="16" rx="3" fill="${faceColorHex('U')}"/><path d="${d}" fill="none" stroke="${PLL_HALO}" stroke-opacity="0.85" stroke-width="${PLL_HALO_WIDTH}" stroke-linecap="round"/><path d="${d}" class="pll-legend-arrow" fill="none" stroke="${PLL_INK}" stroke-width="${PLL_STROKE}" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#${markerId})" marker-end="url(#${markerId})"/></svg>`;
+  }
+  return '';
+}
+
+function mixHexLocal(a, b, t) {
+  const x = hexToRgb(a);
+  const y = hexToRgb(b);
+  const to2 = (v) => Math.round(v).toString(16).padStart(2, '0');
+  return `#${to2(x[0] + (y[0] - x[0]) * t)}${to2(x[1] + (y[1] - x[1]) * t)}${to2(x[2] + (y[2] - x[2]) * t)}`;
+}
+
+function pllPaletteColor(code, palette) {
+  return String(faceColorHex(code, palette) || '#2A2F35').trim();
+}
+
+function pllStripRect(side, idx) {
+  const { origin, cell, pitch, stripThick, stripStart, stripEnd } = PLL_GEOM;
+  const along = origin + idx * pitch;
+  if (side === 'top') return { x: along, y: stripStart, w: cell, h: stripThick };
+  if (side === 'bottom') return { x: along, y: stripEnd, w: cell, h: stripThick };
+  if (side === 'left') return { x: stripStart, y: along, w: stripThick, h: cell };
+  return { x: stripEnd, y: along, w: stripThick, h: cell }; // right
+}
+
+// Every block outline lives on the top face only: a side run covers the
+// adjacent row/column of face cells. Pairs are slim 2x1 rectangles, bars are
+// 3x1 stretches, and separate blocks never overlap or cross the centre cell.
+function pllBlockRegion(side, start, len) {
+  const { origin, cell, pitch } = PLL_GEOM;
+  const edge = (idx) => origin + idx * pitch + cell;
+  if (side === 'top') return { x1: origin + start * pitch, y1: origin, x2: edge(start + len - 1), y2: edge(0) };
+  if (side === 'bottom') return { x1: origin + start * pitch, y1: origin + 2 * pitch, x2: edge(start + len - 1), y2: edge(2) };
+  if (side === 'left') return { x1: origin, y1: origin + start * pitch, x2: edge(0), y2: edge(start + len - 1) };
+  return { x1: origin + 2 * pitch, y1: origin + start * pitch, x2: edge(2), y2: edge(start + len - 1) };
+}
+
+// Pull each outline rectangle inward so neighbouring blocks keep a clean dark
+// gap instead of their strokes colliding across the 1-unit grid gutters.
+function pllInsetRects(rects, inset) {
+  return rects.map((r) => ({
+    x1: r.x1 + inset,
+    y1: r.y1 + inset,
+    x2: r.x2 - inset,
+    y2: r.y2 - inset,
+  }));
+}
+
+// The headlight marker runs along the outer edge of the side strip, just
+// inside the icon frame. It stays clear of the face-cell block outlines, and
+// the matching corner sticker colours remain readable even at small sizes.
+function pllHeadlightLine(side) {
+  const { origin, faceEnd, stripStart, stripEnd, stripThick } = PLL_GEOM;
+  const outer = stripEnd + stripThick;
+  if (side === 'top') return { x1: origin, y1: stripStart, x2: faceEnd, y2: stripStart };
+  if (side === 'bottom') return { x1: origin, y1: outer, x2: faceEnd, y2: outer };
+  if (side === 'left') return { x1: stripStart, y1: origin, x2: stripStart, y2: faceEnd };
+  return { x1: outer, y1: origin, x2: outer, y2: faceEnd };
+}
+
+function pllRectsOverlap(a, b) {
+  return Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1) > 0.01
+    && Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1) > 0.01;
+}
+
+/**
+ * Derive block outlines and headlights strictly from the 12 side-sticker codes.
+ * Bars = three matching stickers; pairs = two matching stickers; headlights =
+ * matching corner stickers with a different edge sticker between them.
+ */
+export function pllOverlayModel(strips) {
+  const blocks = [];
+  const headlights = [];
+  const sides = ['top', 'right', 'bottom', 'left'];
+  for (const side of sides) {
+    const codes = strips && Array.isArray(strips[side]) ? strips[side] : [];
+    if (codes.length < 3) continue;
+    if (codes[0] === codes[2] && codes[0] !== codes[1]) {
+      headlights.push({ side, code: codes[0] });
+    }
+    let i = 0;
+    while (i < 3) {
+      let j = i + 1;
+      while (j < 3 && codes[j] === codes[i]) j++;
+      const len = j - i;
+      if (len >= 2) {
+        blocks.push({
+          runs: [{ side, start: i, len, code: codes[i] }],
+          rects: [pllBlockRegion(side, i, len)],
+        });
+      }
+      i = j;
+    }
+  }
+  const groups = blocks.map((entry) => ({ runs: entry.runs.slice(), rects: entry.rects.slice() }));
+  let merged = true;
+  while (merged) {
+    merged = false;
+    outer: for (let a = 0; a < groups.length; a++) {
+      for (let b = a + 1; b < groups.length; b++) {
+        const touches = groups[a].rects.some((r1) => groups[b].rects.some((r2) => pllRectsOverlap(r1, r2)));
+        if (touches) {
+          groups[a].runs.push(...groups[b].runs);
+          groups[a].rects.push(...groups[b].rects);
+          groups.splice(b, 1);
+          merged = true;
+          break outer;
+        }
+      }
+    }
+  }
+  const shaped = groups.map((group) => {
+    const runs = group.runs;
+    let rects = group.rects;
+    let kind = runs[0].len === 3 ? 'bar' : 'pair';
+    if (runs.length > 1) {
+      const x1 = Math.min(...rects.map((r) => r.x1));
+      const y1 = Math.min(...rects.map((r) => r.y1));
+      const x2 = Math.max(...rects.map((r) => r.x2));
+      const y2 = Math.max(...rects.map((r) => r.y2));
+      const { cell, pitch } = PLL_GEOM;
+      const square = Math.abs((x2 - x1) - (cell + pitch)) < 0.01 && Math.abs((y2 - y1) - (cell + pitch)) < 0.01;
+      if (square && runs.length === 2 && runs.every((r) => r.len === 2)) {
+        // Two adjacent pairs meeting at a corner form a 2x2 corner block:
+        // fill the inner cell so the outline is a clean square, not an L
+        // with a notch next to the centre sticker.
+        kind = 'block';
+        rects = [{ x1, y1, x2, y2 }];
+      } else {
+        kind = 'merged';
+      }
+    }
+    return { kind, runs: runs.slice(), rects };
+  });
+  return { blocks: shaped, headlights };
+}
+
+// Trace the outer boundary of a union of axis-aligned rectangles into one
+// rounded-join path (interior shared edges disappear).
+function pllRectUnionPath(rects) {
+  const xs = [...new Set(rects.flatMap((r) => [r.x1, r.x2]))].sort((a, b) => a - b);
+  const ys = [...new Set(rects.flatMap((r) => [r.y1, r.y2]))].sort((a, b) => a - b);
+  const cols = xs.length - 1;
+  const rows = ys.length - 1;
+  const covered = (x, y) => rects.some((r) => x > r.x1 && x < r.x2 && y > r.y1 && y < r.y2);
+  const grid = Array.from({ length: rows }, (_, j) => Array.from({ length: cols }, (_, i) => (
+    covered((xs[i] + xs[i + 1]) / 2, (ys[j] + ys[j + 1]) / 2)
+  )));
+  const ptKey = (x, y) => `${Math.round(x * 1000)},${Math.round(y * 1000)}`;
+  const edges = [];
+  const addEdge = (x1, y1, x2, y2) => {
+    edges.push({ x1, y1, x2, y2, used: false });
+  };
+  for (let j = 0; j < rows; j++) {
+    for (let i = 0; i < cols; i++) {
+      if (!grid[j][i]) continue;
+      const x1 = xs[i]; const x2 = xs[i + 1];
+      const y1 = ys[j]; const y2 = ys[j + 1];
+      if (j === 0 || !grid[j - 1][i]) addEdge(x1, y1, x2, y1); // top (L->R)
+      if (i === cols - 1 || !grid[j][i + 1]) addEdge(x2, y1, x2, y2); // right (T->B)
+      if (j === rows - 1 || !grid[j + 1][i]) addEdge(x2, y2, x1, y2); // bottom (R->L)
+      if (i === 0 || !grid[j][i - 1]) addEdge(x1, y2, x1, y1); // left (B->T)
+    }
+  }
+  if (!edges.length) return '';
+  const fmt = (v) => {
+    const n = Math.round(v * 1000) / 1000;
+    return Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
+  };
+  const starts = new Map();
+  edges.forEach((e, idx) => {
+    const k = ptKey(e.x1, e.y1);
+    if (!starts.has(k)) starts.set(k, []);
+    starts.get(k).push(idx);
+  });
+  // Drop collinear way-points so a merged outline (e.g. Ja/Jb's 3x1 bar joined
+  // to its 2x1 pair) traces one continuous corner-to-corner loop with no
+  // redundant vertices or seam points.
+  const cornersOf = (pts) => {
+    if (pts.length < 3) return pts;
+    const kept = [];
+    for (let i = 0; i < pts.length; i++) {
+      const [px, py] = pts[(i - 1 + pts.length) % pts.length];
+      const [cx, cy] = pts[i];
+      const [nx, ny] = pts[(i + 1) % pts.length];
+      const cross = (cx - px) * (ny - cy) - (cy - py) * (nx - cx);
+      if (Math.abs(cross) > 1e-6) kept.push(pts[i]);
+    }
+    return kept;
+  };
+  let d = '';
+  for (let seed = 0; seed < edges.length; seed++) {
+    if (edges[seed].used) continue;
+    let cur = seed;
+    const firstKey = ptKey(edges[seed].x1, edges[seed].y1);
+    const pts = [[edges[seed].x1, edges[seed].y1]];
+    let closed = false;
+    let guard = 0;
+    while (cur >= 0 && guard++ < edges.length + 2) {
+      const e = edges[cur];
+      e.used = true;
+      pts.push([e.x2, e.y2]);
+      const endKey = ptKey(e.x2, e.y2);
+      if (endKey === firstKey) { closed = true; break; }
+      const candidates = starts.get(endKey) || [];
+      cur = candidates.find((idx) => !edges[idx].used) ?? -1;
+    }
+    if (!closed) {
+      d += `M ${fmt(pts[0][0])} ${fmt(pts[0][1])}`;
+      for (const [x, y] of pts.slice(1)) d += ` L ${fmt(x)} ${fmt(y)}`;
+      continue;
+    }
+    pts.pop(); // closing point duplicates the start; Z closes the loop
+    const corners = cornersOf(pts);
+    d += `M ${fmt(corners[0][0])} ${fmt(corners[0][1])}`;
+    for (const [x, y] of corners.slice(1)) d += ` L ${fmt(x)} ${fmt(y)}`;
+    d += ` L ${fmt(corners[0][0])} ${fmt(corners[0][1])} Z`;
+  }
+  return d;
+}
+
+function pllBlockOverlaySvg(strips) {
+  const model = pllOverlayModel(strips);
+  const parts = [];
+  if (model.blocks.length) {
+    const blocks = model.blocks.map((block) => {
+      const d = pllRectUnionPath(pllInsetRects(block.rects, PLL_GEOM.blockInset));
+      const sides = block.runs.map((r) => r.side).join(' ');
+      const lens = block.runs.map((r) => r.len).join(' ');
+      return `<g class="pll-block" data-kind="${block.kind}" data-sides="${sides}" data-lens="${lens}">
+        <path class="pll-block-casing" d="${d}" fill="none" stroke="${PLL_GEOM.outlineCasing}" stroke-opacity="0.82" stroke-width="${PLL_GEOM.blockCasing}" stroke-linecap="round" stroke-linejoin="round"/>
+        <path class="pll-block-outline" d="${d}" fill="none" stroke="${PLL_GEOM.outlineLight}" stroke-width="${PLL_GEOM.blockOutline}" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>`;
+    }).join('');
+    parts.push(`<g class="pll-blocks">${blocks}</g>`);
+  }
+  if (model.headlights.length) {
+    const heads = model.headlights.map(({ side, code }) => {
+      const l = pllHeadlightLine(side);
+      const geom = `x1="${l.x1}" y1="${l.y1}" x2="${l.x2}" y2="${l.y2}" stroke-linecap="round" stroke-dasharray="${PLL_GEOM.headDash}"`;
+      return `<g class="pll-headlight" data-side="${side}" data-code="${code}">
+        <line class="pll-headlight-casing" ${geom} stroke="${PLL_GEOM.outlineCasing}" stroke-opacity="0.72" stroke-width="${PLL_GEOM.blockCasing}"/>
+        <line class="pll-headlight-line" ${geom} stroke="${PLL_GEOM.outlineLight}" stroke-width="${PLL_GEOM.headWidth}"/>
+      </g>`;
+    }).join('');
+    parts.push(`<g class="pll-headlights">${heads}</g>`);
+  }
+  return parts.join('');
+}
+
+function pllIconSvg(item, startCube, options = {}) {
+  const mode = PLL_ICON_MODES.includes(options.pllMode) ? options.pllMode : 'blocks';
+  const palette = options.palette && typeof options.palette === 'object' ? options.palette : null;
   const facelets = startCube ? startCube.toFacelets() : null;
   const strips = facelets ? pllSideStrips(facelets) : { top: [], right: [], bottom: [], left: [] };
-  const arrowList = pllArrows(startCube);
+  const arrowList = mode === 'blocks' ? [] : pllArrows(startCube);
+  const softArrows = mode === 'both';
+  const showCues = mode === 'blocks' || mode === 'both';
+  const mutedTop = showCues;
   const safeId = String(item.id).replace(/[^a-z0-9]/gi, '');
   const markerId = `pll-arrow-${safeId}`;
   const gapMaskId = `pll-gap-${safeId}`;
   const parts = [];
 
-  // Top face 3×3 (20..76, cells 18 + 1 gap, centres 29/48/67) + slim side strips.
-  const cell = 18;
-  const gap = 1;
-  const faceOrigin = 20;
+  // Top face 3×3 (20..76, cells 18 + 1 gap, centres 29/48/67).
+  const { origin: faceOrigin, cell, gap } = PLL_GEOM;
+  const topColor = mutedTop
+    ? mixHexLocal(pllPaletteColor('U', palette), PLL_GEOM.mutedTop, 0.54)
+    : pllPaletteColor('U', palette);
+  const topExtra = mutedTop
+    ? 'class="pll-top-cell is-muted" stroke="#0D1013" stroke-width="0.9"'
+    : 'class="pll-top-cell"';
   for (let i = 0; i < 9; i++) {
     const r = Math.floor(i / 3);
     const c = i % 3;
-    const code = facelets ? facelets[i] : 'U';
     parts.push(roundedCell(faceOrigin + c * (cell + gap), faceOrigin + r * (cell + gap), cell, cell,
-      faceColorHex(code), 'class="pll-top-cell"'));
+      topColor, topExtra, mutedTop ? 2.6 : 3.2));
   }
   if (facelets) {
-    const stripCell = 18;
-    const stripGap = 0.7;
-    // Back (top strip), left→right
-    strips.top.forEach((code, c) => {
-      parts.push(`<rect x="${(20 + c * (stripCell + stripGap)).toFixed(2)}" y="13" width="${stripCell}" height="5.6" rx="1.4" fill="${faceColorHex(code)}"/>`);
-    });
-    // Front (bottom strip), left→right
-    strips.bottom.forEach((code, c) => {
-      parts.push(`<rect x="${(20 + c * (stripCell + stripGap)).toFixed(2)}" y="77.4" width="${stripCell}" height="5.6" rx="1.4" fill="${faceColorHex(code)}"/>`);
-    });
-    // Right strip, top→bottom
-    strips.right.forEach((code, r) => {
-      parts.push(`<rect x="77.4" y="${(20 + r * (stripCell + stripGap)).toFixed(2)}" width="5.6" height="${stripCell}" rx="1.4" fill="${faceColorHex(code)}"/>`);
-    });
-    // Left strip, top→bottom
-    strips.left.forEach((code, r) => {
-      parts.push(`<rect x="13" y="${(20 + r * (stripCell + stripGap)).toFixed(2)}" width="5.6" height="${stripCell}" rx="1.4" fill="${faceColorHex(code)}"/>`);
-    });
+    const stripStroke = showCues
+      ? 'stroke="#0D1013" stroke-opacity="0.3" stroke-width="0.55"'
+      : '';
+    const stripSide = (side, codes) => {
+      codes.forEach((code, idx) => {
+        const r = pllStripRect(side, idx);
+        parts.push(`<rect class="pll-side-strip" data-side="${side}" data-index="${idx}" x="${r.x.toFixed(2)}" y="${r.y.toFixed(2)}" width="${r.w.toFixed(2)}" height="${r.h.toFixed(2)}" rx="1.8" fill="${pllPaletteColor(code, palette)}" ${stripStroke}/>`);
+      });
+    };
+    stripSide('top', strips.top);
+    stripSide('bottom', strips.bottom);
+    stripSide('right', strips.right);
+    stripSide('left', strips.left);
+    if (showCues) parts.push(pllBlockOverlaySvg(strips));
   }
 
   if (arrowList.length) {
@@ -308,9 +664,14 @@ function pllIconSvg(item, startCube) {
       const c = i % 3;
       maskCells.push(`<rect x="${faceOrigin + c * (cell + gap)}" y="${faceOrigin + r * (cell + gap)}" width="${cell}" height="${cell}" rx="3.2" fill="#000"/>`);
     }
+    const headLen = softArrows ? 6.2 : PLL_HEAD_LEN;
+    const headPath = softArrows ? 'M0.6 2.2 L9.8 5 L0.6 7.8 Z' : 'M0 1 L10 5 L0 9 Z';
+    const haloWidth = softArrows ? 2.6 : PLL_HALO_WIDTH;
+    const haloOpacity = softArrows ? '0.55' : '0.85';
+    const strokeWidth = softArrows ? 1.5 : PLL_STROKE;
     const defs = `<defs>
-      <marker id="${markerId}" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="${PLL_HEAD_LEN}" markerHeight="${PLL_HEAD_LEN}" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
-        <path d="M0 1 L10 5 L0 9 Z" fill="${PLL_INK}"/>
+      <marker id="${markerId}" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="${headLen}" markerHeight="${headLen}" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+        <path d="${headPath}" fill="${PLL_INK}"/>
       </marker>
       <mask id="${gapMaskId}" maskUnits="userSpaceOnUse" x="20" y="20" width="56" height="56">
         <rect x="20" y="20" width="56" height="56" fill="#fff"/>
@@ -320,17 +681,17 @@ function pllIconSvg(item, startCube) {
     const shapes = arrowList.map(pllArrowPath);
     // Subtle light halo clipped to the dark gaps only, so the dark shaft stays
     // visible while crossing the 1-unit grid gaps.
-    const halo = shapes.map((shape) => `<path d="${shape.d}" class="pll-arrow-halo" fill="none" stroke="${PLL_HALO}" stroke-opacity="0.85" stroke-width="${PLL_HALO_WIDTH}" stroke-linecap="round" mask="url(#${gapMaskId})"/>`).join('');
+    const halo = shapes.map((shape) => `<path d="${shape.d}" class="pll-arrow-halo" fill="none" stroke="${PLL_HALO}" stroke-opacity="${haloOpacity}" stroke-width="${haloWidth}" stroke-linecap="round" mask="url(#${gapMaskId})"/>`).join('');
     const lines = shapes.map((shape, i) => {
       const arrow = arrowList[i];
       const markers = `${shape.markerStart ? ` marker-start="url(#${markerId})"` : ''}${shape.markerEnd ? ` marker-end="url(#${markerId})"` : ''}`;
-      return `<path d="${shape.d}" class="pll-arrow" data-kind="${arrow.kind}" data-from="${arrow.from[0]},${arrow.from[1]}" data-to="${arrow.to[0]},${arrow.to[1]}" data-both="${arrow.both ? 'true' : 'false'}" fill="none" stroke="${PLL_INK}" stroke-width="${PLL_STROKE}" stroke-linecap="round" stroke-linejoin="round"${markers}/>`;
+      return `<path d="${shape.d}" class="pll-arrow" data-kind="${arrow.kind}" data-from="${arrow.from[0]},${arrow.from[1]}" data-to="${arrow.to[0]},${arrow.to[1]}" data-both="${arrow.both ? 'true' : 'false'}" fill="none" stroke="${PLL_INK}" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${markers}/>`;
     }).join('');
-    parts.push(`<g class="pll-arrows">${defs}${halo}${lines}</g>`);
+    parts.push(`<g class="pll-arrows${softArrows ? ' is-soft' : ''}"${softArrows ? ' opacity="0.55"' : ''}>${defs}${halo}${lines}</g>`);
   }
 
-  return `<svg class="case-svg case-svg-pll" viewBox="0 0 96 96" role="img" aria-hidden="true" focusable="false">
-    <rect x="11" y="11" width="74" height="74" rx="8" fill="#111417" stroke="#262C32" stroke-width="1"/>
+  return `<svg class="case-svg case-svg-pll" data-pll-mode="${mode}" viewBox="0 0 96 96" role="img" aria-hidden="true" focusable="false">
+    <rect x="11" y="11" width="74" height="74" rx="8" fill="${PLL_GEOM.frameFill}" stroke="${PLL_GEOM.frameStroke}" stroke-width="1"/>
     ${parts.join('')}
   </svg>`;
 }
@@ -404,15 +765,25 @@ function f2lIconSvg(startCube) {
  * Render a cached SVG icon for a case.
  * @param {'f2l'|'oll'|'pll'} stage
  * @param {object} item library case
+ * @param {{pllMode?: 'blocks'|'both'|'arrows', palette?: object}} [options]
  */
-export function CaseSvgIcon(stage, item) {
-  const key = `${stage}:${item.id}`;
+export function CaseSvgIcon(stage, item, options = {}) {
+  const pllMode = stage === 'pll' && PLL_ICON_MODES.includes(options.pllMode) ? options.pllMode : 'blocks';
+  const palette = options.palette && typeof options.palette === 'object' ? options.palette : null;
+  let key = `${stage}:${item.id}`;
+  if (stage === 'pll') {
+    const paletteKey = palette
+      ? ['U', 'D', 'F', 'B', 'L', 'R'].map((face) => pllPaletteColor(face, palette).toUpperCase()).join(',')
+      : 'default';
+    key = `${stage}:${item.id}:${pllMode}:${paletteKey}`;
+  }
   if (iconCache.has(key)) return iconCache.get(key);
   const startCube = stage === 'pll' ? canonicalPllCube(item) : caseStartCube(item);
   let svg;
   if (stage === 'oll') svg = ollIconSvg(startCube);
-  else if (stage === 'pll') svg = pllIconSvg(item, startCube);
+  else if (stage === 'pll') svg = pllIconSvg(item, startCube, { pllMode, palette });
   else svg = f2lIconSvg(startCube);
+  if (iconCache.size > 600) iconCache.clear();
   iconCache.set(key, svg);
   return svg;
 }

@@ -30,7 +30,7 @@ const AA = LIBRARY_STAGE_BY_KEY.pll.cases.find((c) => c.id === 'Aa');
 // ------------------------------------------------------------ pure defaults
 {
   const d = defaultPreferences();
-  eq(d, { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, dejaVuScrambles: true }, 'default preferences');
+  eq(d, { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, pllIconMode: 'blocks', dejaVuScrambles: true, autoNewScramble: true }, 'default preferences');
   ok(d !== defaultPreferences(), 'defaultPreferences returns a fresh object');
   d.libraryPreview.enabled = false;
   eq(defaultPreferences().libraryPreview.enabled, true, 'mutating one default does not affect the next');
@@ -38,25 +38,25 @@ const AA = LIBRARY_STAGE_BY_KEY.pll.cases.find((c) => c.id === 'Aa');
   eq(DEFAULT_PREFERENCES.libraryPreview.motion, 'tilt', 'default motion is cursor tilt');
 
   for (const bad of [null, undefined, 'nope', 42, [], true]) {
-    eq(sanitizePreferences(bad), { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, dejaVuScrambles: true }, `sanitize ${String(bad)}`);
+    eq(sanitizePreferences(bad), { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, pllIconMode: 'blocks', dejaVuScrambles: true, autoNewScramble: true }, `sanitize ${String(bad)}`);
   }
-  eq(sanitizePreferences({ libraryPreview: null, reduceMotion: 'yes' }), { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, dejaVuScrambles: true }, 'invalid nested values fall back');
+  eq(sanitizePreferences({ libraryPreview: null, reduceMotion: 'yes' }), { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, pllIconMode: 'blocks', dejaVuScrambles: true, autoNewScramble: true }, 'invalid nested values fall back');
   eq(
     sanitizePreferences({ libraryPreview: { enabled: false, motion: 'static' }, reduceMotion: true }),
-    { version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: true, dejaVuScrambles: true },
+    { version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: true, pllIconMode: 'blocks', dejaVuScrambles: true, autoNewScramble: true },
     'valid preferences round-trip',
   );
   eq(
-    sanitizePreferences({ version: 1, libraryPreview: { enabled: false, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: true, dejaVuScrambles: true }),
-    { version: 1, libraryPreview: { enabled: false, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: true, dejaVuScrambles: true },
+    sanitizePreferences({ version: 1, libraryPreview: { enabled: false, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: true, pllIconMode: 'blocks', dejaVuScrambles: true, autoNewScramble: true }),
+    { version: 1, libraryPreview: { enabled: false, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: true, pllIconMode: 'blocks', dejaVuScrambles: true, autoNewScramble: true },
     'cursor tilt round-trips',
   );
-  eq(sanitizePreferences({ libraryPreview: { enabled: 0, motion: 'spin' } }), { version: 1, libraryPreview: { enabled: false, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, dejaVuScrambles: true }, 'enabled coerces, bad motion resets tilt');
-  eq(sanitizePreferences({ libraryPreview: { enabled: 'yes', motion: 'STATIC' } }), { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, dejaVuScrambles: true }, 'motion is case-sensitive enum');
+  eq(sanitizePreferences({ libraryPreview: { enabled: 0, motion: 'spin' } }), { version: 1, libraryPreview: { enabled: false, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, pllIconMode: 'blocks', dejaVuScrambles: true, autoNewScramble: true }, 'enabled coerces, bad motion resets tilt');
+  eq(sanitizePreferences({ libraryPreview: { enabled: 'yes', motion: 'STATIC' } }), { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, pllIconMode: 'blocks', dejaVuScrambles: true, autoNewScramble: true }, 'motion is case-sensitive enum');
   // Legacy saved values: the old autonomous 'rotate' sway migrates to cursor tilt.
   eq(
     sanitizePreferences({ libraryPreview: { enabled: true, motion: 'rotate' }, reduceMotion: false }),
-    { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, dejaVuScrambles: true },
+    { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, pllIconMode: 'blocks', dejaVuScrambles: true, autoNewScramble: true },
     'legacy rotate motion migrates to cursor tilt',
   );
   eq(DEFAULT_PREFERENCES.cubeStyle, 'stickered', 'default cube style is stickered');
@@ -68,6 +68,16 @@ const AA = LIBRARY_STAGE_BY_KEY.pll.cases.find((c) => c.id === 'Aa');
   eq(sanitizePreferences({ cubeStyle: 'STICKERLESS' }).cubeStyle, 'stickered', 'cube style is a case-sensitive enum');
   eq(sanitizePreferences({ cubeStyle: 'glass' }).cubeStyle, 'stickered', 'unknown cube style falls back to stickered');
   eq(sanitizePreferences({ cubeStyle: null }).cubeStyle, 'stickered', 'null cube style falls back to stickered');
+  eq(DEFAULT_PREFERENCES.pllIconMode, 'blocks', 'PLL diagram mode defaults to blocks');
+  eq(sanitizePreferences({ pllIconMode: 'both' }).pllIconMode, 'both', 'pllIconMode both round-trips');
+  eq(sanitizePreferences({ pllIconMode: 'arrows' }).pllIconMode, 'arrows', 'pllIconMode arrows round-trips');
+  eq(sanitizePreferences({ pllIconMode: 'BOTH' }).pllIconMode, 'blocks', 'pllIconMode is a case-sensitive enum');
+  eq(sanitizePreferences({ pllIconMode: null }).pllIconMode, 'blocks', 'null pllIconMode falls back to blocks');
+  eq(DEFAULT_PREFERENCES.autoNewScramble, true, 'auto-new scramble defaults on');
+  eq(sanitizePreferences({}).autoNewScramble, true, 'missing autoNewScramble defaults on');
+  eq(sanitizePreferences({ autoNewScramble: false }).autoNewScramble, false, 'autoNewScramble can be turned off');
+  eq(sanitizePreferences({ autoNewScramble: 0 }).autoNewScramble, false, 'falsy stored autoNewScramble turns off');
+  eq(sanitizePreferences({ autoNewScramble: 'yes' }).autoNewScramble, true, 'truthy autoNewScramble turns on');
 }
 
 // ----------------------------------------------------- pointer tilt mapping
@@ -114,7 +124,7 @@ try {
   // Tauri bridge: file exists -> read stored value, loaded flag flips.
   {
     const legacy = makeLocalStorage({ 'cubesolver.preferences.v1': JSON.stringify({ libraryPreview: { enabled: true, motion: 'tilt' } }) });
-    const store = new Map([['prefs', JSON.stringify({ version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: true, dejaVuScrambles: true })]]);
+    const store = new Map([['prefs', JSON.stringify({ version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: true, pllIconMode: 'blocks', dejaVuScrambles: true, autoNewScramble: true })]]);
     const saves = [];
     setGlobal('localStorage', legacy);
     setGlobal('window', {
@@ -127,7 +137,7 @@ try {
     eq(m.isLoaded(), false, 'not loaded before read');
     eq(m.preferencesLoaded(), false, 'preferencesLoaded alias before read');
     const loaded = await m.loadPreferences();
-    eq(loaded, { version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: true, dejaVuScrambles: true }, 'loads existing userData preferences');
+    eq(loaded, { version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: true, pllIconMode: 'blocks', dejaVuScrambles: true, autoNewScramble: true }, 'loads existing userData preferences');
     eq(m.isLoaded(), true, 'loaded after read');
     ok(await m.loadPreferences() === loaded, 'cached after first read');
     eq(legacy.map.has('cubesolver.preferences.v1'), false, 'existing userData file drops stale legacy key');
@@ -135,7 +145,7 @@ try {
     const res = await m.savePreferences({ libraryPreview: { enabled: true, motion: 'bogus' }, reduceMotion: 1 });
     eq(res, { ok: true }, 'save resolves ok');
     eq(saves.length, 1, 'bridge save called once');
-    eq(saves[0], { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, dejaVuScrambles: true }, 'save sends sanitized preferences');
+    eq(saves[0], { version: 1, libraryPreview: { enabled: true, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: false, pllIconMode: 'blocks', dejaVuScrambles: true, autoNewScramble: true }, 'save sends sanitized preferences');
     eq(await m.loadPreferences(), saves[0], 'cache reflects save');
   }
 
@@ -153,7 +163,7 @@ try {
       },
     });
     const m = await freshStore('bridge-first-run');
-    const expected = { version: 1, libraryPreview: { enabled: false, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: true, dejaVuScrambles: true };
+    const expected = { version: 1, libraryPreview: { enabled: false, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: true, pllIconMode: 'blocks', dejaVuScrambles: true, autoNewScramble: true };
     eq(await m.loadPreferences(), expected, 'first run adopts localStorage and migrates legacy rotate');
     eq(saved, [expected], 'migration writes cleaned value to userData once');
     eq(legacy.map.has('cubesolver.preferences.v1'), false, 'legacy key removed after successful migration');
@@ -227,7 +237,7 @@ try {
     const res = await m.savePreferences({ libraryPreview: { enabled: false, motion: 'static' } });
     eq(res, { ok: true }, 'browser save ok');
     const stored = JSON.parse(globalThis.localStorage.getItem('cubesolver.preferences.v1'));
-    eq(stored, { version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: false, dejaVuScrambles: true }, 'browser save stored');
+    eq(stored, { version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: false, pllIconMode: 'blocks', dejaVuScrambles: true, autoNewScramble: true }, 'browser save stored');
   }
 
   // Save called while the initial read is still in flight waits for it and wins.
@@ -259,7 +269,7 @@ try {
 
 // ----------------------------------------------------- Settings Appearance UI
 {
-  const custom = { version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: true, dejaVuScrambles: true };
+  const custom = { version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: true, pllIconMode: 'blocks', dejaVuScrambles: true, autoNewScramble: true };
   const html = renderSettingsForm(defaultSettings(), custom);
   ok(html.includes('<h3>Appearance</h3>'), 'Appearance section rendered');
   ok(html.includes('3D hover preview on OLL / PLL'), 'preview toggle title');
@@ -305,7 +315,12 @@ try {
       ];
     },
   };
-  eq(readPreferencesForm(fakeForm, custom), { version: 1, libraryPreview: { enabled: true, motion: 'static' }, cubeStyle: 'stickerless', reduceMotion: true, dejaVuScrambles: false }, 'readPreferencesForm maps form controls');
+  eq(readPreferencesForm(fakeForm, custom), { version: 1, libraryPreview: { enabled: true, motion: 'static' }, cubeStyle: 'stickerless', reduceMotion: true, pllIconMode: 'blocks', dejaVuScrambles: false, autoNewScramble: true }, 'readPreferencesForm maps form controls');
+  const autoOffForm = {
+    querySelectorAll: () => [{ dataset: { pref: 'autoNewScramble' }, checked: false }],
+  };
+  eq(readPreferencesForm(autoOffForm, custom).autoNewScramble, false, 'readPreferencesForm maps auto-new scramble off');
+  eq(readPreferencesForm({ querySelectorAll: () => [{ dataset: { pref: 'autoNewScramble' }, checked: true }] }, custom).autoNewScramble, true, 'readPreferencesForm maps auto-new scramble on');
   const tiltForm = {
     querySelectorAll: () => [{ dataset: { pref: 'libraryPreview.motion' }, value: 'tilt' }],
   };
@@ -318,8 +333,8 @@ try {
   const partialForm = {
     querySelectorAll: () => [{ dataset: { pref: 'libraryPreview.motion' }, value: 'weird' }],
   };
-  const base = { version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: true, dejaVuScrambles: true };
-  eq(readPreferencesForm(partialForm, base), { version: 1, libraryPreview: { enabled: false, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: true, dejaVuScrambles: true }, 'missing controls keep base, bad select sanitized');
+  const base = { version: 1, libraryPreview: { enabled: false, motion: 'static' }, cubeStyle: 'stickered', reduceMotion: true, pllIconMode: 'blocks', dejaVuScrambles: true, autoNewScramble: true };
+  eq(readPreferencesForm(partialForm, base), { version: 1, libraryPreview: { enabled: false, motion: 'tilt' }, cubeStyle: 'stickered', reduceMotion: true, pllIconMode: 'blocks', dejaVuScrambles: true, autoNewScramble: true }, 'missing controls keep base, bad select sanitized');
   eq(readPreferencesForm(partialForm, { ...base, cubeStyle: 'stickerless' }).cubeStyle, 'stickerless', 'missing cube style control keeps base');
   eq(base.libraryPreview.motion, 'static', 'readPreferencesForm does not mutate base');
 
@@ -335,6 +350,13 @@ try {
   ok(onTimerToggle && onTimerToggle.includes('checked'), 'throwback toggle on by default');
   ok(timerOnHtml.includes('data-settings-label="Timer"'), 'panels carry a search group label');
   ok(timerOnHtml.indexOf('data-pref="dejaVuScrambles"') < timerOnHtml.indexOf('data-settings-panel="audio"'), 'throwback toggle lives in the Timer panel');
+  ok(timerOnHtml.includes('Auto-new scramble'), 'auto-new scramble toggle is labelled');
+  const autoToggle = timerOnHtml.match(/<input[^>]*data-pref="autoNewScramble"[^>]*>/)?.[0] || '';
+  ok(autoToggle && autoToggle.includes('checked'), 'auto-new scramble defaults on in Timer panel');
+  ok(timerOnHtml.indexOf('data-pref="autoNewScramble"') < timerOnHtml.indexOf('data-settings-panel="audio"'), 'auto-new scramble toggle lives in the Timer panel');
+  const timerNoAutoHtml = renderSettingsForm(defaultSettings(), { ...custom, autoNewScramble: false });
+  const autoOffToggle = timerNoAutoHtml.match(/<input[^>]*data-pref="autoNewScramble"[^>]*>/)?.[0] || '';
+  ok(autoOffToggle && !autoOffToggle.includes('checked'), 'auto-new scramble toggle unchecked when off');
 
   // Settings search helpers (accent folding, token matching, no-form no-op).
   eq(settingsSearchTokens('  Déjà   THROWBACK '), ['deja', 'throwback'], 'search tokenizes and folds accents');

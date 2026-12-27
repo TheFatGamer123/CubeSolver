@@ -41,8 +41,9 @@
   flex-wrap: wrap; margin-bottom: 16px;
 }
 .alg-head-copy { flex: 1 1 420px; min-width: 0; }
-.alg-title { margin: 6px 0 0; font-size: 25px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.15; color: var(--text); }
-.alg-sub { margin: 8px 0 0; max-width: 740px; font-size: 12.5px; line-height: 1.6; color: var(--muted); }
+.alg-title { margin: 6px 0 0; font-size: 25px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.15; color: var(--fg-on-bg); }
+.alg-sub { margin: 8px 0 0; max-width: 740px; font-size: 12.5px; line-height: 1.6; color: var(--fg-on-bg-muted); }
+.alg-head .eyebrow { color: var(--fg-on-bg-subtle); }
 
 .alg-progress {
   flex: 0 0 236px; max-width: 100%;
@@ -68,6 +69,19 @@
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border-soft);
 }
+/* On light wallpapers the dark sticky filter bar becomes a rounded card that
+   matches the category panels below. The horizontal padding aligns the tabs
+   with the category headers and keeps the active green tab indicator well
+   inside the curved left edge. Default dark tone keeps the full-bleed bar. */
+@media (min-width: 861px) {
+  [data-bg-tone="light"] .alg-toolbar {
+    margin: 0;
+    padding: 6px 14px 8px;
+    border: 1px solid var(--border-soft);
+    border-radius: 16px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+  }
+}
 
 .alg-tabs { position: relative; display: inline-flex; align-items: stretch; gap: 2px; flex: 0 0 auto; }
 .alg-tab {
@@ -79,8 +93,8 @@
 }
 .alg-tab:hover { color: var(--text); background: rgba(255, 255, 255, 0.035); }
 .alg-tab.is-active { color: var(--text); }
-.alg-tab-count { font-size: 10px; font-weight: 600; color: var(--muted-2); font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
-.alg-tab.is-active .alg-tab-count { color: var(--muted); }
+.alg-tab-count { font-size: 10px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
+.alg-tab.is-active .alg-tab-count { color: var(--text-soft); }
 .alg-tab-indicator {
   position: absolute; left: 0; bottom: 0; height: 2px; width: 0;
   border-radius: 99px; background: var(--accent);
@@ -116,6 +130,61 @@
   height: 34px; padding: 3px; border-radius: 9px;
   background: var(--card-2); border: 1px solid var(--border-soft);
 }
+.pll-modes {
+  flex: 0 0 auto;
+  display: inline-flex; align-items: center; gap: 2px;
+  height: 34px; padding: 3px; border-radius: 9px;
+  background: var(--card-2); border: 1px solid var(--border-soft);
+}
+.pll-modes[hidden] { display: none; }
+.pll-mode-btn { padding: 0 9px; font-size: 11px; }
+/* PLL symbol legend: a compact ? button beside the diagram-mode toggle and
+   an opaque dark popover anchored beneath it, right-aligned so it stays
+   on-screen. Matte --card surface matches the category/case cards; 420px
+   gives the legend copy room to read without orphan words, and the layered
+   shadow + dark edge ring lift it off the dark category/case cards below. */
+.pll-legend { position: relative; display: inline-flex; flex: 0 0 auto; margin-left: -4px; }
+.pll-legend[hidden] { display: none; }
+.pll-legend-btn {
+  display: inline-grid; place-items: center;
+  width: 34px; height: 34px; padding: 0;
+  border-radius: 9px; border: 1px solid var(--border-soft);
+  background: var(--card-2); color: var(--muted);
+  cursor: pointer;
+  transition: background-color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+.pll-legend-btn svg { display: block; width: 17px; height: 17px; }
+.pll-legend-btn:hover { background: var(--elev); border-color: var(--border); color: var(--text); }
+.pll-legend-btn.is-active { background: var(--elev); border-color: var(--accent-line); color: var(--accent); }
+.pll-legend-pop {
+  position: absolute; top: calc(100% + 10px); right: 0; z-index: 60;
+  width: 420px; max-width: calc(100vw - 24px);
+  padding: 13px 14px 12px;
+  border: 1px solid var(--border-strong); border-radius: 14px;
+  background: var(--card);
+  box-shadow: 0 26px 64px rgba(0, 0, 0, 0.74), 0 10px 26px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(0, 0, 0, 0.62);
+  color: var(--text); font-size: 11.5px; line-height: 1.45;
+  text-align: left; white-space: normal; cursor: default;
+}
+.pll-legend-pop[hidden] { display: none; }
+.pll-legend-head { display: flex; flex-direction: column; gap: 2px; padding-bottom: 9px; border-bottom: 1px solid var(--border-soft); }
+.pll-legend-head strong { font-size: 12.5px; font-weight: 700; letter-spacing: -0.005em; color: var(--text); }
+.pll-legend-head span { font-size: 10.5px; line-height: 1.45; color: var(--muted); }
+.pll-legend-list { list-style: none; margin: 0; padding: 0; }
+.pll-legend-row { display: grid; grid-template-columns: 56px minmax(0, 1fr); align-items: center; gap: 11px; padding: 6px 0; }
+.pll-legend-row + .pll-legend-row { border-top: 1px solid var(--border-soft); }
+.pll-legend-swatch { display: block; width: 56px; height: 36px; flex: 0 0 auto; overflow: visible; }
+.pll-legend-copy { min-width: 0; }
+.pll-legend-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 7px; }
+.pll-legend-title strong { font-size: 12px; font-weight: 650; letter-spacing: -0.005em; color: var(--text); }
+.pll-legend-tag {
+  padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border-soft);
+  background: var(--inset); color: var(--text-soft);
+  font-size: 9.5px; font-weight: 600; line-height: 1.45; letter-spacing: 0.01em; white-space: nowrap;
+}
+.pll-legend-desc { margin: 2px 0 0; font-size: 10.5px; line-height: 1.45; color: var(--muted); text-wrap: balance; }
+.pll-legend-foot { margin: 0; padding-top: 9px; border-top: 1px solid var(--border-soft); font-size: 10.5px; line-height: 1.5; color: var(--muted); }
+.pll-legend-foot code { padding: 1px 4px; border-radius: 4px; background: var(--inset); border: 1px solid var(--border-soft); color: var(--text-soft); font-family: var(--mono); font-size: 9.5px; }
 .alg-filter-btn {
   height: 26px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent;
   color: var(--muted); font-size: 11.5px; font-weight: 600; white-space: nowrap; cursor: pointer;
@@ -123,7 +192,7 @@
 }
 .alg-filter-btn:hover { color: var(--text); }
 .alg-filter-btn.is-active { background: var(--elev); color: var(--text); box-shadow: inset 0 0 0 1px var(--border); }
-.alg-count { flex: 0 0 auto; padding-left: 2px; font-size: 11px; color: var(--muted-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.alg-count { flex: 0 0 auto; padding-left: 2px; font-size: 11px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 .alg-cats { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .alg-cats.is-stage-enter { animation: alg-stage-in 180ms cubic-bezier(0.16, 1, 0.3, 1); }
@@ -131,7 +200,9 @@
   from { opacity: 0; transform: translate3d(0, -6px, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
-.alg-cat { border: 1px solid var(--border-soft); border-radius: 13px; background: color-mix(in srgb, var(--card) 55%, transparent); overflow: clip; }
+/* Category accordions paint an opaque dark surface (matching the filter bar)
+   so a light custom wallpaper can never bleed through and muddy the container. */
+.alg-cat { border: 1px solid var(--border-soft); border-radius: 13px; background: var(--card-2); overflow: clip; }
 .alg-cat-toggle {
   width: 100%; display: flex; align-items: center; gap: 9px;
   padding: 11px 14px; border: 0; background: transparent; color: var(--text);
@@ -146,7 +217,7 @@
   padding: 1px 7px; border-radius: 999px; background: var(--inset); border: 1px solid var(--border-soft);
   font-size: 10.5px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap;
 }
-.alg-cat-learned { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--muted-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.alg-cat-learned { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .alg-cat-learned.is-complete { color: var(--accent); }
 .alg-cat-check { font-size: 10px; line-height: 1; color: var(--accent); }
 .alg-cat-body { padding: 0 14px 14px; }
@@ -181,6 +252,15 @@
   color: var(--text); line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .case-card:hover .case-card-title { color: var(--text); }
+.case-card-cue {
+  max-width: 100%; margin-top: -3px;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  min-height: 2.6em; max-height: 2.6em; overflow: hidden;
+  font-size: 10px; font-weight: 500; line-height: 1.3; letter-spacing: 0.001em;
+  color: var(--muted); text-wrap: balance;
+  transition: color var(--t-fast) var(--ease-out);
+}
+.case-card:hover .case-card-cue { color: var(--text-soft); }
 .case-card-nick {
   max-width: 100%; margin-top: -4px;
   font-size: 10.5px; font-weight: 650; line-height: 1.25; letter-spacing: 0.005em;
@@ -283,7 +363,7 @@
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   overflow: hidden; margin-top: 1px;
   font-family: var(--mono); font-size: 10px; line-height: 1.45;
-  color: var(--muted-2); overflow-wrap: anywhere;
+  color: var(--muted); overflow-wrap: anywhere;
 }
 .case-hover-subgroup[hidden],
 .case-hover-alg[hidden] { display: none !important; }
@@ -304,16 +384,18 @@ html.reduce-motion .case-card:hover { transform: none; }
   display: flex; flex-direction: column; align-items: center; gap: 7px;
   margin-top: 12px; padding: 46px 16px; text-align: center;
   border: 1px dashed var(--border); border-radius: 14px;
-  color: var(--muted); font-size: 12.5px;
+  color: var(--fg-on-bg-muted); font-size: 12.5px;
 }
-.alg-empty strong { font-size: 15px; font-weight: 650; color: var(--text); }
+.alg-empty strong { font-size: 15px; font-weight: 650; color: var(--fg-on-bg); }
 .alg-empty div { margin-top: 6px; }
 
 .alg-credit {
   margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--border-soft);
-  font-size: 10.5px; line-height: 1.6; color: var(--muted-2);
+  font-size: 10.5px; line-height: 1.6; color: var(--fg-on-bg-subtle);
 }
-.alg-credit a { color: var(--accent); text-decoration: none; }
+[data-bg-tone] .alg-credit { border-top-color: var(--divider-on-bg); }
+[data-bg-tone] .alg-empty { border-color: var(--divider-on-bg); }
+.alg-credit a { color: var(--fg-on-bg-link); text-decoration: none; }
 .alg-credit a:hover { text-decoration: underline; }
 
 /* -------------------------------------------------------------- follow-along */
@@ -322,9 +404,9 @@ html.reduce-motion .case-card:hover { transform: none; }
 .follow-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
 .follow-back { gap: 6px; }
 .follow-back svg { width: 14px; height: 14px; }
-.follow-crumb { display: inline-flex; align-items: center; gap: 7px; min-width: 0; font-size: 11.5px; color: var(--muted); }
-.follow-crumb-stage { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); }
-.follow-crumb-sep { color: var(--muted-2); }
+.follow-crumb { display: inline-flex; align-items: center; gap: 7px; min-width: 0; font-size: 11.5px; color: var(--fg-on-bg-muted); }
+.follow-crumb-stage { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--fg-on-bg-link); }
+.follow-crumb-sep { color: var(--fg-on-bg-subtle); }
 .follow-learned { gap: 6px; }
 .follow-learned-check { display: inline-grid; place-items: center; width: 14px; height: 14px; }
 .follow-learned-check svg { width: 14px; height: 14px; }
@@ -334,7 +416,47 @@ html.reduce-motion .case-card:hover { transform: none; }
   55% { transform: scale(1.18); }
   100% { transform: scale(1); }
 }
-.follow-learned.is-learned { color: var(--text); border-color: var(--accent-border); background: var(--accent-soft); }
+.follow-learned.is-learned {
+  color: var(--fg-on-bg);
+  border-color: color-mix(in srgb, var(--fg-on-bg-accent) 48%, transparent);
+  background: color-mix(in srgb, var(--fg-on-bg-accent) 12%, transparent);
+}
+/* Follow-along top buttons float over the page background, so they use the
+   same tone-scoped translucent pills as the Timer/Trainer floating controls. */
+[data-bg-tone="light"] .follow-back,
+[data-bg-tone="light"] .follow-learned {
+  border-color: rgba(11, 15, 18, 0.22);
+  background: rgba(255, 255, 255, 0.36);
+  color: var(--fg-on-bg-muted);
+}
+[data-bg-tone="dark"] .follow-back,
+[data-bg-tone="dark"] .follow-learned {
+  border-color: color-mix(in srgb, var(--fg-on-bg) 24%, transparent);
+  background: rgba(10, 12, 14, 0.38);
+  color: var(--fg-on-bg-muted);
+}
+[data-bg-tone="light"] .follow-back:hover,
+[data-bg-tone="light"] .follow-learned:not(.is-learned):hover {
+  color: var(--fg-on-bg);
+  border-color: color-mix(in srgb, var(--fg-on-bg) 36%, transparent);
+  background: rgba(11, 15, 18, 0.08);
+}
+[data-bg-tone="dark"] .follow-back:hover,
+[data-bg-tone="dark"] .follow-learned:not(.is-learned):hover {
+  color: var(--fg-on-bg);
+  border-color: color-mix(in srgb, var(--fg-on-bg) 38%, transparent);
+  background: rgba(243, 244, 246, 0.12);
+}
+[data-bg-tone="light"] .follow-learned.is-learned {
+  color: var(--fg-on-bg-accent);
+  border-color: color-mix(in srgb, var(--fg-on-bg-accent) 58%, transparent);
+  background: color-mix(in srgb, var(--fg-on-bg-accent) 11%, rgba(255, 255, 255, 0.42));
+}
+[data-bg-tone="dark"] .follow-learned.is-learned {
+  color: var(--fg-on-bg-accent);
+  border-color: color-mix(in srgb, var(--fg-on-bg-accent) 58%, transparent);
+  background: color-mix(in srgb, var(--fg-on-bg-accent) 15%, rgba(10, 12, 14, 0.42));
+}
 
 .follow-grid { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr); gap: 14px; align-items: start; }
 .follow-stage-col { position: sticky; top: 12px; min-width: 0; }
@@ -512,6 +634,14 @@ html.reduce-motion .case-card:hover { transform: none; }
   .follow-grid { grid-template-columns: minmax(0, 1fr); }
   .follow-stage-col { position: static; }
   .follow-cube-stage { height: clamp(300px, 44vh, 400px); }
+}
+
+@media (min-width: 861px) and (max-width: 1120px) {
+  .alg-toolbar { gap: 6px; }
+  .alg-tab { padding-left: 10px; padding-right: 10px; }
+  .alg-search { flex-basis: 170px; min-width: 120px; }
+  .pll-mode-btn { padding: 0 7px; }
+  .pll-legend { margin-left: -2px; }
 }
 
 @media (max-width: 860px) {

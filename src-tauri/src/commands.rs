@@ -212,6 +212,33 @@ pub async fn remove_background(
     )
 }
 
+#[tauri::command]
+pub async fn background_luminance(
+    storage: State<'_, Storage>,
+    name: String,
+) -> Result<Value, String> {
+    let backgrounds_dir = paths::backgrounds_dir(storage.dir());
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        match background::background_luminance(&backgrounds_dir, &name) {
+            Ok(info) => json!({
+                "ok": true,
+                "name": name,
+                "width": info.width,
+                "height": info.height,
+                "r": info.r,
+                "g": info.g,
+                "b": info.b,
+                "luminance": info.luminance,
+                "minLuminance": info.min_luminance,
+                "maxLuminance": info.max_luminance,
+            }),
+            Err(error) => json!({ "ok": false, "error": error }),
+        }
+    })
+    .await
+    .unwrap_or_else(|err| json!({ "ok": false, "error": err.to_string() })))
+}
+
 // ---------------------------------------------------------------------------
 // Data folder + theme presets
 // ---------------------------------------------------------------------------

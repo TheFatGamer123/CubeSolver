@@ -54,7 +54,7 @@
   font-weight: 700;
   letter-spacing: 0.11em;
   text-transform: uppercase;
-  color: var(--muted-2);
+  color: var(--fg-on-bg-subtle);
 }
 .timer-scramble-head,
 .timer-detail-label-row {
@@ -82,17 +82,17 @@
   border: 0;
   border-radius: 7px;
   background: transparent;
-  color: var(--muted);
+  color: var(--fg-on-bg-muted);
   font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.005em;
   cursor: pointer;
   transition: color var(--t-fast) var(--ease-out), background-color var(--t-fast) var(--ease-out);
 }
-.timer-text-btn:hover:not(:disabled) { color: var(--text); background: rgba(255, 255, 255, 0.045); }
-.timer-text-btn:active:not(:disabled) { background: rgba(255, 255, 255, 0.075); }
+.timer-text-btn:hover:not(:disabled) { color: var(--fg-on-bg); background: color-mix(in srgb, var(--fg-on-bg) 7%, transparent); }
+.timer-text-btn:active:not(:disabled) { background: color-mix(in srgb, var(--fg-on-bg) 11%, transparent); }
 .timer-text-btn:disabled { opacity: 0.42; cursor: not-allowed; }
-.timer-text-btn.is-copied { color: var(--accent); }
+.timer-text-btn.is-copied { color: var(--fg-on-bg-link); }
 
 .timer-scramble {
   font-family: var(--mono);
@@ -100,7 +100,7 @@
   font-weight: 500;
   line-height: 1.6;
   letter-spacing: 0.03em;
-  color: var(--text);
+  color: var(--fg-on-bg);
   word-break: break-word;
   user-select: text;
   -webkit-user-select: text;
@@ -110,7 +110,7 @@
   font-family: var(--font);
   font-size: 13px;
   letter-spacing: 0;
-  color: var(--muted-2);
+  color: var(--fg-on-bg-subtle);
 }
 
 .timer-preview-panel {
@@ -211,8 +211,7 @@
   font-weight: 600;
   line-height: 0.98;
   letter-spacing: -0.04em;
-  color: var(--text);
-  text-shadow: none;
+  color: var(--fg-on-bg);
   white-space: nowrap;
   padding: 0.04em 0 0.06em;
   transition: color var(--t-fast) var(--ease-out);
@@ -222,9 +221,9 @@
   font-size: calc(clamp(38px, 6.5vw, 92px) * var(--timer-digit-scale, 1));
   font-weight: 600;
   letter-spacing: -0.02em;
-  color: var(--muted);
+  color: var(--fg-on-bg-muted);
 }
-.timer-clock.is-inspecting { color: var(--text-soft); }
+.timer-clock.is-inspecting { color: var(--fg-on-bg-soft); }
 .timer-clock.is-warning { color: var(--warn); }
 .timer-clock.is-plus2 { color: var(--warn); }
 .timer-clock.is-dnf { color: var(--bad); }
@@ -247,7 +246,7 @@
   min-height: 18px;
   font-size: 12.5px;
   letter-spacing: 0.01em;
-  color: var(--muted);
+  color: var(--fg-on-bg-muted);
   text-align: center;
   transition: color var(--t-fast) var(--ease-out);
 }
@@ -278,7 +277,7 @@
   border-radius: 8px;
   border: 1px solid var(--border);
   background: transparent;
-  color: var(--muted);
+  color: var(--fg-on-bg-muted);
   font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.005em;
@@ -287,10 +286,10 @@
   transition: background-color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out),
     color var(--t-fast) var(--ease-out);
 }
-.timer-chip:hover:not(:disabled) { color: var(--text); border-color: var(--border-strong); background: rgba(255, 255, 255, 0.035); }
+.timer-chip:hover:not(:disabled) { color: var(--fg-on-bg); border-color: var(--border-strong); background: color-mix(in srgb, var(--fg-on-bg) 6%, transparent); }
 .timer-chip:disabled { opacity: 0.42; cursor: not-allowed; }
 .timer-chip.is-active {
-  color: var(--text);
+  color: var(--fg-on-bg);
   border-color: var(--accent-border);
   background: var(--accent-soft);
 }
@@ -298,7 +297,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--muted-2);
+  background: var(--fg-on-bg-subtle);
   transition: background-color var(--t-fast) var(--ease-out), box-shadow var(--t-fast) var(--ease-out);
 }
 .timer-chip.is-active .timer-chip-dot { background: var(--accent); box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 50%, transparent); }
@@ -318,16 +317,16 @@
   border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
-  color: var(--muted);
+  color: var(--fg-on-bg-muted);
   cursor: pointer;
   transition: background-color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out),
     color var(--t-fast) var(--ease-out);
 }
 .timer-gear-btn svg { width: 15px; height: 15px; display: block; }
-.timer-gear-btn:hover:not(:disabled) { color: var(--text); background: rgba(255, 255, 255, 0.045); }
+.timer-gear-btn:hover:not(:disabled) { color: var(--fg-on-bg); background: color-mix(in srgb, var(--fg-on-bg) 7%, transparent); }
 .timer-gear-btn:disabled { opacity: 0.42; cursor: not-allowed; }
 .timer-gear-btn.is-active {
-  color: var(--text);
+  color: var(--fg-on-bg);
   border-color: var(--accent-border);
   background: var(--accent-soft);
 }
@@ -380,7 +379,7 @@
   gap: 6px;
   font-size: 11px;
   font-weight: 600;
-  color: var(--muted-2);
+  color: var(--fg-on-bg-subtle);
   white-space: nowrap;
 }
 .timer-hold-select {
@@ -428,7 +427,7 @@
   font-size: 11.5px;
   line-height: 1.45;
   text-align: center;
-  color: var(--muted);
+  color: var(--fg-on-bg-muted);
 }
 .timer-status[data-kind="warn"] { color: var(--warn); }
 
@@ -495,11 +494,11 @@ html.reduce-motion .timer-clock-slot { transform: none !important; }
   font-weight: 700;
   letter-spacing: 0.11em;
   text-transform: uppercase;
-  color: var(--muted-2);
+  color: var(--fg-on-bg-subtle);
 }
 .timer-stats-count {
   font-size: 11.5px;
-  color: var(--muted);
+  color: var(--fg-on-bg-muted);
   font-variant-numeric: tabular-nums;
 }
 .timer-stats-grid {
@@ -514,13 +513,13 @@ html.reduce-motion .timer-clock-slot { transform: none !important; }
   font-weight: 700;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--muted-2);
+  color: var(--fg-on-bg-subtle);
   text-align: right;
   padding-bottom: 2px;
 }
 .timer-stats-label {
   font-size: 12.5px;
-  color: var(--muted);
+  color: var(--fg-on-bg-muted);
   white-space: nowrap;
 }
 .timer-stat-value {
@@ -529,12 +528,12 @@ html.reduce-motion .timer-clock-slot { transform: none !important; }
   font-size: 13px;
   font-weight: 600;
   letter-spacing: -0.01em;
-  color: var(--text-soft);
+  color: var(--fg-on-bg-soft);
   text-align: right;
   white-space: nowrap;
 }
 .timer-stat-value.is-dnf { color: var(--bad); }
-.timer-stat-value.is-empty { color: var(--muted-2); font-weight: 500; }
+.timer-stat-value.is-empty { color: var(--fg-on-bg-subtle); font-weight: 500; }
 
 .timer-trend {
   width: 260px;
@@ -556,27 +555,27 @@ html.reduce-motion .timer-clock-slot { transform: none !important; }
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--muted-2);
+  color: var(--fg-on-bg-subtle);
 }
 .timer-trend-meta {
   font-size: 10.5px;
-  color: var(--muted);
+  color: var(--fg-on-bg-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .timer-trend-plot { width: 100%; height: 56px; }
 .timer-trend-svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .timer-trend-grid { stroke: var(--border-soft); stroke-width: 1; }
-.timer-trend-area { fill: color-mix(in srgb, var(--accent) 10%, transparent); }
-.timer-trend-line { stroke: var(--accent); stroke-width: 1.7; }
-.timer-trend-dot { fill: var(--accent); stroke: var(--card); stroke-width: 1.4; }
+.timer-trend-area { fill: color-mix(in srgb, var(--fg-on-bg-accent) 12%, transparent); }
+.timer-trend-line { stroke: var(--fg-on-bg-accent); stroke-width: 1.7; }
+.timer-trend-dot { fill: var(--fg-on-bg-accent); stroke: var(--card); stroke-width: 1.4; }
 .timer-trend-dnf { stroke: var(--bad); stroke-width: 1.5; stroke-linecap: round; fill: none; opacity: 0.85; }
 .timer-trend-empty {
   display: grid;
   place-items: center;
   height: 48px;
   font-size: 11px;
-  color: var(--muted-2);
+  color: var(--fg-on-bg-subtle);
 }
 
 /* SessionControls */
@@ -592,7 +591,7 @@ html.reduce-motion .timer-clock-slot { transform: none !important; }
   font-weight: 700;
   letter-spacing: 0.11em;
   text-transform: uppercase;
-  color: var(--muted-2);
+  color: var(--fg-on-bg-subtle);
 }
 .timer-session-select,
 .timer-session-rename {
@@ -615,7 +614,7 @@ html.reduce-motion .timer-clock-slot { transform: none !important; }
   border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
-  color: var(--muted);
+  color: var(--fg-on-bg-muted);
   font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
@@ -623,10 +622,130 @@ html.reduce-motion .timer-clock-slot { transform: none !important; }
   transition: color var(--t-fast) var(--ease-out), background-color var(--t-fast) var(--ease-out),
     border-color var(--t-fast) var(--ease-out);
 }
-.timer-mini-btn:hover:not(:disabled) { color: var(--text); background: rgba(255, 255, 255, 0.045); }
+.timer-mini-btn:hover:not(:disabled) { color: var(--fg-on-bg); background: color-mix(in srgb, var(--fg-on-bg) 7%, transparent); }
 .timer-mini-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .timer-mini-danger.is-armed,
 .timer-mini-danger:hover:not(:disabled) { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); background: color-mix(in srgb, var(--bad) 9%, transparent); }
+
+/* Background polarity treatments (driven by one data-bg-tone flag).
+   Divider ink, pills, hover/active states and accents all follow the same
+   tone: light backdrops use dark ink + translucent white pills, dark
+   backdrops use light ink + dark glass pills (never pale pills or gray text). */
+[data-bg-tone] .timer-bottom,
+[data-bg-tone] .timer-trend { border-top-color: var(--divider-on-bg); }
+[data-bg-tone] .timer-sep { background: var(--divider-on-bg); }
+[data-bg-tone] .timer-trend-grid { stroke: var(--divider-on-bg); }
+[data-bg-tone] .timer-trend-dot { stroke: var(--divider-on-bg); }
+
+/* Keep + New / Rename / Delete aligned with the 30px Inspection / Hide time /
+   Manual pills and the gear button whenever a custom backdrop sets a tone. */
+[data-bg-tone] .timer-session-controls > .timer-mini-btn {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+}
+
+/* Light backdrop: dark ink, translucent frosted pills with a hairline border. */
+[data-bg-tone="light"] .timer-controls > .timer-chip,
+[data-bg-tone="light"] .timer-controls > .timer-gear-btn,
+[data-bg-tone="light"] .timer-session-controls > .timer-mini-btn {
+  border-color: rgba(11, 15, 18, 0.22);
+  background: rgba(255, 255, 255, 0.36);
+  color: var(--fg-on-bg-muted);
+}
+[data-bg-tone="light"] .timer-controls > .timer-chip:hover:not(:disabled),
+[data-bg-tone="light"] .timer-controls > .timer-gear-btn:hover:not(:disabled),
+[data-bg-tone="light"] .timer-session-controls > .timer-mini-btn:hover:not(:disabled) {
+  color: var(--fg-on-bg);
+  border-color: color-mix(in srgb, var(--fg-on-bg) 36%, transparent);
+  background: rgba(11, 15, 18, 0.08);
+}
+
+/* Dark backdrop: light ink, dark glass pills. */
+[data-bg-tone="dark"] .timer-controls > .timer-chip,
+[data-bg-tone="dark"] .timer-controls > .timer-gear-btn,
+[data-bg-tone="dark"] .timer-session-controls > .timer-mini-btn {
+  border-color: color-mix(in srgb, var(--fg-on-bg) 24%, transparent);
+  background: rgba(10, 12, 14, 0.38);
+  color: var(--fg-on-bg-muted);
+}
+[data-bg-tone="dark"] .timer-controls > .timer-chip:hover:not(:disabled),
+[data-bg-tone="dark"] .timer-controls > .timer-gear-btn:hover:not(:disabled),
+[data-bg-tone="dark"] .timer-session-controls > .timer-mini-btn:hover:not(:disabled) {
+  color: var(--fg-on-bg);
+  border-color: color-mix(in srgb, var(--fg-on-bg) 38%, transparent);
+  background: rgba(243, 244, 246, 0.12);
+}
+
+[data-bg-tone="light"] .timer-controls > .timer-chip.is-active:not(.timer-chip-plus):not(.timer-chip-dnf),
+[data-bg-tone="light"] .timer-controls > .timer-gear-btn.is-active {
+  color: var(--fg-on-bg-accent);
+  border-color: var(--fg-on-bg-accent);
+  background: color-mix(in srgb, var(--fg-on-bg-accent) 11%, rgba(255, 255, 255, 0.42));
+}
+[data-bg-tone="light"] .timer-controls > .timer-chip.is-active:not(.timer-chip-plus):not(.timer-chip-dnf) .timer-chip-dot {
+  background: var(--fg-on-bg-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--fg-on-bg-accent) 18%, transparent);
+}
+[data-bg-tone="dark"] .timer-controls > .timer-chip.is-active:not(.timer-chip-plus):not(.timer-chip-dnf),
+[data-bg-tone="dark"] .timer-controls > .timer-gear-btn.is-active {
+  color: var(--fg-on-bg-accent);
+  border-color: var(--fg-on-bg-accent);
+  background: color-mix(in srgb, var(--fg-on-bg-accent) 16%, rgba(10, 12, 14, 0.42));
+}
+[data-bg-tone="dark"] .timer-controls > .timer-chip.is-active:not(.timer-chip-plus):not(.timer-chip-dnf) .timer-chip-dot {
+  background: var(--fg-on-bg-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--fg-on-bg-accent) 22%, transparent);
+}
+/* Unmistakable ON vs OFF Inspection toggle: an enabled Inspection chip
+   carries a solid accent dot and border, while the inactive state shows a
+   hollow, muted ring instead of a filled grey dot. */
+[data-bg-tone] .timer-controls > .timer-chip .timer-chip-dot {
+  width: 7px;
+  height: 7px;
+}
+[data-bg-tone] .timer-controls > .timer-chip:not(.is-active) .timer-chip-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--fg-on-bg) 48%, transparent);
+}
+/* Disabled scramble actions and Delete sit a little stronger on custom
+   backdrops so they stay legible without halos or heavy fills. */
+[data-bg-tone] .timer-text-btn:disabled { opacity: 0.56; }
+[data-bg-tone] .timer-mini-btn:disabled { opacity: 0.54; }
+[data-bg-tone="light"] .timer-controls > .timer-chip-plus.is-active {
+  color: color-mix(in srgb, var(--warn) 55%, #000000);
+  border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+  background: color-mix(in srgb, var(--warn) 16%, rgba(255, 255, 255, 0.4));
+}
+[data-bg-tone="light"] .timer-controls > .timer-chip-dnf.is-active {
+  color: color-mix(in srgb, var(--bad) 55%, #000000);
+  border-color: color-mix(in srgb, var(--bad) 55%, transparent);
+  background: color-mix(in srgb, var(--bad) 15%, rgba(255, 255, 255, 0.4));
+}
+[data-bg-tone="light"] .timer-controls > .timer-chip-danger:hover:not(:disabled) {
+  color: color-mix(in srgb, var(--bad) 55%, #000000);
+  border-color: color-mix(in srgb, var(--bad) 55%, transparent);
+  background: color-mix(in srgb, var(--bad) 12%, rgba(255, 255, 255, 0.35));
+}
+[data-bg-tone="light"] .timer-session-controls > .timer-mini-danger.is-armed,
+[data-bg-tone="light"] .timer-session-controls > .timer-mini-danger:hover:not(:disabled) {
+  color: color-mix(in srgb, var(--bad) 55%, #000000);
+  border-color: color-mix(in srgb, var(--bad) 55%, transparent);
+  background: color-mix(in srgb, var(--bad) 12%, rgba(255, 255, 255, 0.35));
+}
+
+/* Short desktop windows (e.g. a 1280x920 app window, ~825px content height):
+   tighten the vertical rhythm just enough that the full session stats table
+   through ao100/Mean fits below the fold without changing the standard layout
+   on taller windows. Kept after the base rules so the overrides win the cascade. */
+@media (max-height: 900px) {
+  .timer-shell { padding-top: 12px; padding-bottom: 12px; gap: 10px; }
+  .timer-stage { min-height: 200px; padding-top: 6px; padding-bottom: 6px; }
+  .timer-hint { margin-top: 12px; }
+  .timer-bottom { padding-top: 12px; }
+  .timer-stats-head { margin-bottom: 8px; }
+  .timer-stats-grid { row-gap: 6px; }
+}
 
 /* SolveHistory strip */
 .timer-history-head {
@@ -641,7 +760,7 @@ html.reduce-motion .timer-clock-slot { transform: none !important; }
   font-weight: 700;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--muted-2);
+  color: var(--fg-on-bg-subtle);
 }
 .timer-all-link {
   padding: 2px 4px;
@@ -649,14 +768,14 @@ html.reduce-motion .timer-clock-slot { transform: none !important; }
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--accent);
+  color: var(--fg-on-bg-link);
   font-size: 12px;
   font-weight: 650;
   cursor: pointer;
-  transition: color var(--t-fast) var(--ease-out), opacity var(--t-fast) var(--ease-out);
+  transition: color var(--t-fast) var(--ease-out), opacity var(--t-fast) var(--ease-out), filter var(--t-fast) var(--ease-out);
 }
-.timer-all-link:hover:not(:disabled) { color: var(--accent-hi); text-decoration: underline; text-underline-offset: 2px; }
-.timer-all-link:disabled { color: var(--muted-2); opacity: 0.6; cursor: default; }
+.timer-all-link:hover:not(:disabled) { filter: brightness(1.1); text-decoration: underline; text-underline-offset: 2px; }
+.timer-all-link:disabled { color: var(--fg-on-bg-subtle); opacity: 0.6; cursor: default; }
 
 .timer-history-strip {
   display: flex;
@@ -666,7 +785,7 @@ html.reduce-motion .timer-clock-slot { transform: none !important; }
 .timer-history-empty {
   padding: 12px 2px;
   font-size: 12px;
-  color: var(--muted-2);
+  color: var(--fg-on-bg-subtle);
 }
 .timer-solve-tile {
   flex: 1 1 76px;
@@ -1124,7 +1243,7 @@ html.reduce-motion .timer-dejavu-scramble { transition: none !important; }
   font-weight: 700;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--muted-2);
+  color: var(--fg-on-bg-subtle);
 }
 .timer-detail-scramble {
   padding: 10px 12px;

@@ -74,6 +74,7 @@ if (isTauriRuntime) {
     },
     importBackgroundPath: (path, previous) => invoke('import_background_path', { path: String(path || ''), previous: previousArg(previous) }),
     removeBackground: (name) => invoke('remove_background', { name: String(name || '') }),
+    backgroundLuminance: (name) => invoke('background_luminance', { name: String(name || '') }),
     openDataFolder: () => invoke('open_data_folder'),
     exportThemePreset: (payload) => invoke('export_theme_preset', { payload: payload ?? null }),
     importThemePreset: () => invoke('import_theme_preset'),

@@ -116,7 +116,9 @@ export function canonicalPllCube(item) {
   return cube;
 }
 
-export function faceColorHex(code) {
+export function faceColorHex(code, palette = null) {
+  const custom = palette && typeof palette === 'object' ? palette[code] : '';
+  if (typeof custom === 'string' && custom.trim()) return custom.trim();
   return LIBRARY_COLORS[code] || '#2A2F35';
 }
 

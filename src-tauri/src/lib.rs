@@ -259,6 +259,7 @@ pub fn run() {
             commands::choose_background,
             commands::import_background_path,
             commands::remove_background,
+            commands::background_luminance,
             commands::open_data_folder,
             commands::export_theme_preset,
             commands::import_theme_preset,
