@@ -18,7 +18,7 @@ A Windows desktop app for speedcubers: turn a 3×3 scramble into a pure CFOP sol
 
 **Your data:** All user data lives in `%APPDATA%\CubeSolver`, outside the install folder, so updates keep it. It contains seven JSON stores — `library-progress.json`, `settings.json`, `preferences.json`, `timer.json`, `trainerData.json`, `ui-state.json` and `window-state.json` — plus `backgrounds/` for custom images/GIFs and `updater.log`. Saves are written to a temp file and renamed into place; a malformed JSON store is copied to `<name>.bak` and set aside for recovery. `updater.log` rotates at 512 KB.
 
-**Scrambles:** The official WCA 3x3 random-state scrambler is bundled in `tnoodle/`: `TNoodle-WCA-1.3.0.jar`, the small `ScrambleWorker` helper and a trimmed Java runtime. It runs offline; no Java install is needed.
+**Scrambles:** The official WCA 3x3 random-state scrambler is bundled in `tnoodle/`: a slimmed `TNoodle-WCA-1.3.0.jar` (keeps the scramble generators and SVG renderer, rebuilt by `scripts/slim-tnoodle.mjs`), the small `ScrambleWorker` helper and a trimmed Java runtime. It runs offline; no Java install is needed.
 
 ## Development & Build
 
@@ -44,6 +44,7 @@ npm start
 | `npm run build:dir` | Minified frontend and release `CubeSolver.exe`, staged with `tnoodle/` into `dist/tauri-unpacked/`. |
 | `npm run pack:win` | `build:dir` plus Velopack packaging into `releases/` (requires `vpk` on `PATH`, or set `VPK_BIN`). |
 | `npm run icon` | Regenerate `src-tauri/icons/icon.ico` and `src-tauri/icons/icon.png` via `scripts/make-icon.mjs`. |
+| `node scripts/slim-tnoodle.mjs` | Rebuild the slim `tnoodle/TNoodle-WCA-1.3.0.jar` from the official TNoodle 1.3.0 release (downloads the original jar, SHA-256 checked). |
 
 Pushing a `v*` tag runs `.github/workflows/release.yml`: it builds the WASM core and frontend, runs the Node and Rust tests, packs the Velopack release, and publishes the GitHub Release using `.github/release-notes.md`.
 
@@ -51,7 +52,7 @@ Pushing a `v*` tag runs `.github/workflows/release.yml`: it builds the WASM core
 
 - OLL/PLL algorithm usage weights come from [reco.nz](https://reco.nz/).
 - Canonical case numbering, F2L case names and groups, and reference algorithms come from [Cubology](https://cubology.app/3x3/cfop/f2l/) and are used under its attribution terms (https://cubology.app/attribution.md).
-- The bundled scramble generator is [TNoodle](https://github.com/thewca/tnoodle) 1.3.0, licensed under the GNU Affero General Public License v3.0; see `tnoodle/LICENSE`.
+- The bundled scramble generator is [TNoodle](https://github.com/thewca/tnoodle) 1.3.0, modified/trimmed for CubeSolver by `scripts/slim-tnoodle.mjs` (keeps all puzzle scramblers and SVG rendering) and licensed under the GNU Affero General Public License v3.0; see `tnoodle/LICENSE`.
 - 3D rendering uses [Three.js](https://threejs.org/) (MIT).
 - The Rust solver core (cube engine, pattern databases, search, cost model, planner), timer logic and application code are original to this project.
 

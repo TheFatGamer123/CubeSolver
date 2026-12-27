@@ -499,7 +499,7 @@ try {
   ok(workflow.includes('node-version: 24'), 'workflow Node 24');
   ok(workflow.includes('npm ci'), 'workflow npm ci');
   ok(workflow.includes('cargo build --release --target wasm32-unknown-unknown --manifest-path rust/Cargo.toml'), 'workflow builds the Rust WASM core');
-  ok(workflow.includes('cargo test --manifest-path src-tauri/Cargo.toml'), 'workflow runs the Rust test suite');
+  ok(workflow.includes('cargo test --release --manifest-path src-tauri/Cargo.toml'), 'workflow runs the Rust test suite in release profile');
   ok(workflow.includes('npm run build:dir'), 'workflow builds the unpacked Tauri app');
   ok(!workflow.includes('electron-builder'), 'workflow no longer uses electron-builder');
   const releaseNotes = fs.readFileSync(path.join(root, '.github', 'release-notes.md'), 'utf8');
