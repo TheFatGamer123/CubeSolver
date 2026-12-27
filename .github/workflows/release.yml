@@ -30,9 +30,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build frontend bundle
-        run: npm run build
-
       - name: Run tests
         run: node --test test/engine.test.mjs test/display.test.mjs test/library.test.mjs test/model.test.mjs test/playback.test.mjs test/preferences.test.mjs test/persistence.test.mjs test/solutionCopy.test.mjs test/dejaVu.test.mjs test/timer.test.mjs test/customization.test.mjs test/background.test.mjs test/format.test.mjs test/trainer.test.mjs test/trainerData.test.mjs
 

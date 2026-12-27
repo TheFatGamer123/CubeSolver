@@ -14,7 +14,7 @@ import { generateScramble } from '../core/cubeState.js';
 import { formatSolutionMoves, formatSolutionSummary } from './solutionCopy.js';
 import { esc, fmtSec, fmtNum, nextPaint, getPath } from './format.js';
 import {
-  buildRequest, loadSettings, saveSettings, loadUi, saveUi,
+  buildRequest, loadSettings, saveSettings, loadUi, saveUi, uiSpeedWasStored,
   defaultSettings, defaultUiState, renderSettingsForm, renderSettingsPanel, readSettingsForm,
   readPreferencesForm, readCustomizationForm, applyPresetToForm, detectPreset, flushSettings, flushUi,
   applySettingsSearch, SETTINGS_TABS,
@@ -4242,7 +4242,11 @@ async function init() {
     state.speed = 1;
   }
   els.speedSelect.value = String(state.speed);
-  saveUi({ speed: state.speed });
+  // Startup only needs to rewrite ui-state when the saved speed is missing,
+  // invalid, or differs from the effective speed chosen above.
+  if (!uiSpeedWasStored() || savedUiSpeed !== state.speed) {
+    saveUi({ speed: state.speed });
+  }
   syncHighlightControls();
   applyPreferences(prefs);
 

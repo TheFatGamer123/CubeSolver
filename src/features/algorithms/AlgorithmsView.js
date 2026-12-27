@@ -28,6 +28,7 @@ import './algorithms.css';
 
 const MAX_CUSTOM_ALGS = 8;
 const MAX_ALG_CHARS = 400;
+const SEARCH_DEBOUNCE_MS = 100;
 const STAGE_ORDER = LIBRARY_STAGES.map((s) => s.key);
 const PLL_ICON_MODES = ['blocks', 'both', 'arrows'];
 const CHEVRON = '<svg class="alg-cat-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -55,6 +56,9 @@ export class AlgorithmsView {
     this._saveChain = Promise.resolve();
     this._loadPromise = null;
     this._pendingOps = [];
+    this._searchTimer = 0;
+    this._composing = false;
+    this._renderedQueryKey = '';
     this.preferences = sanitizePreferences(options.preferences);
     this.customization = options.customization || null;
     this.accentColor = options.accentColor || null;
@@ -202,10 +206,16 @@ export class AlgorithmsView {
       blurOnPointer(e, tab);
     });
 
-    this.searchInput.addEventListener('input', () => {
-      this.query = this.searchInput.value;
-      this._renderGroups();
-      this._syncToolbar();
+    this.searchInput.addEventListener('input', (e) => {
+      this._queueSearchRender(Boolean(e.isComposing));
+    });
+    this.searchInput.addEventListener('compositionstart', () => {
+      this._composing = true;
+      this._cancelSearchRender();
+    });
+    this.searchInput.addEventListener('compositionend', () => {
+      this._composing = false;
+      this._queueSearchRender();
     });
     this.clearSearchBtn.addEventListener('click', (e) => {
       this._setQuery('');
@@ -558,9 +568,32 @@ export class AlgorithmsView {
     else if (rect.right > viewport - margin) pop.style.right = `${rect.right - (viewport - margin)}px`;
   }
 
+  _cancelSearchRender() {
+    if (this._searchTimer) {
+      clearTimeout(this._searchTimer);
+      this._searchTimer = 0;
+    }
+  }
+
+  _queueSearchRender(composing = false) {
+    this.query = this.searchInput.value;
+    this._syncToolbar();
+    this._cancelSearchRender();
+    if (this.destroyed || this._composing || composing) return;
+    if (normalizeQuery(this.query) === this._renderedQueryKey) return;
+    this._searchTimer = setTimeout(() => {
+      this._searchTimer = 0;
+      if (this.destroyed || this._composing) return;
+      if (normalizeQuery(this.query) === this._renderedQueryKey) return;
+      this._renderGroups();
+      this._syncToolbar();
+    }, SEARCH_DEBOUNCE_MS);
+  }
+
   _setQuery(value) {
     this.searchInput.value = value;
     this.query = value;
+    this._cancelSearchRender();
     this._renderGroups();
     this._syncToolbar();
   }
@@ -589,11 +622,13 @@ export class AlgorithmsView {
 
   _renderGroups() {
     if (!this.groupsEl) return;
+    this._cancelSearchRender();
     this.hoverPreview?.hideNow();
     const stageData = LIBRARY_STAGE_BY_KEY[this.stage];
     if (!stageData) return;
     const learnedSet = new Set(this.progress.learned[this.stage] || []);
     const query = normalizeQuery(this.query);
+    this._renderedQueryKey = query;
     const filtering = this.filter !== 'all';
     const forceOpen = Boolean(query) || filtering;
     const pllOpts = this.stage === 'pll'
@@ -796,6 +831,7 @@ export class AlgorithmsView {
 
   destroy() {
     if (this.destroyed) return;
+    this._cancelSearchRender();
     this._closeLegend();
     this.destroyed = true;
     this.hoverPreview?.destroy();

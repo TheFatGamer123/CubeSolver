@@ -172,6 +172,7 @@ export class CaseHoverPreview {
     }
     if (next.libraryPreview.motion !== 'tilt' || next.reduceMotion) {
       this._resetCardTilt();
+      this.cubeView?.setLookTarget(0, 0);
     }
   }
 

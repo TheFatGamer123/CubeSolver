@@ -5,9 +5,11 @@
 // is ever treated as a path: names are validated as plain basenames and the
 // resolved file must still sit directly inside the backgrounds directory.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::ImageReader;
@@ -75,6 +77,18 @@ pub fn resolve_background_path(dir: &Path, name: &str) -> Option<PathBuf> {
         return None;
     }
     Some(candidate)
+}
+
+/// Resolve a safe background name to its canonical on-disk file, rejecting
+/// names that escape the backgrounds directory through a symlink or junction.
+fn canonical_background_file(dir: &Path, name: &str) -> Option<PathBuf> {
+    let candidate = resolve_background_path(dir, name)?;
+    let root = fs::canonicalize(dir).ok()?;
+    let file = fs::canonicalize(&candidate).ok()?;
+    if file.parent() != Some(root.as_path()) {
+        return None;
+    }
+    Some(file)
 }
 
 fn base36(mut value: u64) -> String {
@@ -203,6 +217,36 @@ pub struct BackgroundLuminance {
     pub max_luminance: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct LuminanceCacheKey {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+static LUMINANCE_CACHE: OnceLock<Mutex<HashMap<LuminanceCacheKey, BackgroundLuminance>>> =
+    OnceLock::new();
+
+fn luminance_cache() -> &'static Mutex<HashMap<LuminanceCacheKey, BackgroundLuminance>> {
+    LUMINANCE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_luminance(key: &LuminanceCacheKey) -> Option<BackgroundLuminance> {
+    let guard = luminance_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.get(key).cloned()
+}
+
+fn store_luminance(key: LuminanceCacheKey, info: &BackgroundLuminance) {
+    let mut guard = luminance_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Only keep the newest measurement per canonical file path.
+    guard.retain(|existing, _| existing.path != key.path);
+    guard.insert(key, info.clone());
+}
+
 fn srgb_to_linear(channel: f64) -> f64 {
     let c = (channel / 255.0).clamp(0.0, 1.0);
     if c <= 0.04045 {
@@ -223,7 +267,14 @@ fn relative_luminance(r: f64, g: f64, b: f64) -> f64 {
 pub fn background_luminance(dir: &Path, name: &str) -> Result<BackgroundLuminance, String> {
     let path = resolve_background_path(dir, name)
         .ok_or_else(|| "Invalid background name.".to_string())?;
-    let meta = fs::metadata(&path)
+    let root = fs::canonicalize(dir)
+        .map_err(|_| "That background image could not be read.".to_string())?;
+    let canonical = fs::canonicalize(&path)
+        .map_err(|_| "That background image could not be read.".to_string())?;
+    if canonical.parent() != Some(root.as_path()) {
+        return Err("That background image could not be read.".to_string());
+    }
+    let meta = fs::metadata(&canonical)
         .map_err(|_| "That background image could not be read.".to_string())?;
     if !meta.is_file() {
         return Err("That background image could not be read.".to_string());
@@ -234,7 +285,15 @@ pub fn background_luminance(dir: &Path, name: &str) -> Result<BackgroundLuminanc
     if meta.len() > MAX_BACKGROUND_BYTES {
         return Err("That background image is larger than 128 MB.".to_string());
     }
-    let reader = ImageReader::open(&path)
+    let key = LuminanceCacheKey {
+        path: canonical,
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    };
+    if let Some(hit) = cached_luminance(&key) {
+        return Ok(hit);
+    }
+    let reader = ImageReader::open(&key.path)
         .map_err(|_| "That background image could not be read.".to_string())?
         .with_guessed_format()
         .map_err(|_| "That background image could not be read.".to_string())?;
@@ -273,7 +332,7 @@ pub fn background_luminance(dir: &Path, name: &str) -> Result<BackgroundLuminanc
     }
     let n = count as f64;
     let (r, g, b) = (sum[0] / n, sum[1] / n, sum[2] / n);
-    Ok(BackgroundLuminance {
+    let info = BackgroundLuminance {
         width,
         height,
         r,
@@ -282,13 +341,18 @@ pub fn background_luminance(dir: &Path, name: &str) -> Result<BackgroundLuminanc
         luminance: relative_luminance(r, g, b),
         min_luminance: min_lum,
         max_luminance: max_lum,
-    })
+    };
+    store_luminance(key, &info);
+    Ok(info)
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BackgroundResponse {
     pub status: u16,
     pub content_type: &'static str,
+    pub cache_control: Option<&'static str>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
     pub body: Vec<u8>,
 }
 
@@ -296,8 +360,56 @@ fn not_found() -> BackgroundResponse {
     BackgroundResponse {
         status: 404,
         content_type: "text/plain; charset=utf-8",
+        cache_control: None,
+        etag: None,
+        last_modified: None,
         body: b"Not found".to_vec(),
     }
+}
+
+fn background_etag(meta: &fs::Metadata) -> String {
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    format!("\"{:x}-{:x}\"", meta.len(), modified)
+}
+
+fn http_date(time: SystemTime) -> String {
+    let secs = time
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (hour, minute, second) = (rem / 3_600, (rem % 3_600) / 60, rem % 60);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let weekday = (days + 4).rem_euclid(7) as usize;
+    format!(
+        "{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
+        WEEKDAYS[weekday],
+        day,
+        MONTHS[(month - 1) as usize],
+        year,
+        hour,
+        minute,
+        second
+    )
 }
 
 fn mime_for(ext: &str) -> &'static str {
@@ -375,34 +487,31 @@ pub fn serve_background_request(backgrounds_dir: &Path, raw_url: &str) -> Backgr
         Some(name) => name,
         None => return not_found(),
     };
-    let file_path = match resolve_background_path(backgrounds_dir, &name) {
+    let file_canonical = match canonical_background_file(backgrounds_dir, &name) {
         Some(path) => path,
         None => return not_found(),
     };
-    let meta = match fs::metadata(&file_path) {
+    let meta = match fs::metadata(&file_canonical) {
         Ok(meta) if meta.is_file() => meta,
         _ => return not_found(),
     };
     if meta.len() > MAX_BACKGROUND_BYTES {
         return not_found();
     }
-    // Refuse files that resolve outside the backgrounds directory through a
-    // symlink or junction, even though the request name itself is safe.
-    let root_canonical = match fs::canonicalize(backgrounds_dir) {
-        Ok(path) => path,
-        Err(_) => return not_found(),
-    };
-    let file_canonical = match fs::canonicalize(&file_path) {
-        Ok(path) => path,
-        Err(_) => return not_found(),
-    };
-    if file_canonical.parent() != Some(root_canonical.as_path()) {
-        return not_found();
-    }
     match fs::read(&file_canonical) {
         Ok(body) => {
             let ext = name.rsplit('.').next().unwrap_or("");
-            BackgroundResponse { status: 200, content_type: mime_for(ext), body }
+            // Generated names are random but not collision-checked against the
+            // folder, so revalidate rather than pinning a long-lived cache entry.
+            let last_modified = meta.modified().ok().map(http_date);
+            BackgroundResponse {
+                status: 200,
+                content_type: mime_for(ext),
+                cache_control: Some("no-cache"),
+                etag: Some(background_etag(&meta)),
+                last_modified,
+                body,
+            }
         }
         Err(_) => not_found(),
     }
@@ -581,6 +690,13 @@ mod tests {
         assert_eq!(reverted.status, 200);
         assert_eq!(reverted.content_type, "image/png");
         assert_eq!(reverted.body, png_bytes);
+        assert_eq!(reverted.cache_control, Some("no-cache"));
+        let etag = reverted.etag.clone().expect("served background has an ETag");
+        assert!(etag.starts_with('"') && etag.ends_with('"') && etag.len() > 2, "{etag}");
+        let last_modified = reverted.last_modified.clone().expect("served background has Last-Modified");
+        assert!(last_modified.ends_with(" GMT"), "{last_modified}");
+        assert!(last_modified.is_ascii(), "{last_modified}");
+        assert_ne!(ok_res.etag.as_deref(), None, "ETag present on http origin response");
 
         let rejected = [
             "",
@@ -613,6 +729,9 @@ mod tests {
             assert_eq!(res.status, 404, "404 for {url}");
             assert_eq!(res.body, b"Not found");
             assert_eq!(res.content_type, "text/plain; charset=utf-8");
+            assert_eq!(res.cache_control, None);
+            assert_eq!(res.etag, None);
+            assert_eq!(res.last_modified, None);
         }
 
         // A file outside the folder is never served through traversal.
@@ -653,5 +772,55 @@ mod tests {
         let junk = b"not an image".to_vec();
         fs::write(base.path.join("junk.png"), junk).unwrap();
         assert!(background_luminance(&base.path, "junk.png").is_err());
+    }
+
+    #[test]
+    fn luminance_cache_reuses_and_invalidates_by_path_mtime_and_length() {
+        let base = TempDir::new("luminance-cache");
+        let white_path = base.path.join("cached.png");
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 255, 255, 255]))
+            .save(&white_path)
+            .unwrap();
+
+        let first = background_luminance(&base.path, "cached.png").unwrap();
+        assert!(first.luminance > 0.99, "{first:?}");
+        let canonical = fs::canonicalize(&white_path).unwrap();
+        let first_meta = fs::metadata(&canonical).unwrap();
+        let first_key = LuminanceCacheKey {
+            path: canonical.clone(),
+            len: first_meta.len(),
+            modified: first_meta.modified().ok(),
+        };
+        assert_eq!(cached_luminance(&first_key), Some(first.clone()));
+
+        // A second probe of the unchanged file returns the cached measurement.
+        let repeat = background_luminance(&base.path, "cached.png").unwrap();
+        assert_eq!(repeat, first);
+
+        // Replacing the image changes its length/mtime and misses the old key.
+        image::RgbaImage::from_pixel(3, 3, image::Rgba([0, 0, 0, 255]))
+            .save(&white_path)
+            .unwrap();
+        let replaced = background_luminance(&base.path, "cached.png").unwrap();
+        assert!(replaced.luminance < 0.001, "{replaced:?}");
+        assert_eq!((replaced.width, replaced.height), (3, 3));
+        assert_ne!(replaced, first);
+        assert_eq!(cached_luminance(&first_key), None, "stale cache key is discarded");
+        let second_meta = fs::metadata(&canonical).unwrap();
+        let second_key = LuminanceCacheKey {
+            path: canonical,
+            len: second_meta.len(),
+            modified: second_meta.modified().ok(),
+        };
+        assert_eq!(cached_luminance(&second_key), Some(replaced));
+    }
+
+    #[test]
+    fn http_date_formats_imf_fixdate() {
+        assert_eq!(http_date(UNIX_EPOCH), "Thu, 01 Jan 1970 00:00:00 GMT");
+        let sample = UNIX_EPOCH + std::time::Duration::from_secs(784_111_777);
+        assert_eq!(http_date(sample), "Sun, 06 Nov 1994 08:49:37 GMT");
+        let leap = UNIX_EPOCH + std::time::Duration::from_secs(951_782_400);
+        assert_eq!(http_date(leap), "Tue, 29 Feb 2000 00:00:00 GMT");
     }
 }

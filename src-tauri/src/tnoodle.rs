@@ -177,6 +177,9 @@ impl Inner {
         let classpath = format!("{};{}", jar.display(), self.dir.display());
         let mut cmd = Command::new(&java);
         cmd.arg("-XX:TieredStopAtLevel=1")
+            .arg("-XX:+UseSerialGC")
+            .arg("-Xms8m")
+            .arg("-Xmx64m")
             .arg("-cp")
             .arg(&classpath)
             .arg("ScrambleWorker")

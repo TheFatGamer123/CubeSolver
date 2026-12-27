@@ -245,9 +245,19 @@ pub fn run() {
                 .unwrap_or_default();
             let raw_url = request.uri().to_string();
             let served = background::serve_background_request(&backgrounds_dir, &raw_url);
-            tauri::http::Response::builder()
+            let mut builder = tauri::http::Response::builder()
                 .status(served.status)
-                .header("Content-Type", served.content_type)
+                .header("Content-Type", served.content_type);
+            if let Some(cache_control) = served.cache_control {
+                builder = builder.header("Cache-Control", cache_control);
+            }
+            if let Some(etag) = served.etag.as_deref() {
+                builder = builder.header("ETag", etag);
+            }
+            if let Some(last_modified) = served.last_modified.as_deref() {
+                builder = builder.header("Last-Modified", last_modified);
+            }
+            builder
                 .body(served.body)
                 .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
         })

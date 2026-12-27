@@ -320,9 +320,15 @@ let uiLoaded = false;
 let uiCached = null;
 let uiLoadPromise = null;
 let uiSaveChain = Promise.resolve();
+let uiSpeedStored = false;
 
 export function uiHydrated() {
   return uiLoaded;
+}
+
+/** True when the loaded UI store already contained a valid saved speed. */
+export function uiSpeedWasStored() {
+  return uiSpeedStored;
 }
 
 async function readUiState() {
@@ -333,48 +339,62 @@ async function readUiState() {
       res = await b.loadUiState();
     } catch (err) {
       console.warn('UI state IPC load failed:', err);
-      return { value: defaultUiState(), hydrated: false };
+      return { value: defaultUiState(), hydrated: false, speedStored: false };
     }
     if (!res || typeof res !== 'object' || res.ok === false) {
       console.warn('UI state IPC load failed:', res && res.error);
-      return { value: defaultUiState(), hydrated: false };
+      return { value: defaultUiState(), hydrated: false, speedStored: false };
     }
     if (res.exists === false) {
       const legacy = readLegacyObject(UI_KEY);
       if (legacy) {
         const clean = sanitizeUiState(legacy);
+        let migrated = false;
         try {
           const saved = await b.saveUiState({ version: STORE_VERSION, ui: clean });
-          if (saved && saved.ok !== false) clearLegacyObject(UI_KEY);
-          else console.warn('UI state migration save failed:', saved && saved.error);
+          if (saved && saved.ok !== false) {
+            migrated = true;
+            clearLegacyObject(UI_KEY);
+          } else console.warn('UI state migration save failed:', saved && saved.error);
         } catch (err) {
           console.warn('UI state migration save failed:', err);
         }
-        return { value: clean, hydrated: true };
+        return { value: clean, hydrated: true, speedStored: migrated };
       }
-      return { value: defaultUiState(), hydrated: true };
+      return { value: defaultUiState(), hydrated: true, speedStored: false };
     }
     clearLegacyObject(UI_KEY);
     const raw = res.ui ?? res.data;
     const payload = raw && typeof raw === 'object' && raw.ui && typeof raw.ui === 'object' ? raw.ui : raw;
-    return { value: sanitizeUiState(payload), hydrated: true };
+    const speedStored = Boolean(
+      payload && typeof payload === 'object' && !Array.isArray(payload)
+      && SPEEDS.includes(Number(payload.speed)),
+    );
+    return { value: sanitizeUiState(payload), hydrated: true, speedStored };
   }
 
   // Plain browser fallback (no Tauri bridge).
-  return { value: sanitizeUiState(readLegacyObject(UI_KEY)), hydrated: true };
+  const legacy = readLegacyObject(UI_KEY);
+  const speedStored = Boolean(
+    legacy && typeof legacy === 'object' && !Array.isArray(legacy)
+    && SPEEDS.includes(Number(legacy.speed)),
+  );
+  return { value: sanitizeUiState(legacy), hydrated: true, speedStored };
 }
 
 export function loadUi() {
   if (uiLoaded && uiCached) return Promise.resolve(uiCached);
   if (uiLoadPromise) return uiLoadPromise;
-  uiLoadPromise = readUiState().then(({ value, hydrated }) => {
+  uiLoadPromise = readUiState().then(({ value, hydrated, speedStored }) => {
     uiCached = value;
     if (hydrated) uiLoaded = true;
+    uiSpeedStored = Boolean(speedStored && hydrated);
     uiLoadPromise = null;
     return uiCached;
   }, (err) => {
     console.warn('UI state load failed, using defaults:', err);
     uiCached = defaultUiState();
+    uiSpeedStored = false;
     uiLoadPromise = null;
     return uiCached;
   });
@@ -400,7 +420,10 @@ export function saveUi(patch) {
     if (b && typeof b.saveUiState === 'function') {
       try {
         const res = await b.saveUiState({ version: STORE_VERSION, ui: next });
-        if (!res || res.ok !== false) return { ok: true };
+        if (!res || res.ok !== false) {
+          uiSpeedStored = true;
+          return { ok: true };
+        }
         console.warn('UI state IPC save failed:', res.error);
         return { ok: false, error: res.error || 'Could not save UI state.' };
       } catch (err) {
@@ -408,9 +431,11 @@ export function saveUi(patch) {
         return { ok: false, error: err && err.message ? err.message : String(err) };
       }
     }
-    return writeLegacyObject(UI_KEY, next)
-      ? { ok: true }
-      : { ok: false, error: 'Local storage is unavailable.' };
+    if (writeLegacyObject(UI_KEY, next)) {
+      uiSpeedStored = true;
+      return { ok: true };
+    }
+    return { ok: false, error: 'Local storage is unavailable.' };
   };
   uiSaveChain = uiSaveChain.then(run, run);
   return uiSaveChain;

@@ -159,6 +159,7 @@ export class CubeView {
       this._reducedMotion = Boolean(e.matches);
       if (this._reducedMotion && this._idleMotion === 'tilt') this._resetIdlePose();
       this._needsRender = true;
+      this._kick();
     };
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
@@ -264,14 +265,13 @@ export class CubeView {
     this._applyCamera();
     if (this.interactive) this._bindPointer();
 
-    this._resizeObserver = new ResizeObserver(() => this.resize());
-    this._resizeObserver.observe(container);
-    this.resize();
-
     this._needsRender = true;
     this._raf = 0;
     this._loop = this._loop.bind(this);
-    if (this._active) this._raf = requestAnimationFrame(this._loop);
+    this._resizeObserver = new ResizeObserver(() => this.resize());
+    this._resizeObserver.observe(container);
+    this.resize();
+    this._kick();
   }
 
   _refreshFinishColors() {
@@ -426,6 +426,7 @@ export class CubeView {
       this.targetOrbit.theta -= dx * 0.0085;
       this.targetOrbit.phi = Math.max(0.22, Math.min(Math.PI - 0.22, this.targetOrbit.phi - dy * 0.0085));
       this._needsRender = true;
+      this._kick();
       this.onOrbit?.();
     });
     const end = (e) => {
@@ -439,6 +440,7 @@ export class CubeView {
       const factor = Math.exp(e.deltaY * 0.0011);
       this.targetOrbit.radius = Math.max(MIN_RADIUS, Math.min(MAX_RADIUS, this.targetOrbit.radius * factor));
       this._needsRender = true;
+      this._kick();
       this.onOrbit?.();
     }, { passive: false });
     el.addEventListener('dblclick', () => this.resetView());
@@ -467,6 +469,7 @@ export class CubeView {
     t.phi = Math.PI - t.phi;
     t.phi = Math.max(0.22, Math.min(Math.PI - 0.22, t.phi));
     this._needsRender = true;
+    this._kick();
   }
 
   /** Target roll (0 or π) that puts the active cross on the requested face. */
@@ -486,8 +489,10 @@ export class CubeView {
       this.cubeRoot.rotation.x = 0;
       this.cubeRoot.rotation.z = this.roll;
       this._needsRender = true;
+      this._kick();
     } else if (changed) {
       this._needsRender = true;
+      this._kick();
     }
   }
 
@@ -557,6 +562,7 @@ export class CubeView {
       this.targetOrbit[key] = base[key];
     }
     this._needsRender = true;
+    this._kick();
   }
 
   /**
@@ -571,6 +577,7 @@ export class CubeView {
     this._lookTarget.x = nx;
     this._lookTarget.y = ny;
     this._needsRender = true;
+    this._kick();
   }
 
   /** Reset the cursor look target and snap the camera to the canonical pose. */
@@ -600,7 +607,7 @@ export class CubeView {
     if (next) {
       this._lastFrameNow = null;
       this._needsRender = true;
-      if (!this._raf) this._raf = requestAnimationFrame(this._loop);
+      this._kick();
     } else {
       cancelAnimationFrame(this._raf);
       this._raf = 0;
@@ -620,14 +627,17 @@ export class CubeView {
     this.camera.fov = this.fixedFov || (minDim < 320 ? 41 : 34);
     this.camera.updateProjectionMatrix();
     this._needsRender = true;
+    this._kick();
+  }
+
+  _kick() {
+    if (!this._active || this._raf) return;
+    this._raf = requestAnimationFrame(this._loop);
   }
 
   _loop(now) {
-    if (!this._active) {
-      this._raf = 0;
-      return;
-    }
-    this._raf = requestAnimationFrame(this._loop);
+    this._raf = 0;
+    if (!this._active) return;
     const dt = this._lastFrameNow === null ? 0 : Math.min(MAX_FRAME_DT_MS, Math.max(0, now - this._lastFrameNow));
     this._lastFrameNow = now;
 
@@ -716,6 +726,15 @@ export class CubeView {
       this.renderer.render(this.scene, this.camera);
       this._needsRender = false;
     }
+    if (
+      this._anim || this._highlightAnim || this._needsRender
+      || this.orbit.theta !== this.targetOrbit.theta
+      || this.orbit.phi !== this.targetOrbit.phi
+      || this.orbit.radius !== this.targetOrbit.radius
+      || this.roll !== this.targetRoll
+    ) {
+      this._kick();
+    }
   }
 
   /** Switch between a classic stickered cube and a stickerless plastic cube. */
@@ -743,6 +762,7 @@ export class CubeView {
       }
     }
     this._needsRender = true;
+    this._kick();
   }
 
   /** Replace sticker colors (U/D/F/B/L/R hex strings) at runtime. */
@@ -772,6 +792,7 @@ export class CubeView {
       this._applyCubieHighlight(c);
     }
     this._needsRender = true;
+    this._kick();
   }
 
   /** Plastic / gap darkness (0..100) and gloss (true) vs matte (false) finish. */
@@ -792,6 +813,7 @@ export class CubeView {
     this._refreshFinishColors();
     for (const c of this.cubies.values()) this._applyCubieHighlight(c);
     this._needsRender = true;
+    this._kick();
   }
 
   /** Accent color for the highlight outline (CSS color string or hex number). */
@@ -801,6 +823,7 @@ export class CubeView {
     this.highlightColor.copy(next);
     for (const c of this.cubies.values()) c.ringMat.color.copy(this.highlightColor);
     this._needsRender = true;
+    this._kick();
   }
 
   /** Outline thickness multiplier (0.5..2.5). Rebuilds shared ring geometry. */
@@ -834,6 +857,7 @@ export class CubeView {
       this._applyCubieHighlight(c);
     }
     this._needsRender = true;
+    this._kick();
   }
 
   /**
@@ -879,6 +903,7 @@ export class CubeView {
     this.state = facelets;
     if (Array.isArray(highlightKeys)) this.setHighlight(highlightKeys);
     this._needsRender = true;
+    this._kick();
   }
 
   _applyCubieHighlight(c) {
@@ -912,6 +937,7 @@ export class CubeView {
     this._blackout = blackout;
     for (const c of this.cubies.values()) this._applyCubieHighlight(c);
     this._needsRender = true;
+    this._kick();
   }
 
   /**
@@ -944,6 +970,7 @@ export class CubeView {
         this._applyCubieHighlight(c);
       }
       this._needsRender = true;
+      this._kick();
       return;
     }
     // Same targets while a fade is already running: let it continue smoothly.
@@ -957,6 +984,7 @@ export class CubeView {
     // Anchor the fade to the first rAF callback after the target changes.
     this._highlightAnim = { t0: null, last: null, elapsed: 0, dur: HIGHLIGHT_FADE_MS };
     this._needsRender = true;
+    this._kick();
   }
 
   _stepHighlight(now) {
@@ -1106,6 +1134,7 @@ export class CubeView {
       onProgress,
     };
     this._needsRender = true;
+    this._kick();
   }
 
   /** Snap any in-flight animation to its end state and cancel queued steps. */
