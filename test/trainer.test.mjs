@@ -13,6 +13,7 @@ import {
   CROSS_FACES, SLOTS, DEPTH_RANGES,
   depthRangeFor, depthFilterLabel, crossFaceFor, crossOptimalDepth, crossDepthOfMoves,
   isCrossSolved, isWcaScramble, generateExactCrossScramble, generateCrossScramble,
+  crossOnlyMaskKeys, crossOnlyOrientationHint,
   analyzeCrossSolve, buildReplayStates, pairModelFor, pairBadgeFor, pairHighlightKeys,
   solvePairFromState, buildCoreSolveRequest, analyzeCrossPlus1,
   SLOT_CYCLE, SLOT_ROTATION_K, ROTATE_Y_TO_K, relabelMovesForY, slotAfterYRotation,
@@ -126,6 +127,166 @@ function crossEdgesDSolved(cube) {
   assert.throws(() => generateExactCrossScramble('R', 3), /Unsupported cross face/, 'bad face throws');
   const limited = generateExactCrossScramble('U', 7, makeRng(7), { timeLimitMs: 0.0001 });
   ok(limited === null || isWcaScramble(limited), 'tiny time limit returns null or a valid scramble');
+}
+
+// ------------------------------------------------------------ Cross-only mode
+{
+  // Where each of the 4 target cross edges sits and whether it is flipped.
+  const crossState = (cube, color) => {
+    const start = color === 'yellow' ? 4 : 0;
+    const out = [];
+    for (let piece = start; piece < start + 4; piece++) {
+      const pos = cube.ep.indexOf(piece);
+      out.push(piece, pos, cube.eo[pos]);
+    }
+    return out;
+  };
+  // Valid cube with the selected cross solved but corners / other edges scrambled.
+  const crossSolvedScrambledCube = (color) => {
+    const cube = new Cube();
+    cube.cp = Uint8Array.from([1, 2, 0, 3, 5, 6, 4, 7]);
+    cube.co = Uint8Array.from([1, 2, 0, 0, 2, 1, 0, 0]);
+    const ep = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+    const eo = new Uint8Array(12);
+    [ep[8], ep[9], ep[10]] = [10, 8, 9];
+    eo[8] = 1; eo[9] = 1;
+    if (color === 'white') {
+      [ep[4], ep[5], ep[6]] = [6, 4, 5];
+      eo[4] = 1; eo[5] = 1;
+    } else {
+      [ep[0], ep[1], ep[2]] = [2, 0, 1];
+      eo[0] = 1; eo[1] = 1;
+    }
+    cube.ep = Uint8Array.from(ep);
+    cube.eo = eo;
+    return cube;
+  };
+
+  for (const color of ['white', 'yellow']) {
+    const prepared = crossSolvedScrambledCube(color);
+    ok(isCrossSolved(prepared, color), `prepared ${color} cross is solved`);
+    ok(!prepared.isSolved(), `prepared ${color} cube has scrambled non-cross pieces`);
+    for (const depth of [1, 2, 3, 4, 5, 6, 7, 8]) {
+      const rng = makeRng(20260610 + depth * 31 + (color === 'yellow' ? 500 : 0));
+      const res = generateCrossScramble({ color, depthMode: 'exact', exactDepth: depth, crossOnly: true, rng });
+      ok(Boolean(res), `cross-only ${color} depth ${depth} generated`);
+      eq(res.crossOnly, true, `cross-only result tagged (${color} d${depth})`);
+      eq(res.crossColor, color, `cross-only color (${color} d${depth})`);
+      eq(res.face, CROSS_FACES[color], `cross-only face (${color} d${depth})`);
+      eq(res.optimalDepth, depth, `cross-only optimal depth (${color} d${depth})`);
+      eq(res.targetDepth, depth, `cross-only target depth (${color} d${depth})`);
+      eq(res.depthMode, 'exact', `cross-only depth mode (${color} d${depth})`);
+      ok(isWcaScramble(res.scramble), `cross-only WCA valid (${color} d${depth})`);
+      const moves = parseAlg(res.scramble);
+      eq(moves.length, depth + 3, `cross-only scramble is depth+3 moves (${color} d${depth})`);
+      ok(moves.length < 20, `cross-only scramble shorter than full cube (${color} d${depth})`);
+      eq(crossOptimalDepth(res.scramble, color), depth, `cross-only PDB depth (${color} d${depth})`);
+      eq(crossDepthOfMoves(res.face, moves), depth, `cross-only move depth (${color} d${depth})`);
+      ok(!isCrossSolved(res.scramble, color), `cross-only scramble displaces cross (${color} d${depth})`);
+
+      // Same 4 cross edges from a solved cube and from a cross-solved cube
+      // whose corners / non-cross edges are scrambled.
+      const fromSolved = new Cube().applyAlg(moves);
+      const fromPrepared = prepared.clone().applyAlg(moves);
+      eq(crossState(fromPrepared, color), crossState(fromSolved, color), `prepared cube reaches same ${color} cross state (d${depth})`);
+      ok(!isCrossSolved(fromPrepared, color), `prepared cube cross is scrambled (${color} d${depth})`);
+
+      // Reveal analysis and replay stay exact and never equal the scramble inverse.
+      const analysis = analyzeCrossSolve(res.scramble, color, { maxRoutes: 4, timeLimitMs: 200 });
+      eq(analysis.optimalDepth, depth, `cross-only analysis depth (${color} d${depth})`);
+      ok(analysis.routes.length >= 1 && analysis.routes.length <= 4, `cross-only reveal routes (${color} d${depth})`);
+      ok(analysis.routes.every((r) => isCrossSolved(fromSolved.clone().applyAlg(r.moves), color)), `every shown route solves cross (${color} d${depth})`);
+      const invKey = invertAlg(moves).join(' ');
+      ok(analysis.routes.some((r) => r.optimal && r.moveCount === depth), `reveal shows an optimal route (${color} d${depth})`);
+      ok(analysis.best.moves.join(' ') !== invKey, `best route is not literal scramble inverse (${color} d${depth})`);
+      ok(analysis.routes.every((r) => r.moves.join(' ') !== invKey), `no shown route is literal scramble inverse (${color} d${depth})`);
+      ok(analysis.routes.find((r) => r.optimal).moves.join(' ') !== invKey, `optimal route is not literal scramble inverse (${color} d${depth})`);
+      const replay = buildReplayStates(res.scramble, analysis.best.moves);
+      eq(replay.states.length, analysis.best.moves.length + 1, `cross-only replay state count (${color} d${depth})`);
+      eq(replay.states[0], fromSolved.toFacelets().join(''), `cross-only replay starts at scramble (${color} d${depth})`);
+      eq(replay.states[replay.states.length - 1], fromSolved.clone().applyAlg(analysis.best.moves).toFacelets().join(''), `cross-only replay follows shown route (${color} d${depth})`);
+    }
+  }
+
+  // Shorter than the full-cube scramble at the same depth; default untouched.
+  for (const color of ['white', 'yellow']) {
+    for (const depth of [3, 5, 7]) {
+      const seed = 8080 + depth;
+      const full = generateCrossScramble({ color, depthMode: 'exact', exactDepth: depth, rng: makeRng(seed) });
+      const short = generateCrossScramble({ color, depthMode: 'exact', exactDepth: depth, crossOnly: true, rng: makeRng(seed) });
+      ok(parseAlg(full.scramble).length >= 20, `full-cube ${color} d${depth} stays 20+ moves`);
+      eq(full.crossOnly, undefined, 'full-cube result does not carry crossOnly');
+      eq(short.crossOnly, true, 'cross-only result carries crossOnly');
+      eq(parseAlg(short.scramble).length, depth + 3, `cross-only ${color} d${depth} is short`);
+      ok(parseAlg(short.scramble).length < parseAlg(full.scramble).length, `cross-only ${color} d${depth} shorter than full cube`);
+    }
+  }
+
+  // Depth presets and Any keep their depth ranges; dual alternates colors.
+  const presetRng = makeRng(20260611);
+  for (const [mode, [lo, hi]] of [['easy', [2, 4]], ['medium', [5, 6]], ['hard', [7, 8]]]) {
+    for (let i = 0; i < 8; i++) {
+      const res = generateCrossScramble({ color: 'white', depthMode: mode, crossOnly: true, rng: presetRng });
+      ok(res && res.optimalDepth >= lo && res.optimalDepth <= hi, `cross-only ${mode} yields depth ${lo}-${hi}`);
+      eq(res.depthMode, mode, `cross-only ${mode} records mode`);
+      eq(parseAlg(res.scramble).length, res.optimalDepth + 3, `cross-only ${mode} stays short`);
+    }
+  }
+  for (let i = 0; i < 16; i++) {
+    const res = generateCrossScramble({ color: 'yellow', depthMode: 'any', crossOnly: true, rng: presetRng });
+    ok(res && res.optimalDepth >= 1 && res.optimalDepth <= 8, 'cross-only any yields depth 1-8');
+    eq(parseAlg(res.scramble).length, res.optimalDepth + 3, 'cross-only any stays short');
+  }
+  const dualSeen = new Set();
+  for (let i = 0; i < 24; i++) {
+    const res = generateCrossScramble({ color: 'dual', depthMode: 'medium', crossOnly: true, rng: presetRng });
+    dualSeen.add(res.crossColor);
+    eq(crossOptimalDepth(res.scramble, res.crossColor), res.optimalDepth, 'cross-only dual depth verified');
+    eq(parseAlg(res.scramble).length, res.optimalDepth + 3, 'cross-only dual stays short');
+  }
+  eq([...dualSeen].sort(), ['white', 'yellow'], 'cross-only dual produces both colors');
+
+  // Time slices and trivial depths 1-2 return cleanly without hanging.
+  const limited = generateCrossScramble({ color: 'white', depthMode: 'exact', exactDepth: 7, crossOnly: true, rng: makeRng(17), timeLimitMs: 0.0001 });
+  ok(limited === null || (limited.crossOnly === true && isWcaScramble(limited.scramble)), 'tiny time limit returns null or valid cross-only scramble');
+  for (const depth of [1, 2]) {
+    const t0 = performance.now();
+    const res = generateCrossScramble({ color: 'yellow', depthMode: 'exact', exactDepth: depth, crossOnly: true, rng: makeRng(66 + depth) });
+    ok(res && res.optimalDepth === depth, `trivial depth ${depth} still generates`);
+    eq(parseAlg(res.scramble).length, depth + 3, `trivial depth ${depth} uses short obfuscation`);
+    ok(parseAlg(res.scramble).length < 20, `trivial depth ${depth} stays short`);
+    ok(performance.now() - t0 < 1000, `trivial depth ${depth} does not hang`);
+  }
+
+  // Mask keys cover only the 4 target cross edges + all 6 centres.
+  eq(crossOnlyMaskKeys('white'), ['e0', 'e1', 'e2', 'e3', 'm0', 'm1', 'm2', 'm3', 'm4', 'm5'], 'white cross-only mask keys');
+  eq(crossOnlyMaskKeys('yellow'), ['e4', 'e5', 'e6', 'e7', 'm0', 'm1', 'm2', 'm3', 'm4', 'm5'], 'yellow cross-only mask keys');
+  eq(crossOnlyMaskKeys('white').length, 10, 'mask colours exactly 10 cubies');
+
+  // Orientation hint matches CubeView's actual roll for both settings.
+  const rollFor = (crossColor, crossFaceDown) => CubeView.prototype._targetRollForOrientation.call({
+    baseColor: 'white', crossColor, crossFaceDown,
+  });
+  for (const color of ['white', 'yellow']) {
+    for (const down of [true, false]) {
+      const hint = crossOnlyOrientationHint(color, down);
+      const roll = rollFor(color, down);
+      const expectedTop = roll === 0 ? 'white' : 'yellow';
+      const topWord = expectedTop === 'white' ? 'White top' : 'Yellow top';
+      eq(hint.topColor, expectedTop, `hint top matches displayed ${color}/${down} orientation`);
+      eq(hint.frontColor, 'green', 'roll keeps green in front');
+      eq(hint.crossColor, color, 'hint keeps cross colour');
+      eq(hint.text, `${color === 'white' ? 'White' : 'Yellow'} cross · ${topWord} / Green front`, 'hint text names cross, top and front');
+      ok(hint.tooltip.includes('Start with cross solved & aligned') && hint.tooltip.includes(topWord), 'hint tooltip explains setup and top colour');
+    }
+  }
+
+  // Cross+1 / F2L generation paths unchanged.
+  const f2l = buildF2LDrill({ caseId: 'F2L 1' });
+  eq(f2l.scrambleText, "R U R' U'", 'F2L 1 drill scramble unchanged');
+  eq(f2l.solutionText, "U R U' R'", 'F2L 1 drill solution unchanged');
+  const fullMedium = generateCrossScramble({ color: 'white', depthMode: 'medium', rng: makeRng(99) });
+  ok(parseAlg(fullMedium.scramble).length >= 20 && fullMedium.crossOnly === undefined, 'Cross+1/full-cube generator unchanged');
 }
 
 // ------------------------------------------------------------ cross route analysis
@@ -734,6 +895,36 @@ function crossEdgesDSolved(cube) {
   const resetDef = cubeJs.slice(cubeJs.indexOf('resetView() {'), cubeJs.indexOf('/** Move the camera straight back'));
   ok(resetDef.includes('this._endDrag();'), 'resetView ends active drag');
   ok(resetDef.includes('this.roll = this.targetRoll;'), 'resetView snaps roll');
+}
+
+// ------------------------------------------- Cross-only view wiring contract
+{
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const viewJs = fs.readFileSync(path.join(rootDir, 'src', 'features', 'trainer', 'TrainerView.js'), 'utf8');
+  const configStart = viewJs.indexOf('_renderConfig() {');
+  const configFn = viewJs.slice(configStart, viewJs.indexOf('_f2lGroupedFilterCount(f =', configStart));
+  ok(configFn.includes("toggleChip('crossOnly', 'Cross only'"), 'Cross tab renders a Cross only toggle');
+  ok(configFn.includes("if (mode === 'cross') {"), 'Cross only toggle is limited to Cross mode');
+  ok(configFn.includes("toggleChip('highlightPair', 'Highlight pair'"), 'Cross+1 highlight pair toggle preserved');
+  ok(configFn.includes("toggleChip('maskPieces', 'Mask pieces'"), 'F2L mask pieces toggle preserved');
+  const toggleFn = viewJs.slice(viewJs.indexOf('_toggleConfig(key) {'), viewJs.indexOf('_patchMode(mode, patch'));
+  ok(toggleFn.includes("reset: key === 'crossOnly'"), 'toggling Cross only rebuilds scramble queue immediately');
+  const pumpFn = viewJs.slice(viewJs.indexOf('_pump(mode) {'), viewJs.indexOf('_resetMode(mode) {'));
+  ok(pumpFn.includes("crossOnly: mode === 'cross' && Boolean(settings.crossOnly)"), 'only Cross requests cross-only scrambles');
+  const entryFn = viewJs.slice(viewJs.indexOf('_makeCrossEntry(mode, res, settings) {'), viewJs.indexOf('_enqueuePlan('));
+  ok(entryFn.includes('crossOnly: mode === \'cross\' && Boolean(res.crossOnly ?? settings.crossOnly)'), 'entry records whether the scramble is cross-only');
+  const targetFn = viewJs.slice(viewJs.indexOf('_cubeTargetState() {'), viewJs.indexOf('_syncCubeChrome() {'));
+  ok(targetFn.includes("if (mode === 'cross' && entry.crossOnly)") && targetFn.includes("keys: crossOnlyMaskKeys(entry.crossColor), dim: 'blackout'"), 'cross-only cube masks 4 edges + 6 centres in blackout');
+  ok(targetFn.includes("dim: r.dim || 'dim'"), 'replay uses its own dim mode');
+  const scrambleFn = viewJs.slice(viewJs.indexOf('_renderScramble() {'), viewJs.indexOf('_renderBlindBar() {'));
+  ok(scrambleFn.includes('crossOnlyOrientationHint(entry.crossColor') && scrambleFn.includes('data-orientation-hint'), 'Cross-only scramble renders orientation hint');
+  const playFn = viewJs.slice(viewJs.indexOf('_playRoute(routeKey'), viewJs.indexOf('// ------------------------------------------------------------- rendering'));
+  ok(playFn.includes('crossOnly ? crossOnlyMaskKeys(entry.crossColor) : crossEdgeKeys(entry.crossColor)'), 'cross-only replay keeps the full mask highlight');
+  ok(playFn.includes("dim: crossOnly ? 'blackout' : 'dim'"), 'cross-only replay stays in blackout');
+  const startReplayFn = viewJs.slice(viewJs.indexOf('_startReplay(states, moves'), viewJs.indexOf('_stopReplay() {'));
+  ok(startReplayFn.includes("dim: opts.dim === 'blackout' ? 'blackout' : 'dim'"), 'replay stores dim mode for masked replays');
+  const appearanceFn = viewJs.slice(viewJs.indexOf('setAppearance(customization'), viewJs.indexOf('_applyCubeAppearance() {'));
+  ok(appearanceFn.includes('this._renderScramble();'), 'appearance change refreshes orientation hint');
 }
 
 // ------------------------------------------------- depth breakdown markup

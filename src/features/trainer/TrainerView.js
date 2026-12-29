@@ -29,6 +29,7 @@ import { escapeHtml, blurOnPointer, makeId, formatTimestamp, prefersReducedMotio
 import {
   CROSS_COLOR_LABELS, F2L_GROUP_LABELS, F2L_TRAINER_CASE_IDS, F2L_SLOT_LABELS,
   generateCrossScramble, analyzeCrossSolve, buildReplayStates, analyzeCrossPlus1,
+  crossOnlyMaskKeys, crossOnlyOrientationHint,
   pairBadgeFor, buildF2LDrill, activeF2LCaseIds, f2lSelectorRows, weakestCaseIds,
   pickRandomCaseId, pickWeightedCaseId, nextRecapCase, computeModeStats,
   computeBlindAccuracy, computeDepthBreakdown, buildF2LCaseTable, sortF2LCaseRows,
@@ -709,6 +710,7 @@ export class TrainerView {
     this.engine.configure({ holdDelayMs: this.customization.timer.holdDelayMs });
     this._applyCubeAppearance();
     if (this.active && !this.destroyed) {
+      this._renderScramble();
       this._renderStats();
       this._renderPanels();
       this._syncVisual(performance.now());
@@ -980,6 +982,9 @@ export class TrainerView {
       parts.push(selectField('depthMode', 'Depth', DEPTH_MODE_OPTIONS, ms.depthMode));
       parts.push(selectField('exactDepth', 'Exact', Array.from({ length: 8 }, (_, i) => [String(i + 1), `${i + 1} moves`]), String(ms.exactDepth)));
       parts.push(selectField('color', 'Cross', CROSS_COLOR_OPTIONS, ms.color));
+      if (mode === 'cross') {
+        parts.push(toggleChip('crossOnly', 'Cross only', Boolean(ms.crossOnly), 'Short scramble for the cross only, with everything else masked. Turn off for a full-cube scramble.'));
+      }
       if (mode === 'crossPlus1') {
         const pairOpts = [['auto', 'Auto (easiest)'], ['random', 'Random pair']];
         for (const slot of ['FR', 'FL', 'BL', 'BR']) {
@@ -1168,7 +1173,8 @@ export class TrainerView {
     if (!this.hydrated) return;
     const mode = this.mode;
     const current = Boolean(this.store.settings[mode][key]);
-    this._patchMode(mode, { [key]: !current }, { reset: false });
+    // Cross-only changes what a scramble is, so rebuild the queue immediately.
+    this._patchMode(mode, { [key]: !current }, { reset: key === 'crossOnly' });
   }
 
   _patchMode(mode, patch, { reset = false } = {}) {
@@ -1489,6 +1495,7 @@ export class TrainerView {
       planning: false,
       planError: '',
       targetPair: 'auto',
+      crossOnly: mode === 'cross' && Boolean(res.crossOnly ?? settings.crossOnly),
     };
     if (mode === 'crossPlus1') {
       entry.targetPair = normalizePairTarget(settings.targetPair);
@@ -1626,6 +1633,7 @@ export class TrainerView {
         color: settings.color,
         depthMode: settings.depthMode,
         exactDepth: settings.exactDepth,
+        crossOnly: mode === 'cross' && Boolean(settings.crossOnly),
         timeLimitMs: Math.max(6, remaining),
       });
       if (this.destroyed || !this.active || this.mode !== mode || this.epochs[mode] !== epoch) return;
@@ -1796,7 +1804,7 @@ export class TrainerView {
       const r = this.replay;
       const idx = this._replayAnimating ? this._replayShownIndex : r.index;
       const facelets = r.states[Math.max(0, Math.min(r.states.length - 1, idx))] || '';
-      return { facelets, keys: r.highlightKeys || [], dim: 'dim' };
+      return { facelets, keys: r.highlightKeys || [], dim: r.dim || 'dim' };
     }
     if (!entry) return { facelets: '', keys: [], dim: 'dim' };
     if (mode === 'f2l') {
@@ -1812,6 +1820,9 @@ export class TrainerView {
     if (!entry.scramble) return { facelets: '', keys: [], dim: 'dim' };
     let facelets = '';
     try { facelets = scrambleFacelets(entry.scramble).join(''); } catch { facelets = ''; }
+    if (mode === 'cross' && entry.crossOnly) {
+      return { facelets, keys: crossOnlyMaskKeys(entry.crossColor), dim: 'blackout' };
+    }
     let keys = [];
     if (mode === 'crossPlus1' && this.store.settings.crossPlus1.highlightPair && entry.plan?.highlightKeys) {
       keys = entry.plan.highlightKeys;
@@ -1982,6 +1993,7 @@ export class TrainerView {
       index,
       playing: Boolean(opts.playing) && index < maxIndex,
       highlightKeys: Array.isArray(opts.highlightKeys) ? opts.highlightKeys.slice() : [],
+      dim: opts.dim === 'blackout' ? 'blackout' : 'dim',
       label: opts.label || 'Replay',
       key: opts.key || '',
     };
@@ -2247,8 +2259,10 @@ export class TrainerView {
         const idx = Math.max(0, Math.min(routes.length - 1, Number(routeKey) || 0));
         const route = routes[idx];
         const built = buildReplayStates(entry.scramble, route.moves);
+        const crossOnly = Boolean(entry.crossOnly);
         this._startReplay(built.states, route.moves, {
-          highlightKeys: crossEdgeKeys(entry.crossColor),
+          highlightKeys: crossOnly ? crossOnlyMaskKeys(entry.crossColor) : crossEdgeKeys(entry.crossColor),
+          dim: crossOnly ? 'blackout' : 'dim',
           label: idx === 0 ? 'Top route' : `Alternative ${idx}`,
           key: `cross-${idx}`,
           playing: true,
@@ -2354,6 +2368,10 @@ export class TrainerView {
       const ms = this.store.settings[mode];
       const depthLabel = mode === 'crossPlus1' ? 'Cross optimal' : 'Optimal';
       bits.push(`<span class="trainer-info-pill" data-tooltip="Optimal moves for the cross only — the pair insert is not included">${depthLabel} ${entry.optimalDepth} ${entry.optimalDepth === 1 ? 'move' : 'moves'}</span>`);
+      if (mode === 'cross' && entry.crossOnly) {
+        const hint = crossOnlyOrientationHint(entry.crossColor, this._cubeAppearance?.crossFaceDown !== false);
+        bits.push(`<span class="trainer-info-pill trainer-orientation-hint" data-orientation-hint data-tooltip="${escapeHtml(hint.tooltip)}">${escapeHtml(hint.text)}</span>`);
+      }
       if (ms.blind) bits.push('<span class="trainer-info-pill">Blind</span>');
       if (mode === 'crossPlus1') {
         if (entry.plan) bits.push(pairBadgeHtml(entry.plan.pairBadge || entry.plan.pairName));

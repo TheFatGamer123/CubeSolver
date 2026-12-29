@@ -109,6 +109,39 @@ export function crossFaceFor(crossColor) {
   return CROSS_FACES[crossColor === 'yellow' ? 'yellow' : 'white'];
 }
 
+/**
+ * Home cubie keys coloured while Cross-only masking is active: the 4 target
+ * cross edges plus all 6 centres (so the cube stays aligned and readable).
+ */
+export function crossOnlyMaskKeys(crossColor) {
+  const edges = crossColor === 'yellow'
+    ? ['e4', 'e5', 'e6', 'e7']
+    : ['e0', 'e1', 'e2', 'e3'];
+  return [...edges, 'm0', 'm1', 'm2', 'm3', 'm4', 'm5'];
+}
+
+/**
+ * Orientation hint for a Cross-only setup. The trainer cube is always drawn
+ * in the standard white-base frame; the selected cross faces down by default
+ * (`crossFaceDown` true) or up when Settings > Cube flips it. Roll is about the
+ * front-back axis, so the front face stays green either way.
+ */
+export function crossOnlyOrientationHint(crossColor = 'white', crossFaceDown = true) {
+  const color = crossColor === 'yellow' ? 'yellow' : 'white';
+  const down = crossFaceDown !== false;
+  const top = down ? (color === 'white' ? 'yellow' : 'white') : color;
+  const colorLabel = titleCase(color);
+  const topLabel = titleCase(top);
+  const frontLabel = 'Green';
+  return {
+    crossColor: color,
+    topColor: top,
+    frontColor: 'green',
+    text: `${colorLabel} cross · ${topLabel} top / ${frontLabel} front`,
+    tooltip: `Start with cross solved & aligned, ${topLabel} top / ${frontLabel} front (${colorLabel.toLowerCase()} cross).`,
+  };
+}
+
 /** Optimal cross move count for a scramble (or Cube) on the selected color. */
 export function crossOptimalDepth(scrambleOrCube, crossColor = 'white') {
   const cube = scrambleOrCube instanceof Cube
@@ -271,10 +304,70 @@ export function generateExactCrossScramble(face, targetDepth, rng = Math.random,
   return null;
 }
 
+// Extra moves appended at the same cross distance so a Cross-only scramble is
+// never the literal inverse of the optimal solution (which is `target` moves).
+const CROSS_ONLY_EXTRA_MOVES = 3;
+
+// "Any depth" sampling weights for depths 1..8. Full-cube 20-move scrambles
+// cluster around depth 5-6; mirroring that keeps Cross-only "Any depth" useful
+// while still allowing every depth 1-8.
+const CROSS_ONLY_ANY_WEIGHTS = Object.freeze([1, 2, 4, 12, 28, 40, 20, 5]);
+
+function pickCrossOnlyDepth(depthMode, exactDepth, rng) {
+  const [lo, hi] = depthRangeFor(depthMode, exactDepth);
+  if (depthMode !== 'any') {
+    const span = hi - lo + 1;
+    return lo + (Math.floor(rng() * span) % span);
+  }
+  const total = CROSS_ONLY_ANY_WEIGHTS.reduce((sum, w) => sum + w, 0);
+  let roll = Math.floor(rng() * total);
+  if (roll >= total) roll = total - 1;
+  for (let i = 0; i < CROSS_ONLY_ANY_WEIGHTS.length; i++) {
+    roll -= CROSS_ONLY_ANY_WEIGHTS[i];
+    if (roll < 0) return i + 1;
+  }
+  return 5;
+}
+
+/**
+ * Cross-only mode: climb the cross PDB to the target depth and add three
+ * same-distance moves. The scramble is therefore short (depth + 3 moves),
+ * exact-depth and WCA-valid, and its inverse (a depth + 3 move solution) can
+ * never equal the optimal depth-move solution shown in the reveal. Depths
+ * 1-2 work the same way thanks to the obfuscation padding.
+ */
+function generateCrossOnlyScramble(face, color, depthMode, exactDepth, rng, deadline, outOfTime) {
+  for (let attempt = 0; attempt < 16; attempt++) {
+    if (outOfTime()) return null;
+    const target = pickCrossOnlyDepth(depthMode, exactDepth, rng);
+    const remaining = deadline ? Math.max(1, Math.floor(deadline - performance.now())) : 0;
+    const scramble = generateExactCrossScramble(face, target, rng, {
+      minLength: target + CROSS_ONLY_EXTRA_MOVES,
+      timeLimitMs: remaining || 0,
+      maxAttempts: 120,
+    });
+    if (!scramble) {
+      if (outOfTime()) return null;
+      continue;
+    }
+    const moves = parseAlg(scramble);
+    if (!isWcaScramble(moves) || moves.length <= target) continue;
+    const optimalDepth = crossDepthOfMoves(face, moves);
+    if (optimalDepth !== target) continue;
+    return {
+      scramble, crossColor: color, face, optimalDepth, depthMode,
+      targetDepth: target, crossOnly: true,
+    };
+  }
+  return null;
+}
+
 /**
  * Generate one cross scramble for the chosen color/depth settings.
  * Returns { scramble, crossColor, face, optimalDepth, depthMode, targetDepth }
- * or null when a supplied timeLimitMs ran out (retry asynchronously).
+ * (plus crossOnly: true in Cross-only mode) or null when a supplied
+ * timeLimitMs ran out (retry asynchronously). The default stays the full-cube
+ * 20+ move scramble; `crossOnly` produces a short exact-cross scramble.
  */
 export function generateCrossScramble(opts = {}) {
   const rng = typeof opts.rng === 'function' ? opts.rng : Math.random;
@@ -287,6 +380,10 @@ export function generateCrossScramble(opts = {}) {
   const timeLimitMs = Number(opts.timeLimitMs) > 0 ? Number(opts.timeLimitMs) : 0;
   const deadline = timeLimitMs ? performance.now() + timeLimitMs : 0;
   const outOfTime = () => Boolean(deadline) && performance.now() > deadline;
+
+  if (opts.crossOnly) {
+    return generateCrossOnlyScramble(face, color, depthMode, exactDepth, rng, deadline, outOfTime);
+  }
 
   if (depthMode === 'any') {
     for (let i = 0; i < 24; i++) {
@@ -378,6 +475,31 @@ export function analyzeCrossSolve(scrambleOrCube, crossColor = 'white', opts = {
   for (const sol of res.solutions) {
     if (routes.length >= maxRoutes) break;
     add(sol);
+  }
+  // Cost-aware search may return only routes one or two moves longer when
+  // they are cheaper to execute. Keep one exact-optimal route in view so the
+  // reveal always matches the exact "Optimal N moves" depth pill.
+  if (maxRoutes > 1 && !routes.some((route) => route.optimal)) {
+    let optimalSol = res.solutions.find((sol) => sol.moves.length === res.optimalDepth);
+    if (!optimalSol) {
+      try {
+        const exact = solveCross(cube, face, {
+          timeLimitMs: Math.min(60, Number(opts.timeLimitMs ?? 140) || 140),
+          extraDepth: 0,
+          maxSolutions: Math.max(4, maxRoutes),
+        });
+        if (exact.best && exact.best.moves.length === res.optimalDepth) optimalSol = exact.best;
+      } catch { optimalSol = null; }
+    }
+    if (optimalSol) {
+      const route = routeFromSolution(optimalSol, res.optimalDepth);
+      const key = route.moves.join(' ');
+      if (!seen.has(key)) {
+        if (routes.length < maxRoutes) routes.push(route);
+        else routes[routes.length - 1] = route;
+        seen.add(key);
+      }
+    }
   }
   return {
     crossColor: color,

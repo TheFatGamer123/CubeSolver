@@ -35,6 +35,7 @@ export const DEFAULT_TRAINER_SETTINGS = Object.freeze({
     color: 'white',
     blind: false,
     showCube: true,
+    crossOnly: true,
   }),
   crossPlus1: Object.freeze({
     depthMode: 'any',
@@ -120,6 +121,7 @@ function cleanCrossSettings(raw, fallback) {
     color: cleanEnum(src.color, CROSS_COLORS, fallback.color),
     blind: cleanBool(src.blind, fallback.blind),
     showCube: cleanBool(src.showCube, fallback.showCube),
+    crossOnly: cleanBool(src.crossOnly, fallback.crossOnly),
   };
 }
 

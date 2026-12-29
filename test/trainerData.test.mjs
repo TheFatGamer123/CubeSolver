@@ -56,7 +56,11 @@ function fresh(label) {
   eq(d.activeMode, 'cross', 'default mode is Cross');
   eq(d.cross.color, 'white', 'default cross color white');
   eq(d.cross.depthMode, 'any', 'default cross depth filter any');
+  eq(d.cross.crossOnly, true, 'default Cross-only ON');
+  eq(DEFAULT_TRAINER_SETTINGS.cross.crossOnly, true, 'default constant enables Cross-only');
   eq(d.crossPlus1.targetPair, 'auto', 'default Cross+1 target Auto');
+  ok(!('crossOnly' in d.crossPlus1), 'Cross+1 has no Cross-only setting');
+  ok(!('crossOnly' in d.f2l), 'F2L has no Cross-only setting');
   eq(d.f2l.slot, 'FR', 'default F2L slot FR');
   eq(d.f2l.preAuf, 'none', 'default F2L pre-AUF none');
   eq(d.f2l.rotateY, 'none', 'default F2L rotate none');
@@ -91,7 +95,7 @@ function fresh(label) {
 
   const rich = {
     activeMode: 'f2l',
-    cross: { depthMode: 'exact', exactDepth: 7, color: 'dual', blind: true, showCube: false },
+    cross: { depthMode: 'exact', exactDepth: 7, color: 'dual', blind: true, showCube: false, crossOnly: false },
     crossPlus1: {
       depthMode: 'hard', exactDepth: 2, color: 'yellow', blind: true, showCube: false,
       targetPair: 'BR', highlightPair: true,
@@ -107,7 +111,7 @@ function fresh(label) {
   const clean = sanitizeTrainerSettings(rich);
   eq(clean, {
     activeMode: 'f2l',
-    cross: { depthMode: 'exact', exactDepth: 7, color: 'dual', blind: true, showCube: false },
+    cross: { depthMode: 'exact', exactDepth: 7, color: 'dual', blind: true, showCube: false, crossOnly: false },
     crossPlus1: {
       depthMode: 'hard', exactDepth: 2, color: 'yellow', blind: true, showCube: false,
       targetPair: 'BR', highlightPair: true,
@@ -137,6 +141,9 @@ function fresh(label) {
   eq(bad.cross.color, 'white', 'invalid color falls back');
   eq(bad.cross.blind, true, 'boolean coercion for blind');
   eq(bad.cross.showCube, false, 'boolean coercion for showCube');
+  eq(bad.cross.crossOnly, true, 'missing crossOnly keeps default ON for older files');
+  eq(sanitizeTrainerSettings({ cross: { crossOnly: false } }).cross.crossOnly, false, 'persisted Cross-only off survives');
+  eq(sanitizeTrainerSettings({ cross: { crossOnly: 0 } }).cross.crossOnly, false, 'falsy crossOnly coerced off');
   eq(bad.crossPlus1.targetPair, 'auto', 'invalid target pair falls back');
   eq(bad.crossPlus1.exactDepth, 1, 'exactDepth clamps low');
   eq(bad.crossPlus1.color, 'white', 'invalid Cross+1 color falls back');
@@ -218,6 +225,7 @@ function fresh(label) {
   eq(clean.settings.activeMode, 'crossPlus1', 'valid active mode kept');
   eq(clean.settings.cross.color, 'yellow', 'partial cross settings merged additively');
   eq(clean.settings.cross.depthMode, 'any', 'missing cross setting filled with default');
+  eq(clean.settings.cross.crossOnly, true, 'missing crossOnly filled with default ON');
   eq(clean.settings.f2l.selectedCaseIds.length, 41, 'missing F2L selection filled with all cases');
 
   const crossReps = clean.modes.cross.reps;
@@ -329,6 +337,7 @@ try {
     eq(loaded.settings.f2l.slot, 'BL', 'persisted F2L slot restored');
     eq(loaded.settings.f2l.selectedCaseIds, ['F2L 5'], 'persisted case selection restored (deduped, invalid dropped)');
     eq(loaded.settings.cross.depthMode, 'any', 'missing settings filled additively');
+    eq(loaded.settings.cross.crossOnly, true, 'missing crossOnly filled additively as ON');
     eq(loaded.modes.cross.reps.length, 1, 'persisted cross rep loaded');
     eq(loaded.modes.cross.reps[0].blindRating, 'clean', 'blind rating preserved');
     eq(loaded.modes.f2l.reps.length, 1, 'persisted F2L rep loaded');
@@ -341,6 +350,7 @@ try {
     eq(res, { ok: true }, 'save resolves ok');
     eq(saved.length, 1, 'save sent through trainer IPC');
     eq(saved[0].version, 1, 'saved schema version');
+    eq(saved[0].settings.cross.crossOnly, true, 'saved trainer settings include crossOnly');
     eq(saved[0].modes.cross.reps.length, 2, 'saved trainer reps');
     ok(!('futureField' in saved[0]), 'unknown future field not written back');
     eq(timerCalls.length, 0, 'trainer saves never call timer/library IPC');
@@ -448,12 +458,14 @@ try {
     const store = m.emptyTrainerStore();
     store.settings.activeMode = 'f2l';
     store.settings.f2l.slot = 'FL';
+    store.settings.cross.crossOnly = false;
     store.modes.f2l.reps.push({ id: 'b1', timestamp: 10, timeMs: 1200, penalty: 'none', scramble: 'R U', caseId: 'F2L 1', caseName: 'F2L 1', slot: 'FL', preAuf: 'none', rotateY: 'none', crossColor: 'white', alg: '', displayMode: 'both' });
     eq(await m.saveTrainerStore(store), { ok: true }, 'browser save ok');
     const m2 = await fresh('trainer-browser-reload');
     const loaded = await m2.loadTrainerStore();
     eq(loaded.settings.activeMode, 'f2l', 'browser round-trips active mode');
     eq(loaded.settings.f2l.slot, 'FL', 'browser round-trips F2L slot');
+    eq(loaded.settings.cross.crossOnly, false, 'browser round-trips Cross-only setting');
     eq(loaded.modes.f2l.reps.length, 1, 'browser round-trips F2L rep');
     eq(loaded.modes.f2l.caseStats['F2L 1'].attempts, 1, 'browser reload rebuilds case stats');
   }

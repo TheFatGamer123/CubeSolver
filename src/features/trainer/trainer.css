@@ -142,6 +142,7 @@
   white-space: nowrap;
 }
 .trainer-info-pill.is-warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+.trainer-info-pill.trainer-orientation-hint { color: var(--muted); font-weight: 550; }
 
 /* ----------------------------------------------------------- config bar */
 .trainer-config {
