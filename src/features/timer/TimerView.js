@@ -34,6 +34,7 @@ const MAX_UNDO = 30;
 const MAX_COMMENT_LENGTH = 1000;
 const MAX_TIME_MS = 24 * 60 * 60 * 1000;
 const HOLD_DELAY_OPTIONS = [0, 150, 300, 550];
+const RESET_VIEW_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v6h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.6 15a8 8 0 1 0 2.2-8.4L4 10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 function isEditableTarget(target) {
   if (!target) return false;
@@ -168,7 +169,7 @@ export class TimerView {
         </div>
         <div class="timer-preview-panel">
           <div class="timer-preview-mount" data-preview-mount></div>
-          <button class="timer-expand-btn" data-expand-preview type="button" aria-label="Expand cube preview" data-tooltip="Expand cube preview">
+          <button class="timer-cube-overlay-btn timer-expand-btn" data-expand-preview type="button" aria-label="Expand cube preview" data-tooltip="Expand cube preview">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
         </div>
@@ -190,6 +191,7 @@ export class TimerView {
         <button class="timer-chip timer-chip-plus" data-solve-action="+2" type="button" data-tooltip="Add a +2 penalty to the latest solve" hidden>+2</button>
         <button class="timer-chip timer-chip-dnf" data-solve-action="DNF" type="button" data-tooltip="Mark the latest solve as DNF" hidden>DNF</button>
         <button class="timer-chip timer-chip-danger" data-solve-action="delete" type="button" data-tooltip="Delete the latest solve" hidden>Delete</button>
+        <span class="timer-sep timer-gear-sep" aria-hidden="true"></span>
         <button class="timer-gear-btn" data-timer-settings type="button" aria-label="Timer settings" aria-haspopup="true" aria-expanded="false" aria-controls="timer-settings-pop" data-tooltip="Timer settings">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Zm9 3.8-.1-1.2 2-1.5-2-3.4-2.3 1a8.7 8.7 0 0 0-2-1.2L16.2 3h-4l-.4 2.5a8.7 8.7 0 0 0-2 1.2l-2.3-1-2 3.4 2 1.5-.1 1.2.1 1.2-2 1.5 2 3.4 2.3-1a8.7 8.7 0 0 0 2 1.2l.4 2.5h4l.4-2.5a8.7 8.7 0 0 0 2-1.2l2.3 1 2-3.4-2-1.5.1-1.2Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
         </button>
@@ -322,6 +324,13 @@ export class TimerView {
 
     this.expandEl.addEventListener('click', (e) => {
       if (this.expandEl.hidden || this.expandEl.classList.contains('is-closing')) return;
+      const reset = e.target.closest('[data-expand-reset]');
+      if (reset) {
+        if (reset.hidden) return;
+        blurOnPointer(e, reset);
+        try { this.expandedCube?.resetView?.(); } catch { /* ignore */ }
+        return;
+      }
       const backdrop = this.expandEl.firstElementChild;
       if (e.target === backdrop || e.target.closest('[data-expand-close]')) {
         this._closeExpandedPreview();
@@ -937,6 +946,10 @@ export class TimerView {
         fov: 34,
       });
       this.expandedCube.setFacelets(scrambleFacelets(this.currentScramble).join(''), []);
+      // Only expose Reset once the interactive cube actually exists, so the
+      // fallback view never shows a dead camera control.
+      const resetBtn = this.expandEl.querySelector('[data-expand-reset]');
+      if (resetBtn) resetBtn.hidden = false;
     } catch (err) {
       console.warn('Timer expanded preview unavailable:', err);
       this.expandedCube = null;
@@ -961,7 +974,9 @@ export class TimerView {
           </div>
           <button class="timer-modal-close timer-expand-close" data-expand-close type="button" aria-label="Close cube preview">×</button>
         </div>
-        <div class="timer-expand-mount" data-expand-mount></div>
+        <div class="timer-expand-mount" data-expand-mount>
+          <button class="timer-cube-overlay-btn timer-expand-reset" data-expand-reset type="button" aria-label="Reset camera view" data-tooltip="Reset camera view" data-tooltip-placement="bottom" hidden>${RESET_VIEW_ICON}</button>
+        </div>
         <div class="timer-expand-hint">Drag to orbit · Scroll to zoom · Double-click to reset</div>
       </div>
     </div>`;

@@ -1762,6 +1762,8 @@ body[data-bg-scope="timer"]:not([data-view="timer"]) .trainer-view { background:
 .trainer-replay-viewport,
 .trainer-replay-bar,
 .timer-preview-panel,
+.timer-stats,
+.timer-history,
 .timer-solve-tile,
 .timer-session-select,
 .timer-session-rename,

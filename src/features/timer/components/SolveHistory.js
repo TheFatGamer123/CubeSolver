@@ -1,4 +1,4 @@
-// "Last 6, newest first" solve strip and the All solves link.
+// "Recent solves" strip (the newest 6, newest first) and the All solves link.
 import { formatSolveResult } from '../timerEngine.js';
 import { escapeHtml, blurOnPointer } from '../util.js';
 
@@ -11,8 +11,8 @@ export class SolveHistory {
     this.onAllSolves = handlers.onAllSolves || (() => {});
     this.container.innerHTML = `<section class="timer-history" aria-label="Recent solves">
       <div class="timer-history-head">
-        <span class="timer-history-title">Last 6, newest first</span>
-        <button class="timer-all-link" data-all-solves type="button">All solves</button>
+        <span class="timer-history-title" title="Last 6 solves, newest first">Recent solves</span>
+        <button class="timer-all-link" data-all-solves type="button" data-tooltip="Open the full solve history">All solves</button>
       </div>
       <div class="timer-history-strip" data-history-strip></div>
     </section>`;

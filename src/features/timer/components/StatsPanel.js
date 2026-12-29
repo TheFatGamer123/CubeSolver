@@ -5,14 +5,17 @@ import {
   computeStats, formatMetric, formatSolveResult, solveEffectiveMs, trendSeries,
 } from '../timerEngine.js';
 
+// Casing follows WCA notation: Single and Mean are full words, while mo3 /
+// aoN stay lowercase as standard cubing abbreviations. Each label carries a
+// plain-language title so the mixed casing never reads as an inconsistency.
 const ROWS = [
-  { key: 'single', label: 'Single' },
-  { key: 'mo3', label: 'mo3' },
-  { key: 'ao5', label: 'ao5' },
-  { key: 'ao12', label: 'ao12' },
-  { key: 'ao50', label: 'ao50' },
-  { key: 'ao100', label: 'ao100' },
-  { key: 'mean', label: 'Mean' },
+  { key: 'single', label: 'Single', tip: 'Single solve — the fastest individual solve in this session' },
+  { key: 'mo3', label: 'mo3', tip: 'Mean of 3 — average of the last 3 solves (can include +2 or DNF)' },
+  { key: 'ao5', label: 'ao5', tip: 'Average of 5 — trimmed mean of the last 5 solves (drops the best and worst)' },
+  { key: 'ao12', label: 'ao12', tip: 'Average of 12 — trimmed mean of the last 12 solves' },
+  { key: 'ao50', label: 'ao50', tip: 'Average of 50 — trimmed mean of the last 50 solves' },
+  { key: 'ao100', label: 'ao100', tip: 'Average of 100 — trimmed mean of the last 100 solves' },
+  { key: 'mean', label: 'Mean', tip: 'Mean — average of every solve in this session' },
 ];
 
 const CHART_W = 300;
@@ -122,7 +125,7 @@ export class StatsPanel {
         <span class="timer-stats-corner" aria-hidden="true"></span>
         <span class="timer-stats-colhead">Now</span>
         <span class="timer-stats-colhead">Best</span>
-        ${ROWS.map((row) => `<span class="timer-stats-label">${row.label}</span>
+        ${ROWS.map((row) => `<span class="timer-stats-label" title="${escapeAttr(row.tip)}">${row.label}</span>
           <span class="timer-stat-value" data-stat="${row.key}-now">—</span>
           <span class="timer-stat-value" data-stat="${row.key}-best">—</span>`).join('')}
       </div>

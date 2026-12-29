@@ -115,7 +115,7 @@ export class AlgorithmsView {
             <h2 class="alg-title">CFOP Algorithm Library</h2>
             <p class="alg-sub">F2L, OLL and PLL cases with speedsolving-first algorithms: fingertricks, difficulty, trade-offs and trigger recipes. Open a case to follow it in 3D — the cube starts from the inverse of the algorithm and solves as you play.</p>
           </div>
-          <div class="alg-progress" aria-live="polite">
+          <div class="alg-progress" aria-live="polite" tabindex="0" data-tooltip-placement="bottom" data-progress-box>
             <div class="alg-progress-top">
               <span class="alg-progress-dot" aria-hidden="true"></span>
               <span class="alg-progress-text" data-progress-text>Loading progress…</span>
@@ -485,23 +485,30 @@ export class AlgorithmsView {
   // --------------------------------------------------------------- rendering
   _refreshProgress() {
     let learnedTotal = 0;
+    const breakdown = [];
     for (const stage of LIBRARY_STAGES) {
       const total = stage.cases.length;
       const learned = Math.min(total, (this.progress.learned[stage.key] || []).length);
       learnedTotal += learned;
+      breakdown.push(`${stage.label} ${learned}/${total}`);
       const el = this.tabCounts[stage.key];
       if (el) el.textContent = `${learned}/${total}`;
     }
+    const summary = `${learnedTotal} of ${LIBRARY_TOTAL_CASES} cases learned`;
+    const tip = this.loaded ? `${summary}: ${breakdown.join(' · ')}` : 'Loading progress…';
     if (this.progressText) {
-      this.progressText.textContent = this.loaded
-        ? `${learnedTotal} of ${LIBRARY_TOTAL_CASES} cases learned`
-        : 'Loading progress…';
+      this.progressText.textContent = this.loaded ? summary : 'Loading progress…';
     }
     if (this.progressFill) {
       const pct = LIBRARY_TOTAL_CASES ? (learnedTotal / LIBRARY_TOTAL_CASES) * 100 : 0;
       this.progressFill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
     }
-    if (this.progressEl) this.progressEl.classList.toggle('has-learned', learnedTotal > 0);
+    if (this.progressEl) {
+      this.progressEl.classList.toggle('has-learned', learnedTotal > 0);
+      this.progressEl.dataset.tooltip = tip;
+      this.progressEl.setAttribute('title', tip);
+      this.progressEl.setAttribute('aria-label', tip);
+    }
   }
 
   _syncTabs() {

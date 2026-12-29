@@ -44,6 +44,10 @@ const MAX_HISTORY_ROWS = 150;
 const REPLAY_PLAY_ICON = '<svg class="trainer-replay-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6L19 12z" fill="currentColor"/></svg>';
 const REPLAY_PAUSE_ICON = '<svg class="trainer-replay-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.6" y="5.2" width="3.8" height="13.6" rx="1.1" fill="currentColor"/><rect x="13.6" y="5.2" width="3.8" height="13.6" rx="1.1" fill="currentColor"/></svg>';
 const RESET_VIEW_ICON = '<svg class="trainer-cube-reset-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v6h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.6 15a8 8 0 1 0 2.2-8.4L4 10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const CUBE_EYE_ICON = '<svg class="trainer-cube-toggle-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.4 12S6 5.8 12 5.8 21.6 12 21.6 12 18 18.2 12 18.2 2.4 12 2.4 12z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.7" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+const CUBE_EYE_OFF_ICON = '<svg class="trainer-cube-toggle-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.2 3.2l17.6 17.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M10.4 6.1c.5-.1 1-.2 1.6-.2 6 0 9.6 6.1 9.6 6.1a17.6 17.6 0 0 1-3 3.5M6.5 7.7A17.2 17.2 0 0 0 2.4 12s3.6 6.2 9.6 6.2c1.4 0 2.6-.3 3.8-.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const CHEVRON_DOWN_ICON = '<svg class="trainer-config-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const CHEVRON_RIGHT_ICON = '<svg class="trainer-config-btn-cue" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const PAIR_TARGETS = ['auto', 'random', 'FR', 'FL', 'BL', 'BR'];
 const PAIR_COLOR_HEX = {
   White: '#e9ecef', Yellow: '#f4cb1b', Red: '#d22328', Green: '#1a9e4f',
@@ -57,7 +61,8 @@ const DEPTH_MODE_OPTIONS = [
 const CROSS_COLOR_OPTIONS = [['white', 'White'], ['yellow', 'Yellow'], ['dual', 'Dual (White / Yellow)']];
 const casesActiveLabel = (count) => `${count} ${count === 1 ? 'case' : 'cases'} active`;
 const F2L_ORDER_OPTIONS = [['random', 'Random'], ['weighted', 'Weighted'], ['recap', 'Recap']];
-const F2L_DISPLAY_OPTIONS = [['both', 'Both'], ['3d', '3D preview'], ['scramble', 'Scramble only']];
+const F2L_DISPLAY_OPTIONS = [['both', 'Scramble + 3D'], ['3d', '3D preview only'], ['scramble', 'Scramble text only']];
+const F2L_FILTER_DEFAULTS = { preAuf: 'none', rotateY: 'none', crossColor: 'white', displayMode: 'both' };
 const F2L_PRE_AUF_OPTIONS = [['none', 'None'], ['random', 'Random'], ['U', 'U'], ["U'", "U'"], ['U2', 'U2']];
 const F2L_ROTATE_OPTIONS = [['none', 'None'], ['random', 'Random'], ['y', 'y'], ["y'", "y'"], ['y2', 'y2']];
 const F2L_FILTER_OPTIONS = [['all', 'All'], ['learned', 'Learned'], ['toLearn', 'To learn'], ['weakest', 'Weakest 5']];
@@ -90,8 +95,8 @@ function optionList(options, current) {
   )).join('');
 }
 
-function selectField(setting, label, options, current) {
-  return `<label class="trainer-field"><span class="trainer-field-label">${escapeHtml(label)}</span>`
+function selectField(setting, label, options, current, tip = '') {
+  return `<label class="trainer-field"${tip ? ` data-tooltip="${escapeHtml(tip)}"` : ''}><span class="trainer-field-label">${escapeHtml(label)}</span>`
     + `<select class="trainer-select" data-setting="${escapeHtml(setting)}">${optionList(options, current)}</select></label>`;
 }
 
@@ -191,8 +196,14 @@ export class TrainerView {
     this._onWinResize = () => {
       if (!this.active || this.destroyed) return;
       this._positionModeThumb({ animate: false });
+      if (this.filtersOpen) this._positionFiltersPop();
+    };
+    this._onWinScroll = () => {
+      if (!this.active || this.destroyed || !this.filtersOpen) return;
+      this._positionFiltersPop();
     };
     window.addEventListener('resize', this._onWinResize);
+    window.addEventListener('scroll', this._onWinScroll, true);
 
     this._saveChain = Promise.resolve();
     this._persistDelay = 0;
@@ -213,9 +224,11 @@ export class TrainerView {
     this.caseSort = { key: 'id', dir: 'asc' };
     this.selectorOpen = false;
     this.repModalOpen = false;
+    this.filtersOpen = false;
     this.detailRepId = null;
     this._selectorCloseTimer = 0;
     this._repCloseTimer = 0;
+    this._panelOverrides = {};
 
     this._buildShell();
     this._buildOverlays();
@@ -226,8 +239,10 @@ export class TrainerView {
     this._onPointerUp = () => this._handlePointerUp();
     this._onPointerCancel = () => this._handlePointerCancel();
     this._onWindowBlur = () => this._handleWindowBlur();
+    this._onDocPointerDown = (e) => this._handleDocPointerDown(e);
     document.addEventListener('keydown', this._onKeyDown);
     document.addEventListener('keyup', this._onKeyUp);
+    document.addEventListener('pointerdown', this._onDocPointerDown, true);
     window.addEventListener('pointerup', this._onPointerUp);
     window.addEventListener('pointercancel', this._onPointerCancel);
     window.addEventListener('blur', this._onWindowBlur);
@@ -265,7 +280,7 @@ export class TrainerView {
           <div class="trainer-cube-panel" data-cube-panel>
             <div class="trainer-cube-mount" data-cube-mount></div>
             <button class="trainer-cube-reset" data-action="reset-view" type="button" aria-label="Reset 3D view" data-tooltip="Reset 3D view">${RESET_VIEW_ICON}</button>
-            <button class="trainer-cube-toggle" data-action="toggle-cube" type="button" data-tooltip="Show or hide the 3D preview">Hide 3D</button>
+            <button class="trainer-cube-toggle" data-action="toggle-cube" type="button" aria-label="Hide 3D preview" data-tooltip="Hide 3D preview">${CUBE_EYE_OFF_ICON}</button>
             <div class="trainer-blind-cover" aria-hidden="true">Blind · preview hidden</div>
           </div>
           <button class="trainer-cube-restore" data-action="toggle-cube-restore" type="button" data-tooltip="Show the 3D preview" hidden>Show 3D</button>
@@ -608,6 +623,7 @@ export class TrainerView {
 
   hide() {
     if (this.destroyed) return;
+    this._setFiltersOpen(false);
     this._closeSelector(true);
     this._closeRepModal(true);
     this._stopReplay();
@@ -648,10 +664,12 @@ export class TrainerView {
 
     document.removeEventListener('keydown', this._onKeyDown);
     document.removeEventListener('keyup', this._onKeyUp);
+    document.removeEventListener('pointerdown', this._onDocPointerDown, true);
     window.removeEventListener('pointerup', this._onPointerUp);
     window.removeEventListener('pointercancel', this._onPointerCancel);
     window.removeEventListener('blur', this._onWindowBlur);
     window.removeEventListener('resize', this._onWinResize);
+    window.removeEventListener('scroll', this._onWinScroll, true);
 
     if (this.cube) {
       const cube = this.cube;
@@ -888,6 +906,7 @@ export class TrainerView {
     const st = this.engine.state;
     if (st !== S.IDLE && st !== S.STOPPED) return;
     this._stopReplay();
+    this._setFiltersOpen(false);
     this.mode = mode;
     // Switching tabs drops temporary orbit/zoom/roll state; the cube is reset
     // once the incoming tab's spec and orientation have been applied.
@@ -975,14 +994,21 @@ export class TrainerView {
     } else {
       const f = s.f2l;
       const poolCount = this._f2lPool().length;
-      parts.push(`<button class="trainer-config-btn" type="button" data-action="open-selector" data-tooltip="Choose F2L cases, filter chips and subgroups">`
-        + `<span>Cases</span><span class="trainer-active-count${poolCount === 0 ? ' is-warn' : ''}" data-cases-count>${casesActiveLabel(poolCount)}</span></button>`);
+      const groupedCount = this._f2lGroupedFilterCount(f);
+      const filtersOpen = Boolean(this.filtersOpen);
+      parts.push(`<button class="trainer-config-btn trainer-config-cases" type="button" data-action="open-selector" data-tooltip="Choose F2L cases, filter chips and subgroups">`
+        + `<span>Cases</span><span class="trainer-active-count${poolCount === 0 ? ' is-warn' : ''}" data-cases-count>${casesActiveLabel(poolCount)}</span>${CHEVRON_RIGHT_ICON}</button>`);
       parts.push(selectField('drillOrder', 'Order', F2L_ORDER_OPTIONS, f.drillOrder));
-      parts.push(selectField('displayMode', 'View', F2L_DISPLAY_OPTIONS, f.displayMode));
       parts.push(selectField('slot', 'Slot', [['FR', F2L_SLOT_LABELS.FR], ['FL', F2L_SLOT_LABELS.FL], ['BR', F2L_SLOT_LABELS.BR], ['BL', F2L_SLOT_LABELS.BL], ['random', F2L_SLOT_LABELS.random]], f.slot));
-      parts.push(selectField('preAuf', 'Pre-AUF', F2L_PRE_AUF_OPTIONS, f.preAuf));
-      parts.push(selectField('rotateY', 'Rotation', F2L_ROTATE_OPTIONS, f.rotateY));
-      parts.push(selectField('crossColor', 'Cross', [['white', 'White'], ['yellow', 'Yellow']], f.crossColor));
+      parts.push(`<div class="trainer-filter-wrap" data-filter-wrap>`
+        + `<button class="trainer-config-btn trainer-filter-trigger${groupedCount ? ' has-active' : ''}" type="button" data-action="toggle-filters" aria-expanded="false" aria-haspopup="true" aria-controls="trainer-filters-pop" data-tooltip="Display mode, Pre-AUF, Rotation and Cross colour">`
+        + `<span>Filters</span><span class="trainer-filter-badge" data-filters-count hidden>0</span>${CHEVRON_DOWN_ICON}</button>`
+        + `<div class="trainer-filters-pop" id="trainer-filters-pop" data-filters-pop hidden>`
+        + selectField('displayMode', 'Display', F2L_DISPLAY_OPTIONS, f.displayMode, 'What appears with the F2L drill: scramble text and 3D preview, 3D preview only, or scramble text only')
+        + selectField('preAuf', 'Pre-AUF', F2L_PRE_AUF_OPTIONS, f.preAuf, 'Apply a U-layer adjustment before the drill; the solution undoes it first')
+        + selectField('rotateY', 'Rotation', F2L_ROTATE_OPTIONS, f.rotateY, 'Rotate the cube (y) before the drill; the solution starts by undoing it')
+        + selectField('crossColor', 'Cross colour', [['white', 'White'], ['yellow', 'Yellow']], f.crossColor, 'Which cross colour the F2L slots are solved around')
+        + '</div></div>');
       parts.push(toggleChip('hideCaseName', 'Hide case name', f.hideCaseName, 'Hide the case ID and name until the timer stops'));
       parts.push(toggleChip('maskPieces', 'Mask pieces', f.maskPieces, 'Isolate the active pair and solved cross edges'));
     }
@@ -992,6 +1018,61 @@ export class TrainerView {
     this.configEl.innerHTML = parts.join('');
     this._configMode = this.mode;
     this._syncConfig();
+  }
+
+  _f2lGroupedFilterCount(f = this.store.settings.f2l) {
+    let count = 0;
+    if (f.preAuf !== F2L_FILTER_DEFAULTS.preAuf) count += 1;
+    if (f.rotateY !== F2L_FILTER_DEFAULTS.rotateY) count += 1;
+    if (f.crossColor !== F2L_FILTER_DEFAULTS.crossColor) count += 1;
+    if (f.displayMode !== F2L_FILTER_DEFAULTS.displayMode) count += 1;
+    return count;
+  }
+
+  _setFiltersOpen(open) {
+    const next = Boolean(open) && this.hydrated && this.mode === 'f2l' && !this.destroyed;
+    this.filtersOpen = next;
+    const trigger = this.configEl?.querySelector('[data-action="toggle-filters"]');
+    const pop = this.configEl?.querySelector('[data-filters-pop]');
+    if (trigger) {
+      trigger.classList.toggle('is-open', next);
+      trigger.setAttribute('aria-expanded', next ? 'true' : 'false');
+    }
+    if (pop) pop.hidden = !next;
+    if (next) this._positionFiltersPop();
+  }
+
+  _positionFiltersPop() {
+    if (!this.filtersOpen) return;
+    const wrap = this.configEl?.querySelector('[data-filter-wrap]');
+    const trigger = this.configEl?.querySelector('[data-action="toggle-filters"]');
+    const pop = this.configEl?.querySelector('[data-filters-pop]');
+    if (!wrap || !trigger || !pop || pop.hidden) return;
+    // The popover is absolutely positioned against its wrap: convert the
+    // viewport-clamped coordinates into wrap-relative offsets.
+    const wrapRect = wrap.getBoundingClientRect();
+    const margin = 12;
+    const rect = trigger.getBoundingClientRect();
+    const popRect = pop.getBoundingClientRect();
+    const width = popRect.width || Math.min(302, window.innerWidth - margin * 2);
+    const height = popRect.height || 0;
+    let left = rect.left;
+    if (left + width > window.innerWidth - margin) left = window.innerWidth - margin - width;
+    if (left < margin) left = margin;
+    let top = rect.bottom + 8;
+    if (height && top + height > window.innerHeight - margin) {
+      const above = rect.top - 8 - height;
+      top = above >= margin ? above : Math.max(margin, window.innerHeight - margin - height);
+    }
+    pop.style.left = `${Math.round(left - wrapRect.left)}px`;
+    pop.style.top = `${Math.round(top - wrapRect.top)}px`;
+  }
+
+  _handleDocPointerDown(e) {
+    if (!this.active || this.destroyed || !this.filtersOpen) return;
+    const wrap = this.configEl?.querySelector('[data-filter-wrap]');
+    if (wrap && e.target && typeof wrap.contains === 'function' && wrap.contains(e.target)) return;
+    this._setFiltersOpen(false);
   }
 
   _ensureConfig() {
@@ -1032,6 +1113,21 @@ export class TrainerView {
       const wrap = countEl.closest('.trainer-config-btn');
       if (wrap) wrap.classList.toggle('is-warn', n === 0);
     }
+    const filterTrigger = this.configEl.querySelector('[data-action="toggle-filters"]');
+    if (filterTrigger) {
+      const grouped = this._f2lGroupedFilterCount(this.store.settings.f2l);
+      const badge = filterTrigger.querySelector('[data-filters-count]');
+      if (badge) {
+        badge.textContent = String(grouped);
+        badge.hidden = grouped === 0;
+        badge.setAttribute('aria-label', `${grouped} active filter${grouped === 1 ? '' : 's'}`);
+      }
+      filterTrigger.classList.toggle('has-active', grouped > 0);
+      filterTrigger.classList.toggle('is-open', Boolean(this.filtersOpen));
+      filterTrigger.setAttribute('aria-expanded', this.filtersOpen ? 'true' : 'false');
+      const pop = this.configEl.querySelector('[data-filters-pop]');
+      if (pop) pop.hidden = !this.filtersOpen;
+    }
     this._syncConfigDisabled();
   }
 
@@ -1040,9 +1136,10 @@ export class TrainerView {
     const state = this.engine.state;
     const busy = state !== S.IDLE && state !== S.STOPPED;
     const disabled = busy || !this.hydrated;
-    for (const el of this.configEl.querySelectorAll('select, button[data-toggle], [data-action="open-selector"]')) {
+    for (const el of this.configEl.querySelectorAll('select, button[data-toggle], [data-action="open-selector"], [data-action="toggle-filters"]')) {
       el.disabled = disabled;
     }
+    if (disabled && this.filtersOpen) this._setFiltersOpen(false);
     const inspBtn = this.configEl.querySelector('[data-action="toggle-inspection"]');
     if (inspBtn) inspBtn.disabled = !this.hydrated;
   }
@@ -1097,10 +1194,26 @@ export class TrainerView {
 
   _togglePanel(name) {
     if (!name || !this.panelBodies[name] || !this.hydrated) return;
-    const sections = { ...this.store.settings.sections, [name]: !this.store.settings.sections[name] };
+    const next = !this._panelEffectiveOpen(name);
+    this._panelOverrides[name] = next;
+    const sections = { ...this.store.settings.sections, [name]: next };
     this.store.settings = sanitizeTrainerSettings({ ...this.store.settings, sections });
     this._schedulePersist();
     this._renderPanels();
+  }
+
+  _panelEffectiveOpen(name, mode = this.mode, reps = null) {
+    if (!this.hydrated) return false;
+    if (Object.prototype.hasOwnProperty.call(this._panelOverrides, name)) {
+      return Boolean(this._panelOverrides[name]);
+    }
+    if ((mode === 'cross' || mode === 'crossPlus1') && (name === 'history' || name === 'breakdown')) {
+      const list = Array.isArray(reps) ? reps : (this.store.modes[mode]?.reps || []);
+      // Cross modes: keep the history and depth cards open by default once
+      // there is data, and collapsed on a fresh empty session.
+      return list.length > 0;
+    }
+    return Boolean(this.store.settings.sections[name]);
   }
 
   _setPanelCollapse(collapse, open, animate) {
@@ -1168,6 +1281,7 @@ export class TrainerView {
         this._syncConfig();
         break;
       case 'open-selector': this._openSelector(); break;
+      case 'toggle-filters': this._setFiltersOpen(!this.filtersOpen); break;
       case 'rate': this._setBlindRating(el?.dataset.rating || 'clean', el?.dataset.repId || null); break;
       case 'replay-prev': this._replayStep(-1); break;
       case 'replay-next': this._replayStep(1); break;
@@ -1659,6 +1773,7 @@ export class TrainerView {
         if (this.cubeMountEl) {
           this.cubeMountEl.innerHTML = '<div class="trainer-preview-fallback">Preview unavailable</div>';
         }
+        this._syncCubeChrome();
       }, { once: true });
       return this.cube;
     } catch (err) {
@@ -1669,6 +1784,7 @@ export class TrainerView {
       if (this.cubeMountEl) {
         this.cubeMountEl.innerHTML = '<div class="trainer-preview-fallback">Preview unavailable</div>';
       }
+      this._syncCubeChrome();
       return null;
     }
   }
@@ -1703,6 +1819,26 @@ export class TrainerView {
     return { facelets, keys, dim: 'dim' };
   }
 
+  _syncCubeChrome() {
+    const hydrated = this.hydrated;
+    const show = this._cubeShouldShow();
+    if (this.cubeToggleBtn) {
+      const label = show ? 'Hide 3D preview' : 'Show 3D preview';
+      const modeKey = show ? 'hide' : 'show';
+      if (this.cubeToggleBtn.dataset.cubeMode !== modeKey) {
+        this.cubeToggleBtn.innerHTML = show ? CUBE_EYE_OFF_ICON : CUBE_EYE_ICON;
+        this.cubeToggleBtn.dataset.cubeMode = modeKey;
+      }
+      this.cubeToggleBtn.setAttribute('aria-label', label);
+      this.cubeToggleBtn.dataset.tooltip = label;
+    }
+    const canReset = hydrated && !this.cubeFailed && (show || Boolean(this.replay));
+    for (const btn of this.container.querySelectorAll('.trainer-cube-reset')) {
+      btn.hidden = !canReset;
+      btn.disabled = !canReset;
+    }
+  }
+
   _syncCube() {
     if (!this.cubePanelEl) return;
     const replaying = Boolean(this.replay);
@@ -1719,10 +1855,7 @@ export class TrainerView {
       && Boolean(this.store.settings[this.mode]?.blind)
       && state === S.RUNNING;
     this.cubePanelEl.classList.toggle('is-blind-running', blindRunning);
-    if (this.cubeToggleBtn) {
-      const label = showRow ? 'Hide 3D' : 'Show 3D';
-      if (this.cubeToggleBtn.textContent !== label) this.cubeToggleBtn.textContent = label;
-    }
+    this._syncCubeChrome();
     if (!show) {
       if (this.cube) {
         this._cubeActive = false;
@@ -1731,6 +1864,7 @@ export class TrainerView {
       return;
     }
     const cube = this._ensureCube();
+    this._syncCubeChrome();
     if (!cube) return;
     const active = Boolean(this.active);
     this._cubeActive = active;
@@ -1801,6 +1935,7 @@ export class TrainerView {
     } else if (this.cubePanelEl && this.cubeMountEl && this.cubeMountEl.parentElement !== this.cubePanelEl) {
       this.cubePanelEl.insertBefore(this.cubeMountEl, this.cubePanelEl.firstChild);
     }
+    this._syncCubeChrome();
     requestAnimationFrame(() => {
       if (this.destroyed || !this.active) return;
       if (on && !this.replay) return;
@@ -2217,7 +2352,8 @@ export class TrainerView {
     const unlocked = this._revealUnlocked(entry);
     if (mode === 'cross' || mode === 'crossPlus1') {
       const ms = this.store.settings[mode];
-      bits.push(`<span class="trainer-info-pill">Optimal ${entry.optimalDepth} ${entry.optimalDepth === 1 ? 'move' : 'moves'}</span>`);
+      const depthLabel = mode === 'crossPlus1' ? 'Cross optimal' : 'Optimal';
+      bits.push(`<span class="trainer-info-pill" data-tooltip="Optimal moves for the cross only — the pair insert is not included">${depthLabel} ${entry.optimalDepth} ${entry.optimalDepth === 1 ? 'move' : 'moves'}</span>`);
       if (ms.blind) bits.push('<span class="trainer-info-pill">Blind</span>');
       if (mode === 'crossPlus1') {
         if (entry.plan) bits.push(pairBadgeHtml(entry.plan.pairBadge || entry.plan.pairName));
@@ -2287,7 +2423,10 @@ export class TrainerView {
     add('ao5', formatMetric(stats.ao5, decimals));
     add('ao12', formatMetric(stats.ao12, decimals));
     add('Session avg', formatMetric(stats.sessionAvg, decimals));
-    add('Reps', String(stats.count), { sub: `${stats.ok} OK · ${stats.plus2} +2 · ${stats.dnf} DNF` });
+    const repSub = mode === 'f2l'
+      ? `${stats.ok} OK · ${stats.plus2} +2 · ${stats.dnf} DNF · ${stats.count} F2L reps`
+      : `${stats.ok} OK · ${stats.plus2} +2 · ${stats.dnf} DNF`;
+    add('Reps', String(stats.count), { sub: repSub });
     if (mode === 'cross' || mode === 'crossPlus1') {
       const acc = computeBlindAccuracy(reps);
       add('Blind clean', acc.cleanPctText, {
@@ -2295,7 +2434,7 @@ export class TrainerView {
       });
     } else {
       const learned = this._f2lLearnedSet();
-      add('Learned', `${learned.size} / ${F2L_TRAINER_CASE_IDS.length}`, { sub: `${stats.count} F2L reps` });
+      add('Learned', `${learned.size} / ${F2L_TRAINER_CASE_IDS.length}`);
     }
     this.statsEl.innerHTML = items.join('');
   }
@@ -2323,8 +2462,8 @@ export class TrainerView {
     if (this.cubeToggleBtn) {
       this.cubeToggleBtn.disabled = !hydrated;
       this.cubeToggleBtn.hidden = Boolean(this.replay) || !this._cubeShouldShow();
-      if (!this.cubeToggleBtn.hidden) this.cubeToggleBtn.textContent = 'Hide 3D';
     }
+    this._syncCubeChrome();
     if (this.cubeRestoreBtn) {
       const canRestore = hydrated && !busy && !this.replay && this.mode !== 'f2l' && !this._cubeShouldShow();
       this.cubeRestoreBtn.hidden = !canRestore;
@@ -2797,6 +2936,11 @@ export class TrainerView {
       }
       return;
     }
+    if (this.filtersOpen && key === 'Escape') {
+      e.preventDefault();
+      this._setFiltersOpen(false);
+      return;
+    }
     if (this._externalOverlayOpen()) return;
 
     if (key === 'Escape') {
@@ -2880,7 +3024,6 @@ export class TrainerView {
   // -------------------------------------------------- panels & reveal
   _renderPanels() {
     if (!this.panelsEl) return;
-    const sections = this.store.settings.sections;
     const mode = this.mode;
     const entry = this._currentEntry();
     const reps = this.store.modes[mode]?.reps || [];
@@ -2890,7 +3033,7 @@ export class TrainerView {
       const collapse = this.panelCollapses[name];
       const toggle = this.panelToggles[name];
       const panel = toggle ? toggle.closest('.trainer-panel') : null;
-      const open = Boolean(sections[name]) && this.hydrated;
+      const open = this._panelEffectiveOpen(name, mode, reps);
       if (panel) panel.classList.toggle('is-open', open);
       if (toggle) toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
       if (body) body.hidden = false;
@@ -2906,11 +3049,11 @@ export class TrainerView {
     }
     if (this.panelSummaries.history) {
       this.panelSummaries.history.textContent = this.hydrated
-        ? `${reps.length} ${reps.length === 1 ? 'rep' : 'reps'}` : '';
+        ? (reps.length ? `${reps.length} ${reps.length === 1 ? 'rep' : 'reps'}` : 'No reps yet') : '';
     }
     if (this.panelSummaries.breakdown) {
       this.panelSummaries.breakdown.textContent = this.hydrated
-        ? (mode === 'f2l' ? `${F2L_TRAINER_CASE_IDS.length} cases` : 'Depths 1–8') : '';
+        ? (mode === 'f2l' ? `${F2L_TRAINER_CASE_IDS.length} cases` : (reps.length ? 'Depths 1–8' : 'No reps yet')) : '';
     }
     if (this.panelBodies.reveal) this.panelBodies.reveal.innerHTML = this._revealHtml(entry);
     if (this.panelBodies.history) this.panelBodies.history.innerHTML = this._historyHtml(mode, reps);
@@ -3096,14 +3239,17 @@ export class TrainerView {
       const cls = rep.penalty === 'DNF' ? ' is-dnf' : (rep.penalty === '+2' ? ' is-plus2' : '');
       const scramble = rep.scramble || '';
       const id = escapeHtml(rep.id);
+      const resultText = formatSolveResult(rep, decimals);
+      const metaText = this._historyMeta(mode, rep);
+      const deleteLabel = `Delete rep ${resultText} — ${metaText}`;
       return `<div class="trainer-history-row">`
         + `<button class="trainer-history-main" type="button" data-action="open-rep" data-rep-id="${id}">`
-        + `<span class="trainer-history-result${cls}">${escapeHtml(formatSolveResult(rep, decimals))}</span>`
+        + `<span class="trainer-history-result${cls}">${escapeHtml(resultText)}</span>`
         + '<span class="trainer-history-info">'
-        + `<span class="trainer-history-meta">${escapeHtml(this._historyMeta(mode, rep))}</span>`
+        + `<span class="trainer-history-meta">${escapeHtml(metaText)}</span>`
         + `<span class="trainer-history-scramble">${escapeHtml(scramble || 'No scramble recorded')}</span>`
         + '</span></button>'
-        + `<button class="trainer-history-del" type="button" data-action="delete-rep" data-rep-id="${id}" aria-label="Delete rep">Delete</button>`
+        + `<button class="trainer-history-del" type="button" data-action="delete-rep" data-rep-id="${id}" aria-label="${escapeHtml(deleteLabel)}">Delete</button>`
         + '</div>';
     }).join('');
     const more = reps.length > MAX_HISTORY_ROWS
@@ -3202,6 +3348,7 @@ export class TrainerView {
     if (!this.hydrated || this.destroyed || !this.selectorEl) return;
     const st = this.engine.state;
     if (st !== S.IDLE && st !== S.STOPPED) return;
+    this._setFiltersOpen(false);
     clearTimeout(this._selectorCloseTimer);
     this._selectorCloseTimer = 0;
     this.selectorOpen = true;
