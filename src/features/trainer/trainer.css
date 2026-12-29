@@ -11,8 +11,8 @@
 }
 
 .trainer-shell {
-  gap: 12px;
-  padding-top: 16px;
+  gap: 10px;
+  padding-top: 12px;
 }
 
 /* ------------------------------------------------------------- mode tabs */
@@ -299,7 +299,7 @@
 .trainer-focal {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   width: 100%;
   max-width: 1040px;
   margin-left: auto;
@@ -360,7 +360,7 @@
   position: relative;
   flex: 0 0 auto;
   width: 196px;
-  height: 156px;
+  height: 140px;
   border-radius: 14px;
   border: 1px solid var(--border-soft);
   background:
@@ -632,14 +632,14 @@
 }
 
 /* --------------------------------------------------------------- the stage */
-.trainer-stage {
-  min-height: clamp(150px, 24vh, 260px);
-  padding: 8px 8px 6px;
+.trainer-shell .trainer-stage {
+  min-height: clamp(132px, 17vh, 220px);
+  padding: 4px 8px;
 }
 .trainer-stage .timer-clock {
-  --timer-digit-scale: 0.86;
+  --timer-digit-scale: 0.72;
 }
-.trainer-stage .timer-hint { margin-top: 12px; }
+.trainer-stage .timer-hint { margin-top: 8px; }
 
 .trainer-blind-bar {
   display: flex;
@@ -744,7 +744,7 @@
   align-items: stretch;
   gap: 6px 22px;
   flex-wrap: wrap;
-  padding: 4px 2px;
+  padding: 2px 2px;
 }
 .trainer-stat {
   display: flex;
@@ -782,7 +782,7 @@
 .trainer-panels {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   padding-bottom: 12px;
 }
 
@@ -804,7 +804,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 40px;
+  min-height: 36px;
   padding: 0 6px 0 14px;
 }
 .trainer-panel-toggle {
@@ -813,7 +813,7 @@
   display: flex;
   align-items: center;
   gap: 9px;
-  height: 40px;
+  height: 36px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -844,7 +844,7 @@
 }
 
 .trainer-panel-body {
-  padding: 2px 14px 14px;
+  padding: 2px 14px 10px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1051,10 +1051,10 @@
 .trainer-history-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   max-height: 340px;
   overflow-y: auto;
-  padding: 2px 4px 14px 2px;
+  padding: 1px 4px 14px 2px;
   scroll-padding-bottom: 14px;
   scrollbar-gutter: stable;
 }
@@ -1088,7 +1088,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 7px 8px;
+  padding: 5px 8px;
   border: 0;
   border-radius: 9px;
   background: transparent;
@@ -1109,9 +1109,10 @@
 }
 .trainer-history-result.is-dnf { color: var(--bad); }
 .trainer-history-result.is-plus2 { color: var(--warn); }
-.trainer-history-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.trainer-history-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .trainer-history-meta {
   font-size: 11.5px;
+  line-height: 1.3;
   color: var(--text-soft);
   white-space: nowrap;
   overflow: hidden;
@@ -1120,6 +1121,7 @@
 .trainer-history-scramble {
   font-family: var(--mono);
   font-size: 11px;
+  line-height: 1.3;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -1484,6 +1486,21 @@
   gap: 6px;
   flex-wrap: wrap;
   margin-top: 4px;
+}
+
+/* Shorter desktop windows (e.g. 1280x800): tighten the focal timer area and
+   panel rhythm further so the third session-history row is fully visible. */
+@media (max-height: 840px) {
+  .trainer-shell { gap: 8px; padding-top: 10px; }
+  .trainer-cube-panel { height: 122px; }
+  .trainer-shell .trainer-stage { min-height: 116px; padding-top: 2px; padding-bottom: 2px; }
+  .trainer-stage .timer-clock { --timer-digit-scale: 0.66; }
+  .trainer-panel-head { min-height: 32px; }
+  .trainer-panel-toggle { height: 32px; }
+  .trainer-stats { padding-top: 0; padding-bottom: 0; }
+  .trainer-panel-body { padding-bottom: 8px; }
+  .trainer-history-main { padding-top: 4px; padding-bottom: 4px; }
+  .trainer-panel[data-panel="history"] .trainer-panel-body { padding-bottom: 8px; }
 }
 
 /* ------------------------------------------------------------- responsive */

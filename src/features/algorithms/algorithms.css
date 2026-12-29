@@ -293,15 +293,6 @@
   transition: color var(--t-fast) var(--ease-out);
 }
 .case-card:hover .case-card-nick { color: var(--text-soft); }
-.case-card-reco {
-  max-width: 100%; margin-top: -3px;
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
-  min-height: 2.6em; max-height: 2.6em; overflow: hidden;
-  font-size: 10px; font-weight: 500; line-height: 1.3; letter-spacing: 0.001em;
-  color: var(--text-soft); text-wrap: balance;
-  transition: color var(--t-fast) var(--ease-out);
-}
-.case-card:hover .case-card-reco { color: var(--text); }
 .case-card-dot {
   position: absolute; top: 8px; right: 8px; width: 7px; height: 7px; border-radius: 50%;
   background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);

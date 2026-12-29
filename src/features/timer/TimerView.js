@@ -23,7 +23,7 @@ import {
 } from './timerEngine.js';
 import { createAudioAlerts } from './audioAlerts.js';
 import { escapeHtml, blurOnPointer, makeId, formatTimestamp, prefersReducedMotion } from './util.js';
-import { StatsPanel } from './components/StatsPanel.js';
+import { StatsPanel, TrendPanel } from './components/StatsPanel.js';
 import { SolveHistory } from './components/SolveHistory.js';
 import { SessionControls } from './components/SessionControls.js';
 import { SolveDetailModal } from './components/SolveDetailModal.js';
@@ -184,7 +184,7 @@ export class TimerView {
 
       <div class="timer-controls timer-fade" data-controls>
         <button class="timer-chip" data-toggle="inspection" type="button" aria-pressed="false" data-tooltip="WCA 15-second inspection with warnings at 8 s and 12 s"><span class="timer-chip-dot" aria-hidden="true"></span>Inspection</button>
-        <button class="timer-chip" data-toggle="hideTime" type="button" aria-pressed="false" data-tooltip="Hide the running clock while solving">Hide time</button>
+        <button class="timer-chip" data-toggle="hideTime" type="button" aria-pressed="false" data-tooltip="Hide the running clock while solving"><span class="timer-chip-dot" aria-hidden="true"></span>Hide time</button>
         <span class="timer-sep" aria-hidden="true"></span>
         <button class="timer-chip" data-action="manual" type="button" aria-expanded="false" aria-controls="timer-manual-form" data-tooltip="Enter a solve time by hand (12.34 or 1:05.21)">Manual</button>
         <span class="timer-sep timer-solve-sep" data-solve-sep aria-hidden="true" hidden></span>
@@ -220,6 +220,7 @@ export class TimerView {
         <div class="timer-stats-col" data-stats-mount></div>
         <div class="timer-right-col">
           <div data-history-mount></div>
+          <div data-trend-mount></div>
         </div>
       </div>
     </div>`;
@@ -262,6 +263,7 @@ export class TimerView {
     this._holdOptionsSig = '';
 
     this.statsPanel = new StatsPanel(q('[data-stats-mount]'));
+    this.trendPanel = new TrendPanel(q('[data-trend-mount]'));
     this.history = new SolveHistory(q('[data-history-mount]'), {
       onSelectSolve: (id) => this._openSolveDetail(id),
       onAllSolves: () => this._openAllSolves(),
@@ -314,6 +316,14 @@ export class TimerView {
       const backdrop = this.allSolvesEl.firstElementChild;
       if (e.target === backdrop || e.target.closest('[data-all-close]')) {
         this._closeAllSolves();
+        return;
+      }
+      const del = e.target.closest('[data-all-delete]');
+      if (del) {
+        e.stopPropagation();
+        blurOnPointer(e, del);
+        const deleteId = del.dataset.allDelete;
+        if (deleteId) this._deleteSolve(deleteId);
         return;
       }
       const row = e.target.closest('[data-all-solve-id]');
@@ -1228,6 +1238,11 @@ export class TimerView {
     const hasSolve = Boolean(newest);
     const plusOn = Boolean(newest && newest.penalty === '+2');
     const dnfOn = Boolean(newest && newest.penalty === 'DNF');
+    const newestLabel = newest
+      ? `Delete #${session.solves.length} (${formatSolveResult(newest, this._timerDecimals())})`
+      : 'Delete the latest solve';
+    this.deleteSolveBtn.dataset.tooltip = newestLabel;
+    this.deleteSolveBtn.setAttribute('aria-label', newestLabel);
     if (this.solveSep) this.solveSep.hidden = !hasSolve;
     this.plusBtn.hidden = !hasSolve;
     this.dnfBtn.hidden = !hasSolve;
@@ -1582,6 +1597,7 @@ export class TimerView {
     const active = this._activeSession();
     const decimals = this._timerDecimals();
     this.statsPanel.update(active.solves, decimals);
+    this.trendPanel.update(active.solves, decimals);
     this.history.update(active.solves, decimals);
     this.sessionControls.update(this.store.sessions, active.id);
     if (!skipDetail) this._refreshDetailModal();
@@ -1847,12 +1863,16 @@ export class TimerView {
       if (solve.penalty === 'DNF') classes.push('is-dnf');
       else if (solve.penalty === '+2') classes.push('is-plus2');
       const scramble = String(solve.scramble || '').trim();
-      return `<button class="${classes.join(' ')}" data-all-solve-id="${escapeHtml(solve.id)}" type="button">
-        <span class="timer-all-row-num">#${number}</span>
-        <span class="timer-all-row-result">${escapeHtml(result)}</span>
-        <span class="timer-all-row-scramble" title="${escapeHtml(scramble || 'No scramble recorded')}">${escapeHtml(scramble || 'No scramble recorded')}</span>
-        <span class="timer-all-row-date">${escapeHtml(formatTimestamp(solve.timestamp))}</span>
-      </button>`;
+      const deleteLabel = `Delete #${number} (${result})`;
+      return `<div class="timer-all-row-wrap">
+        <button class="${classes.join(' ')}" data-all-solve-id="${escapeHtml(solve.id)}" type="button">
+          <span class="timer-all-row-num">#${number}</span>
+          <span class="timer-all-row-result">${escapeHtml(result)}</span>
+          <span class="timer-all-row-scramble" title="${escapeHtml(scramble || 'No scramble recorded')}">${escapeHtml(scramble || 'No scramble recorded')}</span>
+          <span class="timer-all-row-date">${escapeHtml(formatTimestamp(solve.timestamp))}</span>
+        </button>
+        <button class="timer-all-row-del" data-all-delete="${escapeHtml(solve.id)}" type="button" data-tooltip="${escapeHtml(deleteLabel)}" aria-label="${escapeHtml(deleteLabel)}">Delete</button>
+      </div>`;
     }).join('');
     this.allSolvesEl.innerHTML = `<div class="timer-modal-backdrop${opening}" data-all-backdrop>
       <div class="timer-modal-card timer-all-card${opening}" role="dialog" aria-modal="true" aria-label="All solves" tabindex="-1">

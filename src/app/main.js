@@ -258,8 +258,8 @@ function persistPendingCustomization() {
 // Auto-update UI (renderer side; the updater itself only runs when packaged)
 // ---------------------------------------------------------------------------
 function devBuildUpdateLabel() {
-  // The Installed version line directly below carries the version number.
-  return 'Development build — update checks run in the installed app.';
+  // The Installed version line directly below already says "development build".
+  return 'Update checks run in the installed app.';
 }
 
 function updateStatusLabel(status = state.update) {
@@ -806,25 +806,29 @@ function planMoveTps(plan) {
 // Rendering: analysis panels
 // ---------------------------------------------------------------------------
 function crossTabTiming(r) {
-  const secondsFor = (id) => {
+  const centisFor = (id) => {
     const raw = r?.crossTabs?.[id]?.estimatedSec;
     if (raw === null || raw === undefined || raw === '') return null;
     const sec = Number(raw);
-    return Number.isFinite(sec) && sec >= 0 ? sec : null;
+    if (!Number.isFinite(sec) || sec < 0) return null;
+    // Compare the rounded 2-decimal values shown in PLAN SUMMARY so a tab
+    // never reads "12.36s" next to "+0.00s" (or a delta that disagrees with
+    // the value the user can subtract by eye).
+    return Math.round(sec * 100);
   };
-  const white = secondsFor('white');
-  const yellow = secondsFor('yellow');
-  const available = [white, yellow].filter((sec) => sec !== null);
+  const white = centisFor('white');
+  const yellow = centisFor('yellow');
+  const available = [white, yellow].filter((cs) => cs !== null);
   const best = available.length ? Math.min(...available) : null;
-  const timingFor = (sec) => {
-    if (sec === null) return null;
-    const delta = best === null ? 0 : sec - best;
-    if (available.length > 1 && Math.round(delta * 100) > 0) {
-      const rounded = delta.toFixed(2);
+  const timingFor = (cs) => {
+    if (cs === null) return null;
+    const shown = (cs / 100).toFixed(2);
+    const delta = best === null ? 0 : cs - best;
+    if (available.length > 1 && delta > 0) {
+      const rounded = (delta / 100).toFixed(2);
       return { text: `+${rounded}s`, delta: true, aria: `${rounded} seconds slower than the fastest cross` };
     }
-    const rounded = sec.toFixed(2);
-    return { text: `${rounded}s`, delta: false, aria: `estimated ${rounded} seconds` };
+    return { text: `${shown}s`, delta: false, aria: `estimated ${shown} seconds` };
   };
   return { white: timingFor(white), yellow: timingFor(yellow) };
 }

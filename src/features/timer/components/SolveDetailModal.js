@@ -101,6 +101,7 @@ export class SolveDetailModal {
     const date = formatTimestamp(solve.timestamp);
     const plusActive = solve.penalty === '+2';
     const dnfActive = solve.penalty === 'DNF';
+    const deleteLabel = this.solveNumber ? `Delete #${this.solveNumber} (${result})` : 'Delete solve';
     const opening = entering ? ' is-opening' : '';
     this.host.innerHTML = `<div class="timer-modal-backdrop${opening}" data-solve-backdrop>
       <div class="timer-modal-card timer-solve-modal${opening}" role="dialog" aria-modal="true" aria-label="Solve details" tabindex="-1">
@@ -117,7 +118,7 @@ export class SolveDetailModal {
         <div class="timer-detail-actions">
           <button class="timer-chip-btn${plusActive ? ' is-active' : ''}" data-penalty="+2" type="button" aria-pressed="${plusActive ? 'true' : 'false'}">+2</button>
           <button class="timer-chip-btn${dnfActive ? ' is-active' : ''}" data-penalty="DNF" type="button" aria-pressed="${dnfActive ? 'true' : 'false'}">DNF</button>
-          <button class="timer-chip-btn timer-chip-danger" data-delete type="button">Delete</button>
+          <button class="timer-chip-btn timer-chip-danger" data-delete type="button" data-tooltip="${escapeHtml(deleteLabel)}" aria-label="${escapeHtml(deleteLabel)}">Delete</button>
           <span class="spacer"></span>
           <button class="btn btn-primary btn-sm" data-open-solver type="button"${scramble ? '' : ' disabled'}>Open in Solver</button>
         </div>

@@ -24,13 +24,16 @@ export class SessionControls {
       <input class="timer-session-rename" data-session-rename type="text" maxlength="60" placeholder="Session name" aria-label="Session name" hidden />
       <button class="timer-mini-btn" data-session-new type="button" data-tooltip="Start a new empty session">+ New</button>
       <button class="timer-mini-btn" data-session-rename-btn type="button" data-tooltip="Rename the current session">Rename</button>
-      <button class="timer-mini-btn timer-mini-danger" data-session-delete type="button" data-tooltip="Delete the current session">Delete</button>
+      <span class="timer-mini-tip-wrap" data-session-delete-wrap>
+        <button class="timer-mini-btn timer-mini-danger" data-session-delete type="button" data-tooltip="Delete the current session">Delete</button>
+      </span>
     </div>`;
 
     this.selectEl = this.container.querySelector('[data-session-select]');
     this.renameInput = this.container.querySelector('[data-session-rename]');
     this.newBtn = this.container.querySelector('[data-session-new]');
     this.renameBtn = this.container.querySelector('[data-session-rename-btn]');
+    this.deleteWrap = this.container.querySelector('[data-session-delete-wrap]');
     this.deleteBtn = this.container.querySelector('[data-session-delete]');
     this._bind();
   }
@@ -57,6 +60,7 @@ export class SessionControls {
       if (!this._armed) {
         this._armed = true;
         this.deleteBtn.textContent = 'Confirm?';
+        this.deleteBtn.dataset.tooltip = 'Click again to delete this session';
         this.deleteBtn.classList.add('is-armed');
         this._armTimer = setTimeout(() => this._disarm(), DELETE_ARM_MS);
         return;
@@ -119,6 +123,7 @@ export class SessionControls {
     this._armTimer = 0;
     this._armed = false;
     this.deleteBtn.textContent = 'Delete';
+    this.deleteBtn.dataset.tooltip = 'Delete the current session';
     this.deleteBtn.classList.remove('is-armed');
   }
 
@@ -141,7 +146,20 @@ export class SessionControls {
       }
       this.selectEl.value = active;
     }
-    this.deleteBtn.disabled = list.length <= 1;
+    // A disabled button does not receive hover events, so the wrapper carries
+    // the "why is Delete unavailable" tooltip whenever only one session exists.
+    const locked = list.length <= 1;
+    this.deleteBtn.disabled = locked;
+    if (this.deleteWrap) {
+      this.deleteWrap.classList.toggle('is-disabled', locked);
+      if (locked) {
+        this.deleteWrap.dataset.tooltip = "Can't delete — CubeSolver keeps at least one session";
+        this.deleteWrap.setAttribute('tabindex', '0');
+      } else {
+        this.deleteWrap.removeAttribute('data-tooltip');
+        this.deleteWrap.removeAttribute('tabindex');
+      }
+    }
   }
 
   destroy() {

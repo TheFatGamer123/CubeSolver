@@ -35,6 +35,7 @@ export class SolveHistory {
   update(solves, decimals = 2) {
     const list = Array.isArray(solves) ? solves : [];
     const total = list.length;
+    const latestId = total ? list[total - 1].id : '';
     const recent = list.slice(-STRIP_SIZE).reverse();
     if (this.allLink) {
       this.allLink.disabled = total === 0;
@@ -50,8 +51,13 @@ export class SolveHistory {
       const classes = ['timer-solve-tile'];
       if (solve.penalty === 'DNF') classes.push('is-dnf');
       if (solve.penalty === '+2') classes.push('is-plus2');
+      const isLatest = solve.id === latestId;
+      if (isLatest) classes.push('is-latest');
       const note = solve.comment ? '<span class="timer-solve-note-dot" aria-label="Has a note"></span>' : '';
-      return `<button class="${classes.join(' ')}" data-solve-id="${escapeHtml(solve.id)}" type="button" title="Solve #${number} · click for details">
+      const tip = isLatest
+        ? `Solve #${number} · newest · target of the top +2 / DNF / Delete buttons · click for details`
+        : `Solve #${number} · click for details`;
+      return `<button class="${classes.join(' ')}" data-solve-id="${escapeHtml(solve.id)}" type="button" title="${tip}"${isLatest ? ' aria-current="true"' : ''}>
         <span class="timer-solve-result">${escapeHtml(result)}</span>
         <span class="timer-solve-meta"><span>#${number}</span>${note}</span>
       </button>`;

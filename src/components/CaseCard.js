@@ -21,10 +21,6 @@ export function CaseCard(stage, item, options = {}) {
     palette: options.palette,
   });
   const cue = stage === 'pll' ? pllCue(item.id) : '';
-  // F2L cards reuse the library's existing recognition hint (the seven
-  // verified pattern descriptions in data/f2l.js) so every card explains how
-  // to spot the case without inventing new copy.
-  const reco = stage === 'f2l' ? String(item.recognition || '').trim() : '';
   const aria = `${label}, ${item.group}${learned ? ', learned' : ''}`;
   // OLL/PLL cards with the 3D hover preview omit the text tooltip so the two
   // overlays never stack on the same hover.
@@ -33,7 +29,6 @@ export function CaseCard(stage, item, options = {}) {
     <span class="case-card-icon case-card-icon-${escapeHtml(stage)}" aria-hidden="true">${icon}</span>
     <span class="case-card-title">${escapeHtml(item.name)}</span>
     ${cue ? `<span class="case-card-cue">${escapeHtml(cue)}</span>` : ''}
-    ${reco ? `<span class="case-card-reco" title="${escapeHtml(reco)}">${escapeHtml(reco)}</span>` : ''}
     ${nickname ? `<span class="case-card-nick">${escapeHtml(nickname)}</span>` : ''}
     ${learned ? '<span class="case-card-dot" aria-hidden="true"></span>' : ''}
   </button>`;

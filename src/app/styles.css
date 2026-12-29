@@ -1764,6 +1764,7 @@ body[data-bg-scope="timer"]:not([data-view="timer"]) .trainer-view { background:
 .timer-preview-panel,
 .timer-stats,
 .timer-history,
+.timer-trend-card,
 .timer-solve-tile,
 .timer-session-select,
 .timer-session-rename,
@@ -1979,17 +1980,38 @@ html[data-borders="borderless"] .case-card { box-shadow: none; }
 [data-recog-fields].is-disabled { opacity: 0.5; }
 .fields.is-disabled { pointer-events: none; }
 
-/* Conditional Settings controls: dim the row and each input without moving it. */
+/* Conditional Settings controls: dim the row and each input without moving it.
+   Disabled controls stay visibly OFF/disabled: the checked switch drops the
+   accent-green track for a neutral muted track, and disabled selects mute
+   their surface, border, text and native arrow across every theme. Saved
+   values and checked/selected DOM state are untouched. */
 .field.is-disabled, .switch-row.is-disabled { cursor: not-allowed; }
 .field.is-disabled .field-label,
+.switch-row.is-disabled .switch-text b { color: var(--muted-2); }
 .field.is-disabled .field-hint,
-.switch-row.is-disabled .switch-text b,
-.switch-row.is-disabled .switch-text span { color: var(--muted-2); }
+.switch-row.is-disabled .switch-text span { color: var(--muted-2); opacity: 0.8; }
 .field.is-disabled .range-out { color: var(--muted); }
 .field.is-disabled .color-hex { opacity: 0.55; }
-.select:disabled { opacity: 0.52; cursor: not-allowed; }
-.select:disabled:hover { border-color: var(--border); }
-input.switch:disabled { opacity: 0.46; cursor: not-allowed; }
+.select:disabled,
+.select:disabled:hover {
+  opacity: 0.7;
+  cursor: not-allowed;
+  color: var(--muted-2);
+  -webkit-text-fill-color: var(--muted-2);
+  background: var(--field);
+  border-color: var(--border-soft);
+}
+input.switch:disabled,
+input.switch:checked:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+  background: var(--switch-track);
+  border-color: var(--border);
+}
+input.switch:disabled::after,
+input.switch:checked:disabled::after {
+  background: var(--muted-2);
+}
 
 /* Theme cards: five presets balance as 3 + 2 in the drawer. */
 .theme-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }

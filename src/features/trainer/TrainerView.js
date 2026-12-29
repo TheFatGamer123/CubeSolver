@@ -3213,7 +3213,9 @@ export class TrainerView {
     const bits = [formatTimestamp(rep.timestamp)];
     if (mode === 'cross' || mode === 'crossPlus1') {
       bits.push(`${CROSS_COLOR_LABELS[rep.crossColor] || 'White'} cross`);
-      bits.push(`Optimal depth ${rep.optimalDepth}`);
+      const depthLabel = mode === 'crossPlus1' ? 'Cross optimal' : 'Optimal';
+      const moves = rep.optimalDepth === 1 ? 'move' : 'moves';
+      bits.push(`${depthLabel} ${rep.optimalDepth} ${moves}`);
       if (rep.pairName) bits.push(rep.pairName);
       if (rep.blind) {
         bits.push(rep.blindRating ? `Blind · ${RATING_LABELS[rep.blindRating] || rep.blindRating}` : 'Blind');

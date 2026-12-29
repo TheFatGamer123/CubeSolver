@@ -1,6 +1,6 @@
-// Borderless session statistics table: Now / Best for Single, mo3, ao5,
-// ao12, ao50, ao100 and Mean, plus the current solve count and a rolling
-// ao5 trend sparkline.
+// Session statistics table (Now / Best for Single, mo3, ao5, ao12, ao50,
+// ao100 and Mean) plus the standalone solve-trend sparkline card that sits
+// under Recent solves in the Timer's right column.
 import {
   computeStats, formatMetric, formatSolveResult, solveEffectiveMs, trendSeries,
 } from '../timerEngine.js';
@@ -129,19 +129,8 @@ export class StatsPanel {
           <span class="timer-stat-value" data-stat="${row.key}-now">—</span>
           <span class="timer-stat-value" data-stat="${row.key}-best">—</span>`).join('')}
       </div>
-      <div class="timer-trend" data-trend hidden>
-        <div class="timer-trend-head">
-          <span class="timer-trend-title" data-trend-title></span>
-          <span class="timer-trend-meta" data-trend-meta></span>
-        </div>
-        <div class="timer-trend-plot" data-trend-plot></div>
-      </div>
     </section>`;
     this.countEl = this.container.querySelector('[data-stats-count]');
-    this.trendEl = this.container.querySelector('[data-trend]');
-    this.trendTitleEl = this.container.querySelector('[data-trend-title]');
-    this.trendMetaEl = this.container.querySelector('[data-trend-meta]');
-    this.trendPlotEl = this.container.querySelector('[data-trend-plot]');
     this.cells = new Map();
     for (const el of this.container.querySelectorAll('[data-stat]')) {
       this.cells.set(el.dataset.stat, el);
@@ -191,22 +180,44 @@ export class StatsPanel {
           : `Best ${row.label} in this session`;
       }
     }
-    this._renderTrend(list, decimals);
+  }
+}
+
+/**
+ * Framed trend card that mirrors Session stats / Recent solves. It lives in
+ * its own column slot under Recent solves and hides itself until the session
+ * has at least one solve; under five solves it previews the single-solve
+ * trend, then switches to the rolling ao5 line.
+ */
+export class TrendPanel {
+  constructor(container) {
+    this.container = container;
+    this.container.innerHTML = `<section class="timer-trend-card" aria-label="Solve trend" hidden>
+      <div class="timer-trend-head">
+        <span class="timer-trend-title" data-trend-title></span>
+        <span class="timer-trend-meta" data-trend-meta></span>
+      </div>
+      <div class="timer-trend-plot" data-trend-plot></div>
+    </section>`;
+    this.cardEl = this.container.querySelector('.timer-trend-card');
+    this.titleEl = this.container.querySelector('[data-trend-title]');
+    this.metaEl = this.container.querySelector('[data-trend-meta]');
+    this.plotEl = this.container.querySelector('[data-trend-plot]');
   }
 
-  _renderTrend(list, decimals) {
-    if (!this.trendEl) return;
+  update(solves, decimals = 2) {
+    const list = Array.isArray(solves) ? solves : [];
     const chart = buildTrendChart(trendSeries(list, 5, 30), decimals);
     if (chart.empty) {
-      this.trendEl.hidden = true;
-      if (this.trendTitleEl) this.trendTitleEl.textContent = '';
-      if (this.trendMetaEl) this.trendMetaEl.textContent = '';
-      if (this.trendPlotEl) this.trendPlotEl.innerHTML = '';
+      this.cardEl.hidden = true;
+      this.titleEl.textContent = '';
+      this.metaEl.textContent = '';
+      this.plotEl.innerHTML = '';
       return;
     }
-    this.trendEl.hidden = false;
-    if (this.trendTitleEl) this.trendTitleEl.textContent = chart.title;
-    if (this.trendMetaEl) this.trendMetaEl.textContent = chart.meta;
-    if (this.trendPlotEl) this.trendPlotEl.innerHTML = chart.html;
+    this.cardEl.hidden = false;
+    this.titleEl.textContent = chart.title;
+    this.metaEl.textContent = chart.meta;
+    this.plotEl.innerHTML = chart.html;
   }
 }
