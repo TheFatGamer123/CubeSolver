@@ -270,8 +270,8 @@ const PLL_GEOM = {
   stripStart: 13, // outer edge of top/left strips
   stripEnd: 76.6, // outer edge of bottom/right strips (96 - 13 - 6.4)
   faceEnd: 76, // 20 + 3*18 + 2*1
-  frameFill: '#111417',
-  frameStroke: '#262C32',
+  frameFill: '#0D1013',
+  frameStroke: '#36414C',
   mutedTop: '#2B3036',
   outlineCasing: '#0B0D10',
   outlineLight: '#F4F7FB',
@@ -641,8 +641,12 @@ function pllIconSvg(item, startCube, options = {}) {
       topColor, topExtra, mutedTop ? 2.6 : 3.2));
   }
   if (facelets) {
+    // Blocks mode gets a faint light rim so dark side bars (notably blue)
+    // separate from the dark frame; Both/Arrows keep the original treatment.
     const stripStroke = showCues
-      ? 'stroke="#0D1013" stroke-opacity="0.3" stroke-width="0.55"'
+      ? (mode === 'blocks'
+        ? 'stroke="#DCE3EA" stroke-opacity="0.32" stroke-width="0.6"'
+        : 'stroke="#0D1013" stroke-opacity="0.3" stroke-width="0.55"')
       : '';
     const stripSide = (side, codes) => {
       codes.forEach((code, idx) => {
@@ -714,8 +718,10 @@ const polyStr = (pts) => pts.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).
 function f2lIconSvg(startCube) {
   const facelets = startCube ? startCube.toFacelets() : null;
   const roles = f2lFaceletRoles(startCube);
-  const HIDDEN_FILL = '#090B0D';
-  const HIDDEN_STROKE = '#14181C';
+  // Hidden stickers stay recessed, but the face plate is lifted above the dark
+  // card surface so the isometric silhouette and grid never melt into it.
+  const HIDDEN_FILL = '#0C1014';
+  const HIDDEN_STROKE = '#323C46';
   const faces = [
     { // U top
       a: [48, 8], col: [36, 20], row: [-36, 20], base: 0,
@@ -730,7 +736,7 @@ function f2lIconSvg(startCube) {
   const parts = [];
   for (const face of faces) {
     const outline = [facePoint(face, 0, 0), facePoint(face, 0, 3), facePoint(face, 3, 3), facePoint(face, 3, 0)];
-    parts.push(`<polygon points="${polyStr(outline)}" fill="#0F1113" stroke="#22262B" stroke-width="0.8"/>`);
+    parts.push(`<polygon points="${polyStr(outline)}" fill="#1B2229" stroke="#3D4854" stroke-width="0.9"/>`);
     for (let r = 0; r < 3; r++) {
       for (let c = 0; c < 3; c++) {
         const idx = face.base + r * 3 + c;
@@ -749,7 +755,7 @@ function f2lIconSvg(startCube) {
         const full = faceColorHex(code);
         const isPair = role === 'pair';
         // Cross pieces and centers stay dimly visible as a frame of reference.
-        const fill = isPair ? full : blendHex(full, 0.62);
+        const fill = isPair ? full : blendHex(full, 0.72);
         const stroke = isPair ? ACCENT : 'none';
         const sw = isPair ? 1.25 : 0;
         parts.push(`<polygon points="${polyStr(pts)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round" class="${isPair ? 'f2l-pair-sticker' : 'f2l-base-sticker'}"/>`);

@@ -78,6 +78,8 @@ const els = {
   settingsFootSearch: $('settings-foot-search'), btnSettingsSearchReset: $('btn-settings-search-reset'),
   btnSettingsSearchDone: $('btn-settings-search-done'),
   settingsFootSolver: $('settings-foot-solver'), settingsFootLive: $('settings-foot-live'),
+  settingsSolverDirty: $('settings-solver-dirty'), btnSettingsReviewSolver: $('btn-settings-review-solver'),
+  settingsTabSolver: $('settings-tab-solver'),
   btnSettingsTabReset: $('btn-settings-tab-reset'), btnSettingsDone: $('btn-settings-done'),
   modal: $('modal'), modalBackdrop: $('modal-backdrop'),
   btnHelp: $('btn-help'), helpBackdrop: $('help-backdrop'), helpModal: $('help-modal'),
@@ -923,7 +925,8 @@ function colorDot(color) {
   return COLOR_CLASSES.has(color) ? `<i class="dot ${color}" aria-hidden="true"></i>` : '';
 }
 
-/** Parse "cross distance 5 -> 4 (progress). detail" from a cross note. */
+/** Parse "cross distance 5 -> 4 (progress). detail" from a cross note.
+ *  Distance is the exact PDB minimum moves needed to solve the cross. */
 function parseCrossNote(note, crossColor = null) {
   const raw = String(note || '');
   const m = /cross distance (\d+) -> (\d+) \(([^)]+)\)\.\s*(.*)$/.exec(raw);
@@ -970,7 +973,7 @@ function crossBreakdownRow(st, i, g, p, evMap) {
   let distHtml = '';
   if (info) {
     const dir = info.d1 < info.d0 ? 'down' : info.d1 > info.d0 ? 'up' : 'same';
-    const distTip = `Cross distance: ${info.d0} → ${info.d1} edges left to place`;
+    const distTip = `Cross distance (minimum moves to solve the cross): ${info.d0} → ${info.d1}`;
     distHtml = `<span class="xc-dist is-${dir}" data-tooltip="${esc(distTip)}" aria-label="${esc(distTip)}">${info.d0} → ${info.d1}</span>`;
     const setup = info.d1 >= info.d0 || !info.pieces.length;
     const piecesHtml = info.pieces.length
@@ -1318,7 +1321,7 @@ function renderStageDetail() {
     } else {
       const rows = [];
       for (let i = 0; i < st.moveCount; i++) rows.push(crossBreakdownRow(st, i, st.moveStart + i, p, evMap));
-      bodyHtml = `<div class="notes-head"><h3>Why each move is played</h3><span class="hint">Right badge: cross edges left before → after · Click a row to jump</span></div>
+      bodyHtml = `<div class="notes-head"><h3>Why each move is played</h3><span class="hint">Right badge: minimum moves to solve the cross, before → after · Click a row to jump</span></div>
         <ol class="notes-list cross-list">${rows.join('')}</ol>`;
     }
   } else {
@@ -1612,17 +1615,20 @@ function renderCrossOptions() {
   const opts = info?.crossOptions || [];
   const crossStage = p.stages?.[0];
   const chosenMoves = crossStage?.moves || [];
+  // Cross and Pair 1 can merge/cancel a boundary turn, so the displayed Cross
+  // stage may be shorter than the route the planner actually chose. Match the
+  // pre-merge route metadata first (and the returned route index as a fallback).
+  const preMergeMoves = Array.isArray(crossStage?.preMergeMoves) ? crossStage.preMergeMoves : null;
+  const preMergeKey = preMergeMoves ? preMergeMoves.join(' ') : '';
+  const routeIndex = Number.isInteger(crossStage?.crossRouteIndex) ? crossStage.crossRouteIndex : -1;
   const chosenKey = chosenMoves.join(' ');
-  let chosenFound = false;
-  const rows = [];
-  opts.forEach((opt, i) => {
-    const moves = Array.isArray(opt.moves) ? opt.moves : String(opt.moves || '').split(/\s+/).filter(Boolean);
-    const isChosen = moves.join(' ') === chosenKey;
-    if (isChosen) chosenFound = true;
-    rows.push(crossRow(moves, opt.cost, isChosen, i + 1, color));
-  });
-  if (!chosenFound) {
-    rows.unshift(crossRow(chosenMoves, crossStage?.moveCost ?? 0, true, '★', color));
+  const optMoves = opts.map((opt) => (Array.isArray(opt.moves) ? opt.moves : String(opt.moves || '').split(/\s+/).filter(Boolean)));
+  let chosenIndex = preMergeKey ? optMoves.findIndex((moves) => moves.join(' ') === preMergeKey) : -1;
+  if (chosenIndex < 0 && routeIndex >= 0 && routeIndex < opts.length) chosenIndex = routeIndex;
+  if (chosenIndex < 0) chosenIndex = optMoves.findIndex((moves) => moves.join(' ') === chosenKey);
+  const rows = opts.map((opt, i) => crossRow(optMoves[i], opt.cost, i === chosenIndex, i + 1, color));
+  if (chosenIndex < 0) {
+    rows.unshift(crossRow(preMergeMoves || chosenMoves, crossStage?.moveCost ?? 0, true, '★', color));
   }
   const open = panels.cross !== false;
   el.classList.toggle('is-collapsed', !open);
@@ -2826,6 +2832,23 @@ function syncSettingsFooter() {
   if (els.settingsFootLive) els.settingsFootLive.hidden = searching || state.settingsTab === 'solver';
   if (els.settingsFootSearch) els.settingsFootSearch.hidden = !searching;
   if (els.btnSettingsTabReset) els.btnSettingsTabReset.hidden = searching || state.settingsTab === 'data';
+  syncSolverDirtyIndicator();
+}
+
+/** True when the Solver section of the drawer has staged edits not yet applied. */
+function hasPendingSolverEdits() {
+  const form = els.settingsForm;
+  if (!form || !form.querySelector('[data-path]')) return false;
+  const draft = readSettingsForm(form, state.settings);
+  return JSON.stringify(draft) !== JSON.stringify(state.settings);
+}
+
+/** Mirror pending Solver edits on the Solver tab, its footer and the Review action. */
+function syncSolverDirtyIndicator() {
+  const dirty = hasPendingSolverEdits();
+  if (els.settingsSolverDirty) els.settingsSolverDirty.hidden = !dirty;
+  if (els.btnSettingsReviewSolver) els.btnSettingsReviewSolver.hidden = !dirty;
+  if (els.settingsTabSolver) els.settingsTabSolver.classList.toggle('has-pending', dirty);
 }
 
 function applySettingsSearchState() {
@@ -3221,6 +3244,7 @@ function commitSettingsFromSearch() {
     state.settings = draft;
     saveSettings(draft);
   }
+  syncSolverDirtyIndicator();
   closeSettings();
   // Only re-solve when a solver search result actually changed and the Solver
   // view is visible (no background solves from Timer or Algorithms).
@@ -3234,6 +3258,7 @@ function syncSettingsButton(open) {
   if (!els.btnSettings) return;
   els.btnSettings.setAttribute('aria-expanded', open ? 'true' : 'false');
   els.btnSettings.classList.toggle('is-active', open);
+  document.body.classList.toggle('settings-open', Boolean(open));
 }
 
 function openSettings() {
@@ -3342,6 +3367,7 @@ function bindSettingsEvents() {
     }
     state.settings = draft;
     saveSettings(draft);
+    syncSolverDirtyIndicator();
     closeSettings();
     // Applying settings from Timer or Algorithms saves them quietly; only
     // re-solve when the Solver view is visible (no background solves).
@@ -3353,6 +3379,7 @@ function bindSettingsEvents() {
   els.settingsForm.addEventListener('input', (e) => {
     const t = e.target;
     if (!t || !t.matches) return;
+    if (t.matches('[data-path]')) syncSolverDirtyIndicator();
     if (t.matches('input[type="range"][data-cust]')) {
       const out = els.settingsForm.querySelector(`[data-out="${t.dataset.cust}"]`);
       if (out) out.textContent = formatRangeOutput(t);
@@ -3372,6 +3399,7 @@ function bindSettingsEvents() {
     if (!t) return;
     if (t.id === 'settings-preset') {
       if (t.value !== 'custom') applyPresetToForm(els.settingsForm, t.value);
+      syncSolverDirtyIndicator();
       return;
     }
     if (t.matches('[data-pref]')) {
@@ -3399,6 +3427,7 @@ function bindSettingsEvents() {
       const sel = els.settingsForm.querySelector('#settings-preset');
       if (sel) sel.value = detectPreset(draft);
       syncCustomizationControls();
+      syncSolverDirtyIndicator();
     }
   });
 
@@ -3569,6 +3598,10 @@ function bindSettingsEvents() {
     els.settingsForm.scrollTop = 0;
   });
   els.btnSettingsTabReset?.addEventListener('click', () => resetSettingsTab(state.settingsTab));
+  els.btnSettingsReviewSolver?.addEventListener('click', () => {
+    setSettingsTab('solver');
+    els.settingsTabSolver?.focus({ preventScroll: true });
+  });
   els.btnSettingsDone?.addEventListener('click', closeSettings);
   els.btnSettingsCancel.addEventListener('click', closeSettings);
   els.btnSettingsClose.addEventListener('click', closeSettings);

@@ -268,6 +268,7 @@ export class TrainerView {
             <button class="trainer-cube-toggle" data-action="toggle-cube" type="button" data-tooltip="Show or hide the 3D preview">Hide 3D</button>
             <div class="trainer-blind-cover" aria-hidden="true">Blind · preview hidden</div>
           </div>
+          <button class="trainer-cube-restore" data-action="toggle-cube-restore" type="button" data-tooltip="Show the 3D preview" hidden>Show 3D</button>
         </div>
 
         <section class="trainer-replay-stage" data-replay-stage hidden aria-label="3D replay">
@@ -368,6 +369,7 @@ export class TrainerView {
     this.cubePanelEl = q('[data-cube-panel]');
     this.cubeMountEl = q('[data-cube-mount]');
     this.cubeToggleBtn = q('[data-action="toggle-cube"]');
+    this.cubeRestoreBtn = q('[data-action="toggle-cube-restore"]');
     this.replayStageEl = q('[data-replay-stage]');
     this.replayViewportEl = q('[data-replay-viewport]');
     this.replayBarEl = q('[data-replay-bar]');
@@ -493,6 +495,12 @@ export class TrainerView {
       if (!btn || btn.disabled) return;
       blurOnPointer(e, btn);
       this._handleAction(btn.dataset.action);
+    });
+
+    this.cubeRestoreBtn?.addEventListener('click', (e) => {
+      if (this.cubeRestoreBtn.disabled) return;
+      blurOnPointer(e, this.cubeRestoreBtn);
+      this._handleAction('toggle-cube-restore');
     });
 
     this.replayStageEl?.addEventListener('click', (e) => {
@@ -961,7 +969,6 @@ export class TrainerView {
         parts.push(selectField('targetPair', 'Pair', pairOpts, normalizePairTarget(ms.targetPair)));
       }
       parts.push(toggleChip('blind', 'Blind', ms.blind, 'Inspect freely; the 3D preview hides while timing'));
-      parts.push(toggleChip('showCube', '3D cube', ms.showCube, 'Show the 3D preview'));
       if (mode === 'crossPlus1') {
         parts.push(toggleChip('highlightPair', 'Highlight pair', ms.highlightPair, 'Highlight only the tracked pair and cross edges'));
       }
@@ -1153,7 +1160,8 @@ export class TrainerView {
       case 'copy': this._copyScramble(); break;
       case 'new': this._nextScramble(); break;
       case 'reveal': this._manualReveal(); break;
-      case 'toggle-cube': this._toggleCube(); break;
+      case 'toggle-cube':
+      case 'toggle-cube-restore': this._toggleCube(); break;
       case 'reset-view': this._resetCubeView(); break;
       case 'toggle-inspection':
         this.setInspection(!this.getInspection());
@@ -1552,18 +1560,9 @@ export class TrainerView {
 
   _renderModeInfo() {
     if (!this.modeInfoEl) return;
-    const mode = this.mode;
-    const s = this.store.settings;
-    const entry = this.current[mode];
-    const bits = [];
-    if (mode === 'cross' || mode === 'crossPlus1') {
-      const ms = s[mode];
-      const resolved = entry?.crossColor || (ms.color === 'yellow' ? 'yellow' : 'white');
-      const colorName = CROSS_COLOR_LABELS[resolved] || 'White';
-      const dotHex = resolved === 'yellow' ? PAIR_COLOR_HEX.Yellow : PAIR_COLOR_HEX.White;
-      bits.push(`<span class="trainer-info-pill"><span class="trainer-pair-dot" style="background:${dotHex}" aria-hidden="true"></span>${escapeHtml(colorName)} cross${ms.color === 'dual' ? ' · Dual' : ''}</span>`);
-    }
-    this.modeInfoEl.innerHTML = bits.join('');
+    // Cross colour already lives in the config bar's Cross selector, so the
+    // header no longer repeats it as a pill; :empty collapses the element.
+    if (this.modeInfoEl.firstChild) this.modeInfoEl.innerHTML = '';
   }
 
   // ------------------------------------------------------- 3D preview
@@ -2325,6 +2324,11 @@ export class TrainerView {
       this.cubeToggleBtn.disabled = !hydrated;
       this.cubeToggleBtn.hidden = Boolean(this.replay) || !this._cubeShouldShow();
       if (!this.cubeToggleBtn.hidden) this.cubeToggleBtn.textContent = 'Hide 3D';
+    }
+    if (this.cubeRestoreBtn) {
+      const canRestore = hydrated && !busy && !this.replay && this.mode !== 'f2l' && !this._cubeShouldShow();
+      this.cubeRestoreBtn.hidden = !canRestore;
+      this.cubeRestoreBtn.disabled = !hydrated || busy;
     }
     const hint = this._hintForState(state);
     if (hint !== this._lastHint && this.hintEl) {

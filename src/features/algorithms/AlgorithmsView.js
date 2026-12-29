@@ -140,6 +140,11 @@ export class AlgorithmsView {
             <button class="alg-filter-btn" type="button" data-filter="learned" aria-pressed="false">Learned</button>
             <button class="alg-filter-btn" type="button" data-filter="to-learn" aria-pressed="false">To learn</button>
           </div>
+          <span class="alg-count" data-count></span>
+        </div>
+
+        <div class="pll-context" data-pll-context hidden>
+          <span class="pll-context-label">Diagram</span>
           <div class="pll-modes" role="group" aria-label="PLL diagram style" data-pll-modes hidden>
             <button class="alg-filter-btn pll-mode-btn" type="button" data-pll-mode="blocks" aria-pressed="false">Blocks</button>
             <button class="alg-filter-btn pll-mode-btn" type="button" data-pll-mode="both" aria-pressed="false">Both</button>
@@ -159,7 +164,6 @@ export class AlgorithmsView {
               <p class="pll-legend-foot">Front (<code>F</code>) is always at the bottom, matching the 3D preview. Outer strips show side sticker colors.</p>
             </div>
           </div>
-          <span class="alg-count" data-count></span>
         </div>
 
         <div class="alg-cats" id="alg-cats" data-groups></div>
@@ -183,6 +187,7 @@ export class AlgorithmsView {
     this.searchInput = q('[data-search]');
     this.clearSearchBtn = q('[data-clear-search]');
     this.filterButtons = [...this.container.querySelectorAll('[data-filter]')];
+    this.pllContextEl = q('[data-pll-context]');
     this.pllModesEl = q('[data-pll-modes]');
     this.pllModeButtons = this.pllModesEl ? [...this.pllModesEl.querySelectorAll('[data-pll-mode]')] : [];
     this.pllLegendEl = q('[data-pll-legend]');
@@ -515,8 +520,10 @@ export class AlgorithmsView {
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
+    const onPll = this.stage === 'pll';
+    if (this.pllContextEl) this.pllContextEl.hidden = !onPll;
     if (this.pllModesEl) {
-      this.pllModesEl.hidden = this.stage !== 'pll';
+      this.pllModesEl.hidden = !onPll;
       const mode = this.preferences.pllIconMode;
       for (const btn of this.pllModeButtons) {
         const active = btn.dataset.pllMode === mode;
@@ -525,7 +532,6 @@ export class AlgorithmsView {
       }
     }
     if (this.pllLegendEl) {
-      const onPll = this.stage === 'pll';
       this.pllLegendEl.hidden = !onPll;
       if (!onPll && this.legendOpen) this._toggleLegend(false);
     }

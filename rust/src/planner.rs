@@ -34,12 +34,40 @@ struct StageDraft {
     alternatives: Vec<AltInfo>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CrossBoundary {
+    None,
+    Merged { cross_move: usize, pair_move: usize, result: usize },
+    Cancelled { cross_move: usize, pair_move: usize },
+}
+
+impl CrossBoundary {
+    fn label(self) -> &'static str {
+        match self {
+            CrossBoundary::None => "none",
+            CrossBoundary::Merged { .. } => "merged",
+            CrossBoundary::Cancelled { .. } => "cancelled",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CrossStageMeta {
+    /// 0-based index into layerInfo.<color>.crossOptions (when in the top 10).
+    route_index: Option<usize>,
+    /// The pre-merge Cross route chosen for this plan.
+    pre_merge_moves: Vec<usize>,
+    /// What happened when Pair 1's opening move met Cross's final move.
+    boundary: CrossBoundary,
+}
+
 #[derive(Clone)]
 struct BeamEntry {
     cube: Cube,
     mask: u8,
     history: Vec<(usize, u8)>,
     drafts: Vec<StageDraft>,
+    cross_meta: CrossStageMeta,
     ctx: Ctx,
     cost: f64,
     exec_sec: f64,
@@ -108,11 +136,28 @@ fn compute_breakdown(layer: usize, history: &[(usize, u8)], drafts: &[StageDraft
 /// Append a stage's moves to the flattened history. Adjacent turns of the same
 /// layer merge (e.g. cross ends R and pair starts R' -> both disappear); the
 /// merged move belongs to the later stage. Net cube effect is unchanged.
-fn append_history(history: &[(usize, u8)], new_moves: &[usize], stage_idx: u8) -> Vec<(usize, u8)> {
+/// Also reports the first merge/cancellation that happens across a stage
+/// boundary so explanations can describe a truncated Cross stage accurately.
+fn append_history_tracked(
+    history: &[(usize, u8)],
+    new_moves: &[usize],
+    stage_idx: u8,
+) -> (Vec<(usize, u8)>, CrossBoundary) {
     let mut h = history.to_vec();
+    let mut boundary = CrossBoundary::None;
     for &m in new_moves {
-        if let Some(&(last, _)) = h.last() {
+        if let Some(&(last, last_stage)) = h.last() {
             if let Some(res) = crate::cube::combine_moves(last, m) {
+                if last_stage != stage_idx && boundary == CrossBoundary::None {
+                    boundary = match res {
+                        None => CrossBoundary::Cancelled { cross_move: last, pair_move: m },
+                        Some(merged) => CrossBoundary::Merged {
+                            cross_move: last,
+                            pair_move: m,
+                            result: merged,
+                        },
+                    };
+                }
                 h.pop();
                 if let Some(merged) = res {
                     h.push((merged, stage_idx));
@@ -122,7 +167,11 @@ fn append_history(history: &[(usize, u8)], new_moves: &[usize], stage_idx: u8) -
         }
         h.push((m, stage_idx));
     }
-    h
+    (h, boundary)
+}
+
+fn append_history(history: &[(usize, u8)], new_moves: &[usize], stage_idx: u8) -> Vec<(usize, u8)> {
+    append_history_tracked(history, new_moves, stage_idx).0
 }
 
 fn ctx_after(layer: usize, history: &[(usize, u8)], cfg: &SolveConfig) -> Ctx {
@@ -138,6 +187,7 @@ fn make_beam_entry(
     layer: usize,
     history: Vec<(usize, u8)>,
     drafts: Vec<StageDraft>,
+    cross_meta: CrossStageMeta,
     mask: u8,
     cfg: &SolveConfig,
 ) -> BeamEntry {
@@ -152,6 +202,7 @@ fn make_beam_entry(
         mask,
         history,
         drafts,
+        cross_meta,
         ctx,
         cost: bd.total_cost,
         exec_sec: bd.exec_sec,
@@ -261,7 +312,7 @@ fn solve_layer(
 
     let mut beam: Vec<BeamEntry> = Vec::new();
     // Slots already solved after applying the scramble count as solved.
-    for cs in cross_sols.iter().take(cfg.cross_candidates.max(1)) {
+    for (route_idx, cs) in cross_sols.iter().take(cfg.cross_candidates.max(1)).enumerate() {
         let history = append_history(&[], &cs.moves, 0);
         let draft = StageDraft {
             kind: ST_CROSS,
@@ -274,7 +325,12 @@ fn solve_layer(
             note: format!("Planned during inspection: {} cross in {} moves.", color, cs.moves.len()),
             alternatives: Vec::new(),
         };
-        let entry = make_beam_entry(initial, layer, history, vec![draft], 0, cfg);
+        let cross_meta = CrossStageMeta {
+            route_index: if route_idx < cross_options.len() { Some(route_idx) } else { None },
+            pre_merge_moves: cs.moves.clone(),
+            boundary: CrossBoundary::None,
+        };
+        let entry = make_beam_entry(initial, layer, history, vec![draft], cross_meta, 0, cfg);
         let mask = Tracked::from_cube(&entry.cube, layer).solved_mask(layer);
         beam.push(BeamEntry { mask, ..entry });
     }
@@ -379,8 +435,20 @@ fn solve_layer(
                     };
                     let mut new_drafts = entry.drafts.clone();
                     new_drafts.push(draft);
-                    let new_hist = append_history(&entry.history, &sol.moves, stage_idx);
-                    let mut new_entry = make_beam_entry(initial, layer, new_hist, new_drafts, 0, cfg);
+                    let (new_hist, new_meta) = if stage_idx == 1 {
+                        let (h, boundary) = append_history_tracked(&entry.history, &sol.moves, stage_idx);
+                        let mut meta = entry.cross_meta.clone();
+                        if meta.boundary == CrossBoundary::None {
+                            meta.boundary = boundary;
+                        }
+                        (h, meta)
+                    } else {
+                        (
+                            append_history(&entry.history, &sol.moves, stage_idx),
+                            entry.cross_meta.clone(),
+                        )
+                    };
+                    let mut new_entry = make_beam_entry(initial, layer, new_hist, new_drafts, new_meta, 0, cfg);
                     // Include any slot that became solved as a side effect.
                     new_entry.mask = Tracked::from_cube(&new_entry.cube, layer).solved_mask(layer)
                         | (1 << slot);
@@ -478,6 +546,7 @@ pub struct PlanStage {
     pub summary: String,
     pub notes: Vec<String>,
     pub alternatives: Vec<AltInfo>,
+    pub cross_meta: Option<CrossStageMeta>,
 }
 
 #[derive(Clone, Debug)]
@@ -535,9 +604,18 @@ fn build_full_plan(
 ) -> Option<FullPlan> {
     let mut history = entry.history.clone();
     let mut drafts = entry.drafts.clone();
-    for st in &ll.stages {
+    let mut cross_meta = entry.cross_meta.clone();
+    for (ll_idx, st) in ll.stages.iter().enumerate() {
         let stag = drafts.len() as u8;
-        history = append_history(&history, &st.moves, stag);
+        if entry.drafts.len() == 1 && ll_idx == 0 {
+            let (h, boundary) = append_history_tracked(&history, &st.moves, stag);
+            history = h;
+            if cross_meta.boundary == CrossBoundary::None {
+                cross_meta.boundary = boundary;
+            }
+        } else {
+            history = append_history(&history, &st.moves, stag);
+        }
         drafts.push(StageDraft {
             kind: st.kind,
             label: st.label.clone(),
@@ -563,7 +641,7 @@ fn build_full_plan(
     let bd = compute_breakdown(layer, &history, &drafts, cfg);
     let moves: Vec<usize> = history.iter().map(|&(m, _)| m).collect();
     let score = cfg.cost.score_seq_layer(layer, &moves);
-    let explains = explain_all(initial, layer, &history, &drafts, cfg, tables);
+    let explains = explain_all(initial, layer, &history, &drafts, cfg, tables, &cross_meta);
 
     let n = drafts.len();
     let mut stages: Vec<PlanStage> = Vec::with_capacity(n);
@@ -596,6 +674,11 @@ fn build_full_plan(
             summary,
             notes,
             alternatives: drafts[k].alternatives.clone(),
+            cross_meta: if drafts[k].kind == ST_CROSS {
+                Some(cross_meta.clone())
+            } else {
+                None
+            },
         });
     }
 
@@ -686,6 +769,7 @@ fn explain_all(
     drafts: &[StageDraft],
     cfg: &SolveConfig,
     tables: &Tables,
+    cross_meta: &CrossStageMeta,
 ) -> Vec<(String, Vec<String>)> {
     let n = history.len();
     let mut cubes: Vec<Cube> = Vec::with_capacity(n + 1);
@@ -717,11 +801,91 @@ fn explain_all(
         match draft.kind {
             ST_CROSS => {
                 let n_moves = end - start;
-                summary = format!(
-                    "Build the {} cross on the {} face in {} moves (cost {:.1}). Planned during the 15-second inspection, so no recognition time is added. Ends with all four {} edges solved around the {} centre.",
-                    color, cross_face, n_moves, cfg.cost.score_seq_layer(layer, &history[start..end].iter().map(|&(m, _)| m).collect::<Vec<_>>()).total, color, color
-                );
                 let pdb = &tables.cross_pdb[layer];
+                let end_tracked = Tracked::from_cube(&cubes[end], layer);
+                let d_end = pdb[cross_index(&end_tracked.epos, &end_tracked.eori)];
+                let stage_cost = cfg
+                    .cost
+                    .score_seq_layer(layer, &history[start..end].iter().map(|&(m, _)| m).collect::<Vec<_>>())
+                    .total;
+                let header = format!(
+                    "Build the {} cross on the {} face in {} moves (cost {:.1}). Planned during the 15-second inspection, so no recognition time is added.",
+                    color, cross_face, n_moves, stage_cost
+                );
+                if d_end == 0 {
+                    summary = format!(
+                        "{} Ends with all four {} edges solved around the {} centre.",
+                        header, color, color
+                    );
+                } else {
+                    let next_label = if k + 1 < drafts.len() {
+                        let next_draft = &drafts[k + 1];
+                        if next_draft.kind == ST_PAIR {
+                            let pair_num = drafts[..=k + 1].iter().filter(|d| d.kind == ST_PAIR).count();
+                            format!("Pair {}", pair_num)
+                        } else {
+                            next_draft.label.clone()
+                        }
+                    } else {
+                        "the next stage".to_string()
+                    };
+                    let boundary_text = match cross_meta.boundary {
+                        CrossBoundary::Merged { cross_move, pair_move, result } => format!(
+                            " The displayed Cross stage does not end cross-solved: its final {} merges with {}'s opening {} into {}, which is attributed to {}.",
+                            MOVES_GEN[cross_move].name,
+                            next_label,
+                            MOVES_GEN[pair_move].name,
+                            MOVES_GEN[result].name,
+                            next_label
+                        ),
+                        CrossBoundary::Cancelled { cross_move, pair_move } => format!(
+                            " The displayed Cross stage does not end cross-solved: its final {} cancels with {}'s opening {}, so both moves disappear from the merged plan.",
+                            MOVES_GEN[cross_move].name,
+                            next_label,
+                            MOVES_GEN[pair_move].name
+                        ),
+                        CrossBoundary::None => {
+                            " The displayed Cross stage does not end cross-solved.".to_string()
+                        }
+                    };
+                    let mut completion: Option<String> = None;
+                    for j in (end + 1)..=history.len() {
+                        let tj = Tracked::from_cube(&cubes[j], layer);
+                        if pdb[cross_index(&tj.epos, &tj.eori)] != 0 {
+                            continue;
+                        }
+                        let mv_idx = j - 1;
+                        for kk in 0..drafts.len() {
+                            let s = history.iter().filter(|&&(_, st)| (st as usize) < kk).count();
+                            let e = history.iter().filter(|&&(_, st)| (st as usize) <= kk).count();
+                            if mv_idx < s || mv_idx >= e {
+                                continue;
+                            }
+                            let local = mv_idx - s + 1;
+                            let stage_name = if drafts[kk].kind == ST_PAIR {
+                                let pair_num = drafts[..=kk].iter().filter(|d| d.kind == ST_PAIR).count();
+                                format!("Pair {}", pair_num)
+                            } else {
+                                drafts[kk].label.clone()
+                            };
+                            completion = Some(format!(
+                                "the first cross-solved point in the merged plan is move {} of {} ({}).",
+                                local,
+                                stage_name,
+                                MOVES_GEN[history[mv_idx].0].name
+                            ));
+                            break;
+                        }
+                        if completion.is_some() {
+                            break;
+                        }
+                    }
+                    let tail = match completion {
+                        Some(c) => format!(" Cross distance after this stage is {}; {}", d_end, c),
+                        None => format!(" Cross distance after this stage is {}.", d_end),
+                    };
+                    summary = format!("{}{}{}", header, boundary_text, tail);
+                }
                 for i in start..end {
                     let mv_idx = history[i].0;
                     let tb = Tracked::from_cube(&cubes[i], layer);
@@ -946,7 +1110,7 @@ pub fn plan_to_json(p: &FullPlan) -> Json {
         .iter()
         .enumerate()
         .map(|(i, st)| {
-            obj(vec![
+            let mut fields = vec![
                 ("index", num(i as f64)),
                 ("kind", num(st.kind as f64)),
                 ("type", s(st.type_name)),
@@ -973,7 +1137,22 @@ pub fn plan_to_json(p: &FullPlan) -> Json {
                 ("summary", s(&st.summary)),
                 ("notes", arr(st.notes.iter().map(|n| s(n)).collect())),
                 ("alternatives", arr(st.alternatives.iter().map(alt_to_json).collect())),
-            ])
+            ];
+            if let Some(meta) = &st.cross_meta {
+                fields.push((
+                    "crossRouteIndex",
+                    match meta.route_index {
+                        Some(idx) => num(idx as f64),
+                        None => Json::Null,
+                    },
+                ));
+                fields.push((
+                    "preMergeMoves",
+                    arr(meta.pre_merge_moves.iter().map(|&m| s(MOVES_GEN[m].name)).collect()),
+                ));
+                fields.push(("boundaryMerge", s(meta.boundary.label())));
+            }
+            obj(fields)
         })
         .collect();
     let states: Vec<Json> = p
@@ -1418,4 +1597,165 @@ pub fn scramble_facelets(scramble: &str) -> Option<String> {
     let mut c = Cube::solved();
     c.apply_seq(&moves);
     Some(c.facelets_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn move_names(v: &Json) -> Vec<String> {
+        v.as_arr()
+            .expect("move array")
+            .iter()
+            .map(|m| m.as_str().expect("move string").to_string())
+            .collect()
+    }
+
+    #[test]
+    fn append_history_tracked_detects_merge_and_cancel() {
+        let lp = mv("L'");
+        let l2 = mv("L2");
+        let (h, bound) = append_history_tracked(&[(lp, 0)], &[lp, mv("U")], 1);
+        assert_eq!(bound, CrossBoundary::Merged { cross_move: lp, pair_move: lp, result: l2 });
+        assert_eq!(h[0], (l2, 1));
+        assert_eq!(h[1], (mv("U"), 1));
+
+        let r = mv("R");
+        let r_inv = mv("R'");
+        let (h2, bound2) = append_history_tracked(&[(r, 0)], &[r_inv], 1);
+        assert_eq!(bound2, CrossBoundary::Cancelled { cross_move: r, pair_move: r_inv });
+        assert!(h2.is_empty());
+    }
+
+    #[test]
+    fn boundary_merge_plan_keeps_sequence_and_reports_route_and_summary() {
+        let scramble = "R' U B2 L' D2 R' D F L2 D U2 L' U2 B2 R2 D2 R2 D2 B'";
+        let req = format!(
+            r#"{{"scramble":"{}","cross":"yellow","computeAllCross":false}}"#,
+            scramble
+        );
+        let v = parse_json(&run_solve(&req)).expect("valid JSON");
+        assert_eq!(v.get("ok").and_then(|x| x.as_bool()), Some(true));
+        let yellow = v
+            .get("crossTabs")
+            .and_then(|x| x.get("yellow"))
+            .expect("yellow tab");
+        let stages = yellow.get("stages").and_then(|x| x.as_arr()).expect("stages");
+        let cross = &stages[0];
+        let pair1 = &stages[1];
+        assert_eq!(
+            move_names(cross.get("moves").unwrap()),
+            vec!["U'", "F", "U'", "F", "R'", "B"]
+        );
+        assert_eq!(
+            move_names(pair1.get("moves").unwrap()),
+            vec!["L2", "U'", "L", "U'", "L'", "U'", "L"]
+        );
+
+        // Metadata identifies the full pre-merge route (route 9, index 8) and
+        // the Cross -> Pair 1 merge.
+        let opts = v
+            .get("layerInfo")
+            .and_then(|x| x.get("yellow"))
+            .and_then(|x| x.get("crossOptions"))
+            .and_then(|x| x.as_arr())
+            .expect("cross options");
+        let route9 = move_names(opts[8].get("moves").unwrap());
+        assert_eq!(route9, vec!["U'", "F", "U'", "F", "R'", "B", "L'"]);
+        assert_eq!(
+            cross.get("crossRouteIndex").and_then(|x| x.as_f64()),
+            Some(8.0)
+        );
+        assert_eq!(
+            move_names(cross.get("preMergeMoves").unwrap()),
+            route9
+        );
+        assert_eq!(
+            cross.get("boundaryMerge").and_then(|x| x.as_str()),
+            Some("merged")
+        );
+
+        // Summary must not claim the truncated 6-move Cross stage solves the cross.
+        let summary = cross.get("summary").and_then(|x| x.as_str()).unwrap();
+        assert!(!summary.contains("Ends with all four"), "{}", summary);
+        assert!(summary.contains("merges with Pair 1's opening L' into L2"), "{}", summary);
+        assert!(summary.contains("Cross distance after this stage is 1"), "{}", summary);
+        assert!(summary.contains("move 3 of Pair 1 (L)"), "{}", summary);
+    }
+
+    #[test]
+    fn unmerged_solved_cross_still_reports_solved() {
+        let req = r#"{"scramble":"R","cross":"yellow","computeAllCross":false}"#;
+        let v = parse_json(&run_solve(req)).expect("valid JSON");
+        let yellow = v
+            .get("crossTabs")
+            .and_then(|x| x.get("yellow"))
+            .expect("yellow tab");
+        let cross = &yellow.get("stages").and_then(|x| x.as_arr()).unwrap()[0];
+        assert_eq!(move_names(cross.get("moves").unwrap()), vec!["R'"]);
+        assert_eq!(
+            cross.get("boundaryMerge").and_then(|x| x.as_str()),
+            Some("none")
+        );
+        let summary = cross.get("summary").and_then(|x| x.as_str()).unwrap();
+        assert!(
+            summary.contains("Ends with all four yellow edges solved around the yellow centre."),
+            "{}",
+            summary
+        );
+    }
+
+    #[test]
+    fn synthetic_cancellation_summary_does_not_claim_solved() {
+        crate::tables::with_tables(|tables| {
+            let r = mv("R");
+            let r_inv = mv("R'");
+            let (history, boundary) = append_history_tracked(&[(r, 0)], &[r_inv, r], 1);
+            assert_eq!(
+                boundary,
+                CrossBoundary::Cancelled { cross_move: r, pair_move: r_inv }
+            );
+            let initial = Cube::solved().moved(&[r_inv]);
+            let drafts = vec![
+                StageDraft {
+                    kind: ST_CROSS,
+                    label: "Cross (yellow)".into(),
+                    case_id: "Cross".into(),
+                    case_name: "yellow cross".into(),
+                    group: "Cross".into(),
+                    slot: -1,
+                    recog_raw: 0.0,
+                    note: String::new(),
+                    alternatives: Vec::new(),
+                },
+                StageDraft {
+                    kind: ST_PAIR,
+                    label: "Pair 1 · F2L 1".into(),
+                    case_id: "F2L 1".into(),
+                    case_name: "Free Pairs".into(),
+                    group: "Free Pairs".into(),
+                    slot: 0,
+                    recog_raw: 0.0,
+                    note: String::new(),
+                    alternatives: Vec::new(),
+                },
+            ];
+            let meta = CrossStageMeta {
+                route_index: Some(0),
+                pre_merge_moves: vec![r],
+                boundary,
+            };
+            let cfg = SolveConfig::default();
+            let explains = explain_all(&initial, 1, &history, &drafts, &cfg, tables, &meta);
+            let summary = &explains[0].0;
+            assert!(!summary.contains("Ends with all four"), "{}", summary);
+            assert!(
+                summary.contains("cancels with Pair 1's opening R'"),
+                "{}",
+                summary
+            );
+            assert!(summary.contains("Cross distance after this stage is 1"), "{}", summary);
+            assert!(summary.contains("move 1 of Pair 1 (R)"), "{}", summary);
+        });
+    }
 }

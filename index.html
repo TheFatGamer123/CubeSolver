@@ -211,12 +211,14 @@
     <form id="settings-form" class="drawer-body" autocomplete="off"></form>
     <div id="settings-foot-solver" class="drawer-foot">
       <button id="btn-settings-reset" class="btn btn-ghost" type="button">Reset defaults</button>
+      <span id="settings-solver-dirty" class="settings-dirty-note" role="status" hidden><span class="settings-dirty-dot" aria-hidden="true"></span>Unsaved changes</span>
       <span class="spacer"></span>
       <button id="btn-settings-cancel" class="btn btn-ghost" type="button">Cancel</button>
       <button id="btn-settings-apply" class="btn btn-primary" type="submit" form="settings-form">Apply &amp; re-solve</button>
     </div>
     <div id="settings-foot-live" class="drawer-foot" hidden>
       <button id="btn-settings-tab-reset" class="btn btn-ghost" type="button">Reset tab</button>
+      <button id="btn-settings-review-solver" class="btn btn-ghost settings-review-btn" type="button" aria-label="Review pending Solver changes" hidden><span class="settings-dirty-dot" aria-hidden="true"></span>Solver edits pending <span class="settings-review-action" aria-hidden="true">Review</span></button>
       <span class="spacer"></span>
       <button id="btn-settings-done" class="btn btn-primary" type="button">Done</button>
     </div>

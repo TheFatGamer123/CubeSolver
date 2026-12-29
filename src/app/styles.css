@@ -261,11 +261,36 @@ body:not([data-view="solver"]) #scramble-form { display: none; }
 .btn-ghost { background: var(--card); }
 .btn-ghost:hover { background: var(--elev); }
 .btn-sm { height: 32px; padding: 0 12px; font-size: 12px; border-radius: 9px; }
-.settings-btn { margin-left: auto; flex: 0 0 auto; padding: 0 14px 0 11px; gap: 8px; }
+.settings-btn {
+  margin-left: auto; flex: 0 0 auto; padding: 0 14px 0 11px; gap: 8px;
+  transition: background-color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out),
+    color var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out), opacity var(--t-fast) var(--ease-out),
+    box-shadow var(--t-fast) var(--ease-out);
+}
+.settings-btn svg { transition: color var(--t-fast) var(--ease-out); }
 .settings-btn[aria-expanded="true"] {
   background: var(--elev);
   border-color: var(--border-strong);
   color: var(--text);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 36%, transparent), 0 0 18px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.settings-btn[aria-expanded="true"] svg { color: var(--accent); }
+/* While the drawer is open its backdrop starts below the titlebar so the
+   caption buttons and drag strip stay live. Soften the other titlebar controls
+   (notably the emerald Solve button) so they read as behind the scrim. */
+.topbar-inner > .brand,
+.topbar-inner > .mode-tabs,
+.topbar-inner > .scramble-form,
+.topbar-inner > .help-btn {
+  transition: opacity var(--t-fast) var(--ease-out), filter var(--t-fast) var(--ease-out);
+}
+body.settings-open .topbar-inner > .brand,
+body.settings-open .topbar-inner > .mode-tabs,
+body.settings-open .topbar-inner > .scramble-form,
+body.settings-open .topbar-inner > .help-btn {
+  opacity: 0.42;
+  filter: saturate(0.55);
+  pointer-events: none;
 }
 .help-btn { margin-left: auto; flex: 0 0 auto; padding: 0 14px 0 11px; gap: 8px; }
 .help-btn svg { width: 15px; height: 15px; flex: 0 0 auto; display: block; }
@@ -558,7 +583,10 @@ body:not([data-view="solver"]) #scramble-form { display: none; }
 .summary-copy-btn:hover { background: var(--elev); border-color: var(--border); color: var(--text); }
 .summary-copy-btn:disabled { opacity: 0.45; cursor: default; }
 .summary-copy-btn svg { width: 12px; height: 12px; flex: 0 0 auto; display: block; }
+.summary-copy-btn .ic-check { display: none; }
 .summary-copy-btn.is-copied { color: var(--accent); border-color: var(--accent-line); background: var(--accent-soft); }
+.summary-copy-btn.is-copied .ic-copy { display: none; }
+.summary-copy-btn.is-copied .ic-check { display: block; }
 .summary-copy-btn.is-copy-failed { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 38%, transparent); }
 .est-big {
   font-size: 29px; font-weight: 700; letter-spacing: -0.03em; line-height: 1;
@@ -1094,7 +1122,7 @@ body:not([data-view="solver"]) #scramble-form { display: none; }
   display: flex; flex-direction: column;
   background: var(--card);
   border-left: 1px solid var(--border);
-  box-shadow: -24px 0 60px rgba(0, 0, 0, 0.52);
+  box-shadow: -6px 0 18px rgba(0, 0, 0, 0.30), -24px 0 60px rgba(0, 0, 0, 0.46), -52px 0 120px rgba(0, 0, 0, 0.20);
   opacity: 0;
   transform: translate3d(102%, 0, 0);
   /* No persistent will-change / GPU layer here: promoting the open drawer
@@ -1821,6 +1849,33 @@ html[data-borders="borderless"] .case-card { box-shadow: none; }
 .settings-tab:hover { color: var(--text); }
 .settings-tab.is-active { color: var(--text); font-weight: 700; }
 .settings-tab:focus-visible { outline-offset: -3px; }
+.settings-tab.has-pending::after {
+  content: ""; position: absolute; top: 9px; right: 3px;
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--warn);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 22%, transparent);
+}
+.settings-dirty-note {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 11px; font-weight: 600; color: var(--warn); white-space: nowrap;
+}
+.settings-dirty-dot {
+  width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%;
+  background: var(--warn);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 22%, transparent);
+}
+.drawer-foot .settings-review-btn {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 34%, transparent);
+  background: color-mix(in srgb, var(--warn) 8%, var(--card));
+  font-size: 12px;
+}
+.drawer-foot .settings-review-btn:hover {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 52%, transparent);
+  background: color-mix(in srgb, var(--warn) 13%, var(--card));
+}
+.settings-review-action { text-decoration: underline; text-underline-offset: 2px; }
 
 .settings-panel { display: block; animation: settings-panel-in 180ms cubic-bezier(0.16, 1, 0.3, 1); }
 @keyframes settings-panel-in {

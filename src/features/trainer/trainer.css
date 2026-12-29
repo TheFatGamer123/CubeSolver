@@ -302,6 +302,24 @@
   overflow: hidden;
 }
 .trainer-cube-panel[hidden] { display: none; }
+.trainer-cube-restore {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: var(--card-2);
+  color: var(--text-soft);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out), background-color var(--t-fast) var(--ease-out);
+}
+.trainer-cube-restore:hover:not(:disabled) { color: var(--text); border-color: var(--border-strong); background: var(--card); }
+.trainer-cube-restore:disabled { opacity: 0.45; cursor: not-allowed; }
 .trainer-cube-mount {
   position: absolute;
   inset: 0;
