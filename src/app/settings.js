@@ -9,7 +9,7 @@ import { clone, esc, getPath, setPath } from './format.js';
 import { sanitizePreferences, defaultPreferences } from '../core/preferences.js';
 import {
   defaultCustomization, sanitizeCustomization, normalizeHex, accentColor, highlightColorFor,
-  backgroundUrl, THEME_PRESETS, ACCENT_PRESETS, MONO_FONTS, DENSITY_OPTIONS, BORDER_OPTIONS,
+  backgroundUrl, hexToRgb, THEME_PRESETS, ACCENT_PRESETS, MONO_FONTS, DENSITY_OPTIONS, BORDER_OPTIONS,
   GRADIENT_PRESETS, WCA_PALETTE, PALETTE_PRESETS, FACE_KEYS,
 } from '../core/customization.js';
 
@@ -506,8 +506,12 @@ function switchField(path, title, hint, checked, attr = 'data-path') {
   </label>`;
 }
 
-function switchCust(path, title, hint, checked) {
-  return switchField(path, title, hint, checked, 'data-cust');
+function switchCust(path, title, hint, checked, disabled = false, disabledReason = '') {
+  const reasonAttr = disabled && disabledReason ? ` data-tooltip="${esc(disabledReason)}"` : '';
+  return `<label class="switch-row${disabled ? ' is-disabled' : ''}"${reasonAttr}>
+    <span class="switch-text"><b>${esc(title)}</b><span>${esc(hint)}</span></span>
+    <input class="switch" type="checkbox" data-cust="${esc(path)}"${checked ? ' checked' : ''}${disabled ? ' disabled aria-disabled="true"' : ''} />
+  </label>`;
 }
 
 function switchAttr(attr, title, hint, checked) {
@@ -521,36 +525,227 @@ function hiddenCust(path, value) {
   return `<input type="hidden" data-cust="${esc(path)}" value="${esc(value)}" />`;
 }
 
-function colorField(path, label, value, hint = '', extra = '') {
+function colorField(path, label, value, hint = '', { disabled = false, disabledReason = '' } = {}) {
   const hex = normalizeHex(value);
-  return `<label class="field field-color">
+  const reasonAttr = disabled && disabledReason ? ` data-tooltip="${esc(disabledReason)}"` : '';
+  return `<label class="field field-color${disabled ? ' is-disabled' : ''}"${reasonAttr}>
     <span class="field-label">${esc(label)}</span>
     <span class="color-wrap">
-      <input type="color" class="color-input" data-cust="${esc(path)}" value="${esc(hex)}"${extra ? ` ${extra}` : ''} />
+      <input type="color" class="color-input" data-cust="${esc(path)}" value="${esc(hex)}"${disabled ? ' disabled aria-disabled="true"' : ''} />
       <code class="color-hex">${esc(hex)}</code>
     </span>
     ${hint ? `<span class="field-hint">${esc(hint)}</span>` : ''}
   </label>`;
 }
 
-function rangeField(path, label, value, { min, max, step = 1, unit = '', hint = '' } = {}) {
+function rangeField(path, label, value, { min, max, step = 1, unit = '', hint = '', disabled = false, disabledReason = '' } = {}) {
   const v = Number(value);
   const decimals = String(step).includes('.') ? Math.min(2, (String(step).split('.')[1] || '').length) : 0;
   const display = `${Number.isFinite(v) ? v.toFixed(decimals) : '0'}${unit}`;
-  return `<label class="field field-range">
+  const reasonAttr = disabled && disabledReason ? ` data-tooltip="${esc(disabledReason)}"` : '';
+  return `<label class="field field-range${disabled ? ' is-disabled' : ''}"${reasonAttr}>
     <span class="field-label-row"><span class="field-label">${esc(label)}</span><output class="range-out" data-out="${esc(path)}">${esc(display)}</output></span>
-    <input type="range" class="range-input" data-cust="${esc(path)}" data-range-unit="${esc(unit)}" data-range-decimals="${decimals}" min="${min}" max="${max}" step="${step}" value="${esc(String(v))}" aria-label="${esc(label)}" />
+    <input type="range" class="range-input" data-cust="${esc(path)}" data-range-unit="${esc(unit)}" data-range-decimals="${decimals}" min="${min}" max="${max}" step="${step}" value="${esc(String(v))}" aria-label="${esc(label)}"${disabled ? ' disabled aria-disabled="true"' : ''} />
     ${hint ? `<span class="field-hint">${esc(hint)}</span>` : ''}
   </label>`;
 }
 
-function selectField(path, label, value, options, { hint = '' } = {}) {
+function selectField(path, label, value, options, { hint = '', disabled = false, disabledReason = '' } = {}) {
   const opts = options.map(([val, text]) => `<option value="${esc(val)}"${String(val) === String(value) ? ' selected' : ''}>${esc(text)}</option>`).join('');
-  return `<label class="field">
+  const reasonAttr = disabled && disabledReason ? ` data-tooltip="${esc(disabledReason)}"` : '';
+  return `<label class="field${disabled ? ' is-disabled' : ''}"${reasonAttr}>
     <span class="field-label">${esc(label)}</span>
-    <select class="select" data-cust="${esc(path)}">${opts}</select>
-    ${hint ? `<span class="field-hint">${esc(hint)}</span>` : ''}
+    <select class="select" data-cust="${esc(path)}"${disabled ? ' disabled aria-disabled="true"' : ''}>${opts}</select>
+    ${hint ? `<span class="field-hint" data-field-hint>${esc(hint)}</span>` : ''}
   </label>`;
+}
+
+// ---------------------------------------------------------------------------
+// Live Settings mini-previews (pure models so render + live sync agree)
+// ---------------------------------------------------------------------------
+
+const CUBE_PREVIEW_BODY = { r: 60, g: 67, b: 75 }; // CubeViewport3D BODY_BRIGHT (0x3c434b)
+const CUBE_PREVIEW_FACES = [
+  { key: 'U', matrix: [62 / 90, 32 / 90, -62 / 90, 32 / 90, 90, 14] },
+  { key: 'F', matrix: [62 / 90, 32 / 90, 0, 74 / 90, 28, 46] },
+  { key: 'R', matrix: [62 / 90, -32 / 90, 0, 74 / 90, 90, 78] },
+];
+const CUBE_PREVIEW_RIGHT_LAYER = new Set([
+  'R-0', 'R-1', 'R-2', 'R-3', 'R-4', 'R-5', 'R-6', 'R-7', 'R-8',
+  'U-2', 'U-5', 'U-8', 'F-2', 'F-5', 'F-8',
+]);
+const CUBE_PREVIEW_TOP_LAYER = new Set([
+  'U-0', 'U-1', 'U-2', 'U-3', 'U-4', 'U-5', 'U-6', 'U-7', 'U-8',
+  'F-0', 'F-1', 'F-2', 'R-0', 'R-1', 'R-2',
+]);
+const CUBE_HIGHLIGHT_LABELS = {
+  remaining: 'Remaining alg moves',
+  next: 'Next move only',
+  off: 'Off',
+};
+const PREVIEW_CELL = 30;
+const PREVIEW_STICKER_INSET = 2;
+const PREVIEW_STICKER_SIZE = PREVIEW_CELL - PREVIEW_STICKER_INSET * 2;
+const PREVIEW_STICKER_RADIUS = 4.2;
+const TIMER_PREVIEW_BASE_FONT = 38;
+const TIMER_PREVIEW_MIN_FONT = 26;
+const TIMER_PREVIEW_MAX_FONT = 54;
+
+const TIMER_PREVIEW_STATES = [
+  ['idle', 'Idle'],
+  ['holding', 'Holding'],
+  ['ready', 'Ready'],
+  ['running', 'Running'],
+];
+
+function rgbToHex({ r, g, b }) {
+  const ch = (v) => Math.max(0, Math.min(255, Math.round(Number(v) || 0))).toString(16).padStart(2, '0');
+  return `#${ch(r)}${ch(g)}${ch(b)}`.toUpperCase();
+}
+
+function scaledHex(hex, factor) {
+  const { r, g, b } = hexToRgb(hex);
+  return rgbToHex({ r: r * factor, g: g * factor, b: b * factor });
+}
+
+/** Pure data model for the Settings -> Cube SVG preview. */
+export function cubePreviewModel(customization) {
+  const c = sanitizeCustomization(customization);
+  const cube = c.cube;
+  const mode = cube.highlight.mode === 'off' || cube.highlight.mode === 'next' ? cube.highlight.mode : 'remaining';
+  const darkness = Math.round(Math.max(0, Math.min(100, Number(cube.finish.darkness))));
+  const dimLevel = Math.round(Math.max(5, Math.min(80, Number(cube.highlight.dimLevel))));
+  // Matches CubeViewport3D: dimmed stickers are the bright color scaled by dimLevel%.
+  const dimFactor = dimLevel / 100;
+  const shade = 1 - darkness / 100;
+  const body = { r: CUBE_PREVIEW_BODY.r * shade, g: CUBE_PREVIEW_BODY.g * shade, b: CUBE_PREVIEW_BODY.b * shade };
+  // A static sample turn shows the three highlight modes clearly: remaining
+  // moves keep the top layer lit, next move keeps the right layer lit, and the
+  // other 12 visible stickers dim by the Non-moving piece dim percentage.
+  const outlinedLayer = mode === 'remaining'
+    ? CUBE_PREVIEW_TOP_LAYER
+    : mode === 'next' ? CUBE_PREVIEW_RIGHT_LAYER : null;
+  const cells = [];
+  for (const { key: face } of CUBE_PREVIEW_FACES) {
+    for (let index = 0; index < 9; index++) {
+      const key = `${face}-${index}`;
+      const outlined = Boolean(outlinedLayer && outlinedLayer.has(key));
+      const dimmed = mode !== 'off' && !outlined;
+      cells.push({
+        key,
+        face,
+        index,
+        outlined,
+        dimmed,
+        fill: dimmed ? scaledHex(cube.palette[face], dimFactor) : normalizeHex(cube.palette[face]),
+      });
+    }
+  }
+  const thickness = Math.max(0.5, Math.min(2.5, Number(cube.highlight.thickness) || 1));
+  return {
+    mode,
+    highlightLabel: CUBE_HIGHLIGHT_LABELS[mode],
+    gloss: Boolean(cube.finish.gloss),
+    darkness,
+    dimLevel,
+    body: rgbToHex(body),
+    bodyTop: rgbToHex({ r: body.r * 1.28, g: body.g * 1.28, b: body.b * 1.28 }),
+    bodyFront: rgbToHex(body),
+    bodyRight: rgbToHex({ r: body.r * 0.8, g: body.g * 0.8, b: body.b * 0.8 }),
+    highlightColor: normalizeHex(highlightColorFor(c)),
+    ringWidth: Math.round((0.6 + thickness * 1.1) * 100) / 100,
+    cells,
+  };
+}
+
+/** Pure data model for the Settings -> Timer live clock preview. */
+export function timerPreviewModel(customization) {
+  const c = sanitizeCustomization(customization);
+  const precision = c.timer.precision === 3 ? 3 : 2;
+  const sample = (9.876).toFixed(precision);
+  const scale = Math.max(0.7, Math.min(1.4, (Number(c.timer.digitSize) || 100) / 100));
+  // Keep the full 70-140% slider range proportional inside the preview card.
+  const fontSize = Math.round(Math.max(TIMER_PREVIEW_MIN_FONT, Math.min(TIMER_PREVIEW_MAX_FONT, TIMER_PREVIEW_BASE_FONT * scale)) * 10) / 10;
+  // Resolve the effective clock colors against the theme instead of reading
+  // the root backdrop-adaptive tokens: the preview card always uses the
+  // drawer's card surface, even when a custom wallpaper changes page ink.
+  const theme = (THEME_PRESETS[c.theme] || THEME_PRESETS.charcoal).vars;
+  const accent = accentColor(c);
+  const themeText = theme['--text'] || '#F3F4F6';
+  const colors = {
+    idle: normalizeHex(themeText),
+    hold: normalizeHex(c.timer.colors.hold),
+    ready: normalizeHex(c.timer.colors.readyFollow ? accent : c.timer.colors.ready),
+    running: normalizeHex(c.timer.colors.runningDefault ? themeText : c.timer.colors.running),
+  };
+  return { precision, sample, scale, fontSize, colors };
+}
+
+function timerPreviewStyle(model) {
+  return `--timer-preview-idle:${model.colors.idle};--timer-preview-hold:${model.colors.hold};--timer-preview-ready:${model.colors.ready};--timer-preview-running:${model.colors.running}`;
+}
+
+function renderCubePreview(c) {
+  const model = cubePreviewModel(c);
+  const facePlates = { U: model.bodyTop, F: model.bodyFront, R: model.bodyRight };
+  const cellsMarkup = CUBE_PREVIEW_FACES.map(({ key: face, matrix }) => {
+    const m = matrix.map((n) => Number(n.toFixed(5))).join(' ');
+    const cells = model.cells.filter((cell) => cell.face === face).map((cell) => {
+      const row = Math.floor(cell.index / 3);
+      const col = cell.index % 3;
+      const x = col * PREVIEW_CELL + PREVIEW_STICKER_INSET;
+      const y = row * PREVIEW_CELL + PREVIEW_STICKER_INSET;
+      return `<rect data-cube-cell="${cell.key}" x="${x}" y="${y}" width="${PREVIEW_STICKER_SIZE}" height="${PREVIEW_STICKER_SIZE}" rx="${PREVIEW_STICKER_RADIUS}" fill="${cell.fill}"/><rect data-cube-ring="${cell.key}" x="${x}" y="${y}" width="${PREVIEW_STICKER_SIZE}" height="${PREVIEW_STICKER_SIZE}" rx="${PREVIEW_STICKER_RADIUS}" fill="none" stroke="${model.highlightColor}" stroke-width="${model.ringWidth}"${cell.outlined ? '' : ' display="none"'}/>`;
+    }).join('');
+    return `<g transform="matrix(${m})"><rect data-cube-plate="${face}" x="0" y="0" width="90" height="90" fill="${facePlates[face]}"/>${cells}</g>`;
+  }).join('');
+  return `<div class="cube-preview-card" data-cube-preview data-gloss="${model.gloss ? 'true' : 'false'}" role="group" aria-label="Live cube preview">
+    <div class="cube-preview-stage" aria-hidden="true">
+      <svg class="cube-preview-svg" viewBox="0 0 180 166" focusable="false" aria-hidden="true">
+        <polygon data-cube-body points="90,9 156,43 156,123 90,157 24,123 24,43" fill="${model.body}" stroke="${model.body}" stroke-width="5" stroke-linejoin="round"/>
+        ${cellsMarkup}
+        <g class="cube-preview-gloss" aria-hidden="true">
+          <polygon points="90,14 152,46 90,78 28,46" fill="#FFFFFF" opacity="0.10"/>
+          <polygon points="34,49 50,57 50,111 34,103" fill="#FFFFFF" opacity="0.14"/>
+          <polygon points="96,81 106,76 106,128 96,133" fill="#FFFFFF" opacity="0.10"/>
+        </g>
+      </svg>
+    </div>
+    <div class="cube-preview-meta">
+      <div class="preview-kicker">Live preview</div>
+      <dl class="preview-facts">
+        <div><dt>Finish</dt><dd data-cube-preview-finish>${esc(`${model.gloss ? 'Glossy' : 'Matte'} · ${model.darkness}% dark`)}</dd></div>
+        <div><dt>Highlight</dt><dd data-cube-preview-highlight>${esc(model.highlightLabel)}</dd></div>
+        <div><dt>Non-moving dim</dt><dd data-cube-preview-dim>${esc(`${model.dimLevel}%`)}</dd></div>
+      </dl>
+      <p class="preview-note">Palette, plastic, gloss, outline and dim update live.</p>
+    </div>
+  </div>`;
+}
+
+function renderTimerPreview(c) {
+  const model = timerPreviewModel(c);
+  const activeState = 'ready';
+  const pills = TIMER_PREVIEW_STATES.map(([key, label]) => `<button type="button" class="timer-preview-pill${key === activeState ? ' is-active' : ''}" data-timer-preview-state="${key}" data-state="${key}" aria-pressed="${key === activeState ? 'true' : 'false'}"><span class="timer-preview-dot" aria-hidden="true"></span>${esc(label)}</button>`).join('');
+  return `<div class="timer-preview-card" data-timer-preview data-state="${activeState}" role="group" aria-label="Live timer preview" style="${timerPreviewStyle(model)}">
+    <div class="timer-preview-head">
+      <span class="preview-kicker">Live preview</span>
+      <span class="timer-preview-hint">Sample time · click a state to see its color</span>
+    </div>
+    <div class="timer-preview-stage">
+      <span class="timer-preview-clock" data-timer-preview-clock style="font-size:${model.fontSize}px">${esc(model.sample)}</span>
+    </div>
+    <div class="timer-preview-states" role="group" aria-label="Preview timer state">${pills}</div>
+  </div>`;
+}
+
+/** Short explanation shown above the Background adjustments grid. */
+export function backgroundAdjustHint(background) {
+  const mode = background && background.mode;
+  if (mode === 'image') return 'Dim, Blur and Brightness apply to your image; Image fit and Image position frame it.';
+  if (mode === 'solid') return 'Dim and Brightness apply to the solid color; Blur softens gradients and images; Image fit and position frame custom images.';
+  if (mode === 'gradient') return 'Dim, Blur and Brightness apply to the gradient; Image fit and position frame custom images only.';
+  return 'Default uses the theme base color; background adjustments activate with Solid, Gradient, or a custom image.';
 }
 
 const capitalize = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
@@ -705,7 +900,7 @@ function renderAppearancePanel(c, previewPrefs) {
 
   <section class="form-section">
     <h4 class="subhead">Typography &amp; layout</h4>
-    <div class="fields">
+    <div class="fields fields-typography">
       ${selectField('monoFont', 'Monospace font', c.monoFont, Object.entries(MONO_FONTS).map(([k, f]) => [k, f.label]), { hint: 'Scramble text, moves, times and stats. The clock keeps tabular figures.' })}
       ${selectField('density', 'Interface density', c.density, DENSITY_OPTIONS.map((d) => [d, capitalize(d)]), { hint: 'Controls spacing across panels and lists.' })}
       ${selectField('borders', 'Panel borders', c.borders, BORDER_OPTIONS.map((b) => [b, b === 'hairline' ? 'Subtle hairline' : 'Borderless']), { hint: 'Borderless removes panel outlines for a flatter look.' })}
@@ -754,6 +949,16 @@ function renderBackgroundPanel(c) {
   }).join('');
   const imageName = bg.image || '';
   const imageUrl = imageName ? backgroundUrl(imageName) : '';
+  const isTheme = bg.mode === 'theme';
+  const isImage = bg.mode === 'image';
+  const bgAdjustReason = 'Only applies to Solid, Gradient, or custom image backgrounds.';
+  const blurReason = 'Only applies to Gradient or custom image backgrounds.';
+  const imageOnlyReason = 'Only applies to a custom image or GIF background.';
+  const blurDisabled = isTheme || bg.mode === 'solid';
+  const scopeDisabled = isTheme && !bg.panelTranslucent;
+  const scopeHint = scopeDisabled
+    ? 'Available with a custom background or frosted translucent panels.'
+    : 'Timer only keeps Solver, Algorithms, and Trainer in the theme color.';
 
   return `
   <section class="form-section">
@@ -761,9 +966,9 @@ function renderBackgroundPanel(c) {
     <p class="section-sub">Set the backdrop behind Solver, Algorithms, Timer, and Trainer. Images and GIFs are copied into your CubeSolver data folder; the settings file stores only the file name.</p>
     <div class="fields">
       ${selectField('background.mode', 'Background type', bg.mode, modeOptions, { hint: 'Default uses the active theme’s base color.' })}
-      ${selectField('background.scope', 'Apply background to', bg.scope, [['all', 'All views'], ['timer', 'Timer only']], { hint: 'Timer only keeps the Solver, Algorithms, and Trainer in the theme color.' })}
+      ${selectField('background.scope', 'Apply background to', bg.scope, [['all', 'All views'], ['timer', 'Timer only']], { hint: scopeHint, disabled: scopeDisabled, disabledReason: 'Available with a custom background or frosted translucent panels.' })}
     </div>
-    ${switchCust('background.autoTextContrast', 'Readability tint', 'Text and icons over a custom background always switch between crisp dark and light ink. Turn this on to add one subtle full-window tint on busy or low-contrast images.', bg.autoTextContrast)}
+    ${switchCust('background.autoTextContrast', 'Readability tint', 'Text and icons over a custom background always switch between crisp dark and light ink. Turn this on to add one subtle full-window tint on busy or low-contrast images.', bg.autoTextContrast, isTheme, bgAdjustReason)}
   </section>
 
   <section class="form-section" data-bg-section="solid"${bg.mode === 'solid' ? '' : ' hidden'}>
@@ -797,12 +1002,13 @@ function renderBackgroundPanel(c) {
 
   <section class="form-section">
     <h4 class="subhead">Background adjustments</h4>
+    <p class="field-hint bg-adjust-hint" data-bg-adjust-hint>${esc(backgroundAdjustHint(bg))}</p>
     <div class="fields">
-      ${rangeField('background.dim', 'Dim', bg.dim, { min: 0, max: 90, step: 1, unit: '%', hint: 'Darkens the background so panels stay readable.' })}
-      ${rangeField('background.blur', 'Blur', bg.blur, { min: 0, max: 24, step: 1, unit: 'px' })}
-      ${rangeField('background.brightness', 'Brightness', bg.brightness, { min: 50, max: 125, step: 1, unit: '%' })}
-      ${selectField('background.fit', 'Image fit', bg.fit, [['cover', 'Cover'], ['contain', 'Contain'], ['tile', 'Tile']])}
-      ${selectField('background.position', 'Image position', bg.position, [['center', 'Center'], ['top', 'Top'], ['bottom', 'Bottom']])}
+      ${rangeField('background.dim', 'Dim', bg.dim, { min: 0, max: 90, step: 1, unit: '%', hint: 'Darkens the background so panels stay readable.', disabled: isTheme, disabledReason: bgAdjustReason })}
+      ${rangeField('background.blur', 'Blur', bg.blur, { min: 0, max: 24, step: 1, unit: 'px', disabled: blurDisabled, disabledReason: blurReason })}
+      ${rangeField('background.brightness', 'Brightness', bg.brightness, { min: 50, max: 125, step: 1, unit: '%', disabled: isTheme, disabledReason: bgAdjustReason })}
+      ${selectField('background.fit', 'Image fit', bg.fit, [['cover', 'Cover'], ['contain', 'Contain'], ['tile', 'Tile']], { disabled: !isImage, disabledReason: imageOnlyReason })}
+      ${selectField('background.position', 'Image position', bg.position, [['center', 'Center'], ['top', 'Top'], ['bottom', 'Bottom']], { disabled: !isImage, disabledReason: imageOnlyReason })}
     </div>
   </section>
 
@@ -831,11 +1037,14 @@ function renderCubePanel(c) {
   <section class="form-section">
     <h3>Cube</h3>
     <p class="section-sub">Control how the 3D cube looks in the Solver, Algorithms, Timer, and Trainer previews. Changes apply live.</p>
+    ${renderCubePreview(c)}
     <h4 class="subhead">Sticker palette</h4>
     <div class="fields fields-3">${faceInputs}</div>
     <div class="chip-row" role="group" aria-label="Sticker palette presets">
       ${paletteButtons}
-      <button type="button" class="preset-chip" data-action="reset-palette">Reset to WCA</button>
+    </div>
+    <div class="palette-reset-row">
+      <button type="button" class="preset-chip palette-reset-btn" data-action="reset-palette">Reset to WCA</button>
     </div>
   </section>
 
@@ -854,7 +1063,7 @@ function renderCubePanel(c) {
       <input class="switch" type="checkbox" data-highlight-follow-accent${followAccent ? ' checked' : ''} />
     </label>
     <div class="fields" style="margin-top:10px">
-      ${colorField('cube.highlight.color', 'Outline color', hlColor, '', followAccent ? 'disabled' : '')}
+      ${colorField('cube.highlight.color', 'Outline color', hlColor, 'Follows the Appearance accent while Follow accent color is on.', { disabled: followAccent, disabledReason: 'Turn off Follow accent color to choose a custom outline color.' })}
       ${selectField('cube.highlight.mode', 'Highlight mode', cube.highlight.mode, [['remaining', 'Remaining alg moves'], ['next', 'Next move only'], ['off', 'Off']], { hint: 'What stays outlined while stepping through a solve or algorithm.' })}
       ${rangeField('cube.highlight.thickness', 'Outline thickness', cube.highlight.thickness, { min: 0.5, max: 2.5, step: 0.1, unit: '×' })}
       ${rangeField('cube.highlight.dimLevel', 'Non-moving piece dim', cube.highlight.dimLevel, { min: 5, max: 80, step: 1, unit: '%' })}
@@ -882,6 +1091,7 @@ function renderTimerPanel(c, previewPrefs) {
   <section class="form-section">
     <h3>Timer</h3>
     <p class="section-sub">Tune the clock, hold timing and colors. Changes apply live while the timer is idle.</p>
+    ${renderTimerPreview(c)}
     <div class="fields">
       ${selectField('timer.precision', 'Time precision', t.precision, [[2, '2 decimals (12.34)'], [3, '3 decimals (12.345)']], { hint: 'Timer clock, solves, history, stats and Trainer reps.' })}
       ${rangeField('timer.digitSize', 'Digit size', t.digitSize, { min: 70, max: 140, step: 5, unit: '%', hint: 'Scales the main timer clock.' })}
@@ -902,11 +1112,11 @@ function renderTimerPanel(c, previewPrefs) {
     <h4 class="subhead">Clock colors</h4>
     <div class="fields">
       ${colorField('timer.colors.hold', 'Holding', t.colors.hold, 'Shown while holding before ready.')}
-      ${colorField('timer.colors.ready', 'Ready', t.colors.ready, 'Shown when the timer is ready to start.', readyFollow ? 'disabled' : '')}
+      ${colorField('timer.colors.ready', 'Ready', t.colors.ready, 'Shown when ready; follows the Appearance accent while Ready color follows accent is on.', { disabled: readyFollow, disabledReason: 'Turn off Ready color follows accent to choose a custom ready color.' })}
     </div>
     ${switchCust('timer.colors.readyFollow', 'Ready color follows accent', 'Keep the ready state in sync with the Appearance accent color.', readyFollow)}
     <div class="fields" style="margin-top:8px">
-      ${colorField('timer.colors.running', 'Running', t.colors.running, 'Shown while the timer is running.', runningDefault ? 'disabled' : '')}
+      ${colorField('timer.colors.running', 'Running', t.colors.running, 'Shown while running; uses the theme text color while Running color uses theme text is on.', { disabled: runningDefault, disabledReason: 'Turn off Running color uses theme text to choose a custom running color.' })}
     </div>
     ${switchCust('timer.colors.runningDefault', 'Running color uses theme text', 'Use the theme text color while solving instead of a custom color.', runningDefault)}
   </section>`;

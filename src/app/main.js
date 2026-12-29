@@ -17,7 +17,7 @@ import {
   buildRequest, loadSettings, saveSettings, loadUi, saveUi, uiSpeedWasStored,
   defaultSettings, defaultUiState, renderSettingsForm, renderSettingsPanel, readSettingsForm,
   readPreferencesForm, readCustomizationForm, applyPresetToForm, detectPreset, flushSettings, flushUi,
-  applySettingsSearch, SETTINGS_TABS,
+  applySettingsSearch, SETTINGS_TABS, cubePreviewModel, timerPreviewModel, backgroundAdjustHint,
 } from './settings.js';
 import {
   loadPreferences, savePreferences, defaultPreferences, sanitizePreferences, flushPreferences,
@@ -258,8 +258,8 @@ function persistPendingCustomization() {
 // Auto-update UI (renderer side; the updater itself only runs when packaged)
 // ---------------------------------------------------------------------------
 function devBuildUpdateLabel() {
-  const version = state.appVersion ? ` (v${state.appVersion})` : '';
-  return `Development build${version} — update checks run in the installed app.`;
+  // The Installed version line directly below carries the version number.
+  return 'Development build — update checks run in the installed app.';
 }
 
 function updateStatusLabel(status = state.update) {
@@ -276,7 +276,8 @@ function updateStatusLabel(status = state.update) {
       return 'Applying update and restarting…';
     case 'not-available':
       if (state.updatePackaged === false) return devBuildUpdateLabel();
-      return `You're up to date${status.version || state.appVersion ? ` (v${status.version || state.appVersion})` : ''}.`;
+      // The Installed version line directly below already shows the version.
+      return "You're up to date.";
     case 'error':
       return status.errorWasManual ? "Couldn't check for updates. Make sure you’re connected to the internet." : 'Updates are checked automatically on launch.';
     case 'unavailable':
@@ -2683,6 +2684,84 @@ function setSettingsMessage(selector, text, isError = false) {
   el.classList.toggle('is-error', Boolean(isError));
 }
 
+const TIMER_PREVIEW_STATE_KEYS = ['idle', 'holding', 'ready', 'running'];
+let timerPreviewState = 'ready';
+
+/** Toggle a control's disabled state plus its dimmed row and reason tooltip. */
+function setControlDisabled(el, disabled, reason = '') {
+  if (!el) return;
+  const on = Boolean(disabled);
+  el.disabled = on;
+  if (on) el.setAttribute('aria-disabled', 'true');
+  else el.removeAttribute('aria-disabled');
+  const field = el.closest?.('.field, .switch-row');
+  if (field) field.classList.toggle('is-disabled', on);
+  const target = field || el.parentElement;
+  if (!target) return;
+  if (on && reason) target.setAttribute('data-tooltip', reason);
+  else target.removeAttribute('data-tooltip');
+  target.removeAttribute('title');
+}
+
+function syncCubePreview(form, c) {
+  const card = form?.querySelector('[data-cube-preview]');
+  if (!card) return;
+  const model = cubePreviewModel(c);
+  card.dataset.gloss = model.gloss ? 'true' : 'false';
+  const setText = (selector, text) => {
+    const el = card.querySelector(selector);
+    if (el) el.textContent = text;
+  };
+  setText('[data-cube-preview-finish]', `${model.gloss ? 'Glossy' : 'Matte'} · ${model.darkness}% dark`);
+  setText('[data-cube-preview-highlight]', model.highlightLabel);
+  setText('[data-cube-preview-dim]', `${model.dimLevel}%`);
+  const body = card.querySelector('[data-cube-body]');
+  if (body) {
+    body.setAttribute('fill', model.body);
+    body.setAttribute('stroke', model.body);
+  }
+  const plateFills = { U: model.bodyTop, F: model.bodyFront, R: model.bodyRight };
+  for (const plate of card.querySelectorAll('[data-cube-plate]')) {
+    const fill = plateFills[plate.getAttribute('data-cube-plate')];
+    if (fill) plate.setAttribute('fill', fill);
+  }
+  const cells = new Map(model.cells.map((cell) => [cell.key, cell]));
+  for (const rect of card.querySelectorAll('[data-cube-cell]')) {
+    const cell = cells.get(rect.getAttribute('data-cube-cell'));
+    if (cell) rect.setAttribute('fill', cell.fill);
+  }
+  for (const ring of card.querySelectorAll('[data-cube-ring]')) {
+    const cell = cells.get(ring.getAttribute('data-cube-ring'));
+    if (!cell) continue;
+    ring.setAttribute('stroke', model.highlightColor);
+    ring.setAttribute('stroke-width', String(model.ringWidth));
+    if (cell.outlined) ring.removeAttribute('display');
+    else ring.setAttribute('display', 'none');
+  }
+}
+
+function syncTimerPreview(form, c = state.customization) {
+  const card = form?.querySelector('[data-timer-preview]');
+  if (!card) return;
+  const model = timerPreviewModel(c);
+  const nextState = TIMER_PREVIEW_STATE_KEYS.includes(timerPreviewState) ? timerPreviewState : 'ready';
+  card.dataset.state = nextState;
+  card.style.setProperty('--timer-preview-idle', model.colors.idle);
+  card.style.setProperty('--timer-preview-hold', model.colors.hold);
+  card.style.setProperty('--timer-preview-ready', model.colors.ready);
+  card.style.setProperty('--timer-preview-running', model.colors.running);
+  const clock = card.querySelector('[data-timer-preview-clock]');
+  if (clock) {
+    clock.textContent = model.sample;
+    clock.style.fontSize = `${model.fontSize}px`;
+  }
+  for (const btn of card.querySelectorAll('[data-timer-preview-state]')) {
+    const active = btn.getAttribute('data-timer-preview-state') === nextState;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+}
+
 /** Refresh derived labels, disabled states and active chips after a render. */
 function syncCustomizationControls() {
   const form = els.settingsForm;
@@ -2723,12 +2802,6 @@ function syncCustomizationControls() {
     const input = form.querySelector(`[data-cust="cube.palette.${face}"]`);
     if (input && document.activeElement !== input) input.value = normalizeHex(c.cube.palette[face]);
   }
-  for (const field of form.querySelectorAll('.field-color')) {
-    const input = field.querySelector('input[type="color"]');
-    const code = field.querySelector('.color-hex');
-    if (input && code && document.activeElement !== input) code.textContent = normalizeHex(input.value);
-  }
-
   const bg = c.background;
   for (const section of form.querySelectorAll('[data-bg-section]')) {
     section.hidden = section.dataset.bgSection !== bg.mode;
@@ -2756,21 +2829,63 @@ function syncCustomizationControls() {
     if (removeBtn) removeBtn.disabled = !name;
   }
   const panelOpts = form.querySelector('[data-panel-opts]');
-  if (panelOpts) panelOpts.hidden = !bg.panelTranslucent;
+  if (panelOpts) {
+    panelOpts.hidden = !bg.panelTranslucent;
+    panelOpts.classList.toggle('is-disabled', !bg.panelTranslucent);
+  }
+
+  // Background controls that the active background type does not read are
+  // dimmed and disabled instead of silently doing nothing.
+  const themeBg = bg.mode === 'theme';
+  const imageBg = bg.mode === 'image';
+  const bgAdjustReason = 'Only applies to Solid, Gradient, or custom image backgrounds.';
+  const imageOnlyReason = 'Only applies to a custom image or GIF background.';
+  for (const path of ['background.dim', 'background.brightness']) {
+    setControlDisabled(form.querySelector(`[data-cust="${path}"]`), themeBg, bgAdjustReason);
+  }
+  setControlDisabled(
+    form.querySelector('[data-cust="background.blur"]'),
+    themeBg || bg.mode === 'solid',
+    'Only applies to Gradient or custom image backgrounds.',
+  );
+  setControlDisabled(form.querySelector('[data-cust="background.fit"]'), !imageBg, imageOnlyReason);
+  setControlDisabled(form.querySelector('[data-cust="background.position"]'), !imageBg, imageOnlyReason);
+  const scopeDisabled = themeBg && !bg.panelTranslucent;
+  const scopeInput = form.querySelector('[data-cust="background.scope"]');
+  setControlDisabled(
+    scopeInput,
+    scopeDisabled,
+    'Available with a custom background or frosted translucent panels.',
+  );
+  const scopeHint = scopeInput?.closest('.field')?.querySelector('[data-field-hint]');
+  if (scopeHint) {
+    scopeHint.textContent = scopeDisabled
+      ? 'Available with a custom background or frosted translucent panels.'
+      : 'Timer only keeps Solver, Algorithms, and Trainer in the theme color.';
+  }
+  setControlDisabled(form.querySelector('[data-cust="background.autoTextContrast"]'), themeBg, bgAdjustReason);
+  const adjustHint = form.querySelector('[data-bg-adjust-hint]');
+  if (adjustHint) adjustHint.textContent = backgroundAdjustHint(bg);
 
   const follow = form.querySelector('[data-highlight-follow-accent]');
   if (follow) follow.checked = c.cube.highlight.color === 'accent';
+  const followAccent = c.cube.highlight.color === 'accent';
   const hlColorInput = form.querySelector('[data-cust="cube.highlight.color"]');
   if (hlColorInput) {
-    const followAccent = c.cube.highlight.color === 'accent';
-    hlColorInput.disabled = followAccent;
     if (followAccent) hlColorInput.value = normalizeHex(highlightColorFor(c));
+    setControlDisabled(hlColorInput, followAccent, 'Turn off Follow accent color to choose a custom outline color.');
   }
 
-  const readyInput = form.querySelector('[data-cust="timer.colors.ready"]');
-  if (readyInput) readyInput.disabled = c.timer.colors.readyFollow;
-  const runningInput = form.querySelector('[data-cust="timer.colors.running"]');
-  if (runningInput) runningInput.disabled = c.timer.colors.runningDefault;
+  setControlDisabled(
+    form.querySelector('[data-cust="timer.colors.ready"]'),
+    c.timer.colors.readyFollow,
+    'Turn off Ready color follows accent to choose a custom ready color.',
+  );
+  setControlDisabled(
+    form.querySelector('[data-cust="timer.colors.running"]'),
+    c.timer.colors.runningDefault,
+    'Turn off Running color uses theme text to choose a custom running color.',
+  );
 
   const alerts = form.querySelector('[data-audio-alerts]');
   if (alerts && timerView && typeof timerView.getAudioAlerts === 'function') {
@@ -2815,6 +2930,8 @@ function syncCustomizationControls() {
     recogFields.classList.toggle('is-disabled', !on);
     for (const input of recogFields.querySelectorAll('[data-recog-dependent]')) input.disabled = !on;
   }
+  syncCubePreview(form, c);
+  syncTimerPreview(form, c);
   syncUpdateUi();
   if (typeof isSettingsSearching === 'function' && isSettingsSearching()) {
     applySettingsSearchState();
@@ -2825,14 +2942,70 @@ function isSettingsSearching() {
   return Boolean(state.settingsSearch && state.settingsSearch.trim());
 }
 
+const SETTINGS_TAB_RESET_LABELS = {
+  appearance: 'Reset appearance',
+  background: 'Reset background',
+  cube: 'Reset cube',
+  timer: 'Reset timer',
+  audio: 'Reset audio',
+};
+
 /** Which drawer footer is visible: normal tab footers, or the search footer. */
 function syncSettingsFooter() {
   const searching = isSettingsSearching();
   if (els.settingsFootSolver) els.settingsFootSolver.hidden = searching || state.settingsTab !== 'solver';
   if (els.settingsFootLive) els.settingsFootLive.hidden = searching || state.settingsTab === 'solver';
   if (els.settingsFootSearch) els.settingsFootSearch.hidden = !searching;
-  if (els.btnSettingsTabReset) els.btnSettingsTabReset.hidden = searching || state.settingsTab === 'data';
+  if (els.btnSettingsReset) {
+    els.btnSettingsReset.textContent = 'Reset Solver defaults';
+    els.btnSettingsReset.setAttribute('aria-label', 'Reset Solver defaults');
+  }
+  if (els.btnSettingsTabReset) {
+    // Each live-save tab has its own reset scope; label the button for that
+    // tab and leave it hidden on Solver/search and on Updates & Data (where the
+    // appearance reset lives in the panel itself).
+    const label = SETTINGS_TAB_RESET_LABELS[state.settingsTab] || '';
+    const show = !searching && Boolean(label);
+    els.btnSettingsTabReset.hidden = !show;
+    if (show) {
+      els.btnSettingsTabReset.textContent = label;
+      els.btnSettingsTabReset.setAttribute('aria-label', label);
+    } else {
+      els.btnSettingsTabReset.removeAttribute('aria-label');
+    }
+  }
   syncSolverDirtyIndicator();
+}
+
+/** Show the tab strip's edge fade only on sides that have more tabs to scroll. */
+function updateSettingsTabOverflow() {
+  const host = els.settingsTabs;
+  if (!host) return;
+  const maxScroll = Math.max(0, host.scrollWidth - host.clientWidth);
+  host.classList.toggle('can-scroll-left', host.scrollLeft > 1);
+  host.classList.toggle('can-scroll-right', host.scrollLeft < maxScroll - 1);
+}
+
+/** Keep the active tab fully visible inside the horizontally scrollable strip. */
+function scrollActiveSettingsTabIntoView({ animate = true } = {}) {
+  const host = els.settingsTabs;
+  if (!host || !host.clientWidth) return;
+  const active = (els.settingsTabButtons || []).find((btn) => btn.dataset.settingsTab === state.settingsTab);
+  if (!active) return;
+  const pad = 28;
+  const left = active.offsetLeft;
+  const right = left + active.offsetWidth;
+  const maxScroll = Math.max(0, host.scrollWidth - host.clientWidth);
+  let target = host.scrollLeft;
+  if (left - pad < host.scrollLeft) target = Math.max(0, left - pad);
+  else if (right + pad > host.scrollLeft + host.clientWidth) target = Math.min(maxScroll, right + pad - host.clientWidth);
+  target = Math.max(0, Math.min(maxScroll, target));
+  if (Math.abs(target - host.scrollLeft) > 0.5) {
+    const behavior = animate && !prefersReducedMotion() ? 'smooth' : 'auto';
+    if (typeof host.scrollTo === 'function') host.scrollTo({ left: target, behavior });
+    else host.scrollLeft = target;
+  }
+  updateSettingsTabOverflow();
 }
 
 /** True when the Solver section of the drawer has staged edits not yet applied. */
@@ -2874,7 +3047,12 @@ function applySettingsSearchState() {
       : '';
   }
   syncSettingsFooter();
-  if (active || wasActive) positionSettingsTabThumb({ animate: false });
+  if (active || wasActive) {
+    positionSettingsTabThumb({ animate: false });
+    // The tab strip is display:none while searching, which can reset its
+    // scroll position; restore the active tab and edge fades when it returns.
+    if (!active) scrollActiveSettingsTabIntoView({ animate: false });
+  }
 }
 
 function setSettingsSearch(query) {
@@ -2903,12 +3081,9 @@ function setSettingsTab(tab, options = {}) {
     panel.hidden = panel.dataset.settingsPanel !== next;
   }
   syncSettingsFooter();
-  const activeBtn = (els.settingsTabButtons || []).find((b) => b.dataset.settingsTab === next);
-  if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
-    activeBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }
   els.settingsForm.scrollTop = 0;
   positionSettingsTabThumb({ animate: options.animate !== false });
+  scrollActiveSettingsTabIntoView({ animate: options.animate !== false });
   syncCustomizationControls();
   applySettingsSearchState();
 }
@@ -3267,7 +3442,7 @@ function openSettings() {
   state.settingsSearch = '';
   if (els.settingsSearch) els.settingsSearch.value = '';
   els.settingsForm.innerHTML = renderSettingsForm(state.settings, state.preferences, state.customization);
-  setSettingsTab(state.settingsTab || 'solver');
+  setSettingsTab(state.settingsTab || 'solver', { animate: false });
   syncSettingsButton(true);
   els.drawerBackdrop.hidden = false;
   els.settingsDrawer.hidden = false;
@@ -3278,11 +3453,9 @@ function openSettings() {
   els.settingsDrawer.classList.add('is-open');
   els.drawerBackdrop.classList.add('is-open');
   els.settingsDrawer.setAttribute('aria-hidden', 'false');
-  const activeTab = (els.settingsTabButtons || []).find((b) => b.classList.contains('is-active'));
-  if (activeTab && typeof activeTab.scrollIntoView === 'function') {
-    activeTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }
+  scrollActiveSettingsTabIntoView({ animate: false });
   positionSettingsTabThumb({ animate: false });
+  updateSettingsTabOverflow();
   els.btnSettingsClose.focus({ preventScroll: true });
 }
 
@@ -3432,6 +3605,16 @@ function bindSettingsEvents() {
   });
 
   els.settingsForm.addEventListener('click', (e) => {
+    const stateBtn = e.target.closest('[data-timer-preview-state]');
+    if (stateBtn) {
+      const nextState = stateBtn.getAttribute('data-timer-preview-state');
+      if (TIMER_PREVIEW_STATE_KEYS.includes(nextState)) {
+        timerPreviewState = nextState;
+        syncTimerPreview(els.settingsForm, state.customization);
+      }
+      blurOnPointer(e, stateBtn);
+      return;
+    }
     const dropzone = e.target.closest('[data-bg-dropzone]');
     if (dropzone) {
       blurOnPointer(e, dropzone);
@@ -3561,6 +3744,14 @@ function bindSettingsEvents() {
     if (isDrawerOpen() && e.dataTransfer?.files?.length) e.preventDefault();
   });
 
+  els.settingsTabs?.addEventListener('scroll', () => updateSettingsTabOverflow(), { passive: true });
+  els.settingsTabs?.addEventListener('wheel', (e) => {
+    const host = els.settingsTabs;
+    if (!host || e.ctrlKey || host.scrollWidth <= host.clientWidth + 1) return;
+    if (Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
+    e.preventDefault();
+    host.scrollLeft += e.deltaY;
+  }, { passive: false });
   els.settingsTabs?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-settings-tab]');
     if (!btn) return;
@@ -4166,6 +4357,8 @@ function bindEvents() {
     positionTabThumb();
     positionModeThumb({ animate: false });
     positionSettingsTabThumb({ animate: false });
+    if (!els.settingsDrawer?.hidden) scrollActiveSettingsTabIntoView({ animate: false });
+    updateSettingsTabOverflow();
     positionTimelineIndicator(els.timeline.querySelector('.timeline-indicator'));
     updateMoveStrip();
   });
