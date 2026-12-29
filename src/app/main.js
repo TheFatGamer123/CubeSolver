@@ -546,18 +546,19 @@ function eventPill(ev) {
   if (!ev) return '';
   const reason = String(ev.reason || '');
   const amount = Number(ev.amount);
+  const hasAmount = Number.isFinite(amount);
   let cls = 'ev-info';
   let label = reason;
-  if (amount < 0) {
+  if (hasAmount && amount < 0) {
     cls = 'ev-good';
     label = `${reason} −${Math.abs(amount).toFixed(2)}`;
   } else if (reason === 'grip change' || reason === 'long one-hand run') {
     cls = 'ev-warn';
-    label = `${reason} +${amount.toFixed(2)}`;
+    if (hasAmount && amount > 0) label = `${reason} +${amount.toFixed(2)}`;
   } else if (reason === 'awkward turn' || reason === 'cube rotation') {
     cls = 'ev-bad';
-    label = reason;
-  } else if (Number.isFinite(amount) && amount > 0) {
+    if (hasAmount && amount > 0) label = `${reason} +${amount.toFixed(2)}`;
+  } else if (hasAmount && amount > 0) {
     cls = 'ev-warn';
     label = `${reason} +${amount.toFixed(2)}`;
   }
@@ -804,13 +805,38 @@ function planMoveTps(plan) {
 // ---------------------------------------------------------------------------
 // Rendering: analysis panels
 // ---------------------------------------------------------------------------
+function crossTabTiming(r) {
+  const secondsFor = (id) => {
+    const raw = r?.crossTabs?.[id]?.estimatedSec;
+    if (raw === null || raw === undefined || raw === '') return null;
+    const sec = Number(raw);
+    return Number.isFinite(sec) && sec >= 0 ? sec : null;
+  };
+  const white = secondsFor('white');
+  const yellow = secondsFor('yellow');
+  const available = [white, yellow].filter((sec) => sec !== null);
+  const best = available.length ? Math.min(...available) : null;
+  const timingFor = (sec) => {
+    if (sec === null) return null;
+    const delta = best === null ? 0 : sec - best;
+    if (available.length > 1 && Math.round(delta * 100) > 0) {
+      const rounded = delta.toFixed(2);
+      return { text: `+${rounded}s`, delta: true, aria: `${rounded} seconds slower than the fastest cross` };
+    }
+    const rounded = sec.toFixed(2);
+    return { text: `${rounded}s`, delta: false, aria: `estimated ${rounded} seconds` };
+  };
+  return { white: timingFor(white), yellow: timingFor(yellow) };
+}
+
 function renderTabs() {
   const r = state.result;
   const defs = [
-    { id: 'auto', name: 'Auto-best', dot: 'split' },
+    { id: 'auto', name: 'Auto-best', star: true },
     { id: 'white', name: 'White cross', dot: 'white' },
     { id: 'yellow', name: 'Yellow cross', dot: 'yellow' },
   ];
+  const timings = crossTabTiming(r);
   let thumb = els.tabs.querySelector('.seg-thumb');
   if (!thumb) {
     thumb = document.createElement('span');
@@ -822,8 +848,16 @@ function renderTabs() {
   const html = defs.map((d) => {
     const plan = r?.crossTabs?.[d.id] || null;
     const active = state.selection?.type === 'tab' && state.selection.tab === d.id;
-    return `<button class="cross-tab${active ? ' is-active' : ''}" type="button" role="tab" aria-selected="${active}" data-tab="${d.id}"${plan ? '' : ' disabled'}>
-      <i class="dot ${d.dot}"></i><span class="tab-label">${esc(d.name)}</span>
+    const timing = d.dot ? timings[d.id] : null;
+    const marker = d.star
+      ? '<span class="tab-star" aria-hidden="true">★</span>'
+      : `<i class="dot ${d.dot}" aria-hidden="true"></i>`;
+    const time = timing
+      ? `<span class="tab-time${timing.delta ? ' is-delta' : ''}" aria-hidden="true">· ${esc(timing.text)}</span>`
+      : '';
+    const ariaLabel = timing ? `${d.name}, ${timing.aria}` : d.name;
+    return `<button class="cross-tab${active ? ' is-active' : ''}" type="button" role="tab" aria-selected="${active}" data-tab="${d.id}" aria-label="${esc(ariaLabel)}"${plan ? '' : ' disabled'}>
+      ${marker}<span class="tab-label">${esc(d.name)}</span>${time}
     </button>`;
   }).join('');
   els.tabs.insertAdjacentHTML('afterbegin', html);
@@ -872,7 +906,7 @@ function renderTimeline() {
     const times = stageTimes(st);
     const skip = isSkipStage(st);
     const total = times.total;
-    const cls = ['stage-chip', `tone-${tone}`, active ? 'is-active' : '', done ? 'is-done' : ''].filter(Boolean).join(' ');
+    const cls = ['stage-chip', `tone-${tone}`, active ? 'is-active' : '', done ? 'is-done' : '', skip ? 'is-skip' : ''].filter(Boolean).join(' ');
     const kicker = stageKicker(st, p.crossColor);
     const fullTitle = stageTitle(st, p);
     // Skip stages often call themselves "PLL skip"; don't print "PLL / PLL skip".
@@ -887,7 +921,8 @@ function renderTimeline() {
       ? `${cap(skipLabel)} · ${fmtSec(total)}`
       : `${st.moveCount} move${st.moveCount === 1 ? '' : 's'} · ${fmtSec(total)}`;
     const tip = `${kicker} — ${/skip/i.test(bareTitle) ? bareTitle : fullTitle}`;
-    return `<button class="${cls}" type="button" data-stage="${i}" data-tooltip="Jump to the start of ${esc(tip)}" aria-label="${esc(`${tip} · ${meta}`)}">
+    const aria = skip ? `${kicker} — ${meta}` : `${tip} · ${meta}`;
+    return `<button class="${cls}" type="button" data-stage="${i}" data-tooltip="Jump to the start of ${esc(tip)}" aria-label="${esc(aria)}">
       <span class="chip-kicker">${esc(kicker)}</span>
       <span class="chip-meta">${esc(meta)}</span>
     </button>`;
@@ -910,8 +945,11 @@ function positionTimelineIndicator(ind) {
   }
   if (!ind) return;
   ind.style.opacity = '1';
-  ind.style.width = `${Math.max(10, active.offsetWidth - 16)}px`;
-  const x = active.offsetLeft - els.timeline.clientLeft + 8;
+  // Compact underline marks the selected stage; playback progress belongs to
+  // the scrubber so a full-width bar can never read as 100% at Move 0.
+  const width = Math.max(10, Math.min(24, active.offsetWidth - 16));
+  ind.style.width = `${width}px`;
+  const x = active.offsetLeft - els.timeline.clientLeft + (active.offsetWidth - width) / 2;
   const y = active.offsetTop - els.timeline.clientTop + active.offsetHeight - 7;
   ind.style.transform = `translate3d(${x}px, ${y}px, 0)`;
 }
@@ -1107,14 +1145,16 @@ function algFlowHtml(moves, opts = {}) {
 function fxBadge(ev, mv) {
   const reason = String(ev.reason || '');
   const amount = Number(ev.amount);
+  const hasAmount = Number.isFinite(amount);
   let cls = 'ev-info';
   let label = reason;
   if (reason === 'grip change' || reason === 'long one-hand run') {
     cls = 'ev-warn';
-    label = `${reason}${Number.isFinite(amount) ? ` +${amount.toFixed(2)}` : ''}`;
+    if (hasAmount && amount > 0) label = `${reason} +${amount.toFixed(2)}`;
   } else if (reason === 'awkward turn' || reason === 'cube rotation') {
     cls = 'ev-bad';
-  } else if (Number.isFinite(amount) && amount > 0) {
+    if (hasAmount && amount > 0) label = `${reason} +${amount.toFixed(2)}`;
+  } else if (hasAmount && amount > 0) {
     cls = 'ev-warn';
     label = `${reason} +${amount.toFixed(2)}`;
   }
@@ -1663,12 +1703,21 @@ function activeMoveIndex() {
   return clamp(state.moveIndex, 0, N - 1);
 }
 
+function updateMoveStripOverflow() {
+  const el = els.moveStrip;
+  if (!el) return;
+  const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+  el.classList.toggle('can-scroll-left', el.scrollLeft > 0);
+  el.classList.toggle('can-scroll-right', maxScroll > 0 && el.scrollLeft < maxScroll - 0.5);
+}
+
 function renderMoveStrip() {
   const el = els.moveStrip;
   if (!el) return;
   const p = activePlan();
   if (!p || !p.moves?.length) {
     moveStripKey = null;
+    el.classList.remove('can-scroll-left', 'can-scroll-right');
     el.innerHTML = '<div class="ms-empty">Moves will appear after a solve.</div>';
     return;
   }
@@ -1695,7 +1744,10 @@ function renderMoveStrip() {
 function updateMoveStrip() {
   const el = els.moveStrip;
   const p = activePlan();
-  if (!el || !p || !p.moves?.length) return;
+  if (!el || !p || !p.moves?.length) {
+    updateMoveStripOverflow();
+    return;
+  }
   const active = activeMoveIndex();
   const doneTo = animTarget !== null ? Math.min(state.moveIndex, animTarget) : state.moveIndex;
   const tokens = el.querySelectorAll('.move-token');
@@ -1735,6 +1787,7 @@ function updateMoveStrip() {
   } else if (ind) {
     ind.style.opacity = '0';
   }
+  updateMoveStripOverflow();
 }
 
 function renderError() {
@@ -2729,6 +2782,14 @@ function syncCubePreview(form, c) {
   for (const rect of card.querySelectorAll('[data-cube-cell]')) {
     const cell = cells.get(rect.getAttribute('data-cube-cell'));
     if (cell) rect.setAttribute('fill', cell.fill);
+  }
+  for (const halo of card.querySelectorAll('[data-cube-halo]')) {
+    const cell = cells.get(halo.getAttribute('data-cube-halo'));
+    if (!cell) continue;
+    halo.setAttribute('stroke', model.haloColor);
+    halo.setAttribute('stroke-width', String(model.haloWidth));
+    if (cell.needsHalo) halo.removeAttribute('display');
+    else halo.setAttribute('display', 'none');
   }
   for (const ring of card.querySelectorAll('[data-cube-ring]')) {
     const cell = cells.get(ring.getAttribute('data-cube-ring'));
@@ -4291,6 +4352,7 @@ function bindEvents() {
     goToState(Number(token.dataset.move) + 1, Number(token.dataset.stage));
     blurOnPointer(e, token);
   });
+  els.moveStrip?.addEventListener('scroll', updateMoveStripOverflow, { passive: true });
 
   // Cross tabs
   els.tabs.addEventListener('click', (e) => {
@@ -4348,12 +4410,28 @@ function bindEvents() {
     toggleCollapsible(toggle.dataset.togglePanel, toggle);
   });
 
+  // Keep --topbar-h in sync with the real rendered titlebar so the drawer and
+  // its backdrop stay below a wrapped two-row topbar as well as the 48px one.
+  const syncTopbarHeight = () => {
+    const inner = document.querySelector('.topbar-inner');
+    if (!inner) return;
+    const h = Math.round(inner.getBoundingClientRect().height);
+    if (h > 0) document.documentElement.style.setProperty('--topbar-h', `${h}px`);
+  };
+  syncTopbarHeight();
+  if (typeof ResizeObserver === 'function') {
+    const topbarObserver = new ResizeObserver(syncTopbarHeight);
+    const inner = document.querySelector('.topbar-inner');
+    if (inner) topbarObserver.observe(inner);
+  }
+
   bindSettingsEvents();
   bindModalEvents();
   bindViewEvents();
   bindHelpEvents();
 
   window.addEventListener('resize', () => {
+    syncTopbarHeight();
     positionTabThumb();
     positionModeThumb({ animate: false });
     positionSettingsTabThumb({ animate: false });

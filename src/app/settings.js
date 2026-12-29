@@ -9,6 +9,7 @@ import { clone, esc, getPath, setPath } from './format.js';
 import { sanitizePreferences, defaultPreferences } from '../core/preferences.js';
 import {
   defaultCustomization, sanitizeCustomization, normalizeHex, accentColor, highlightColorFor,
+  outlineNeedsSeparation,
   backgroundUrl, hexToRgb, THEME_PRESETS, ACCENT_PRESETS, MONO_FONTS, DENSITY_OPTIONS, BORDER_OPTIONS,
   GRADIENT_PRESETS, WCA_PALETTE, PALETTE_PRESETS, FACE_KEYS,
 } from '../core/customization.js';
@@ -625,8 +626,11 @@ export function cubePreviewModel(customization) {
   const outlinedLayer = mode === 'remaining'
     ? CUBE_PREVIEW_TOP_LAYER
     : mode === 'next' ? CUBE_PREVIEW_RIGHT_LAYER : null;
+  const highlightHex = normalizeHex(highlightColorFor(c));
   const cells = [];
   for (const { key: face } of CUBE_PREVIEW_FACES) {
+    const stickerHex = normalizeHex(cube.palette[face]);
+    const needsHalo = outlineNeedsSeparation(highlightHex, stickerHex);
     for (let index = 0; index < 9; index++) {
       const key = `${face}-${index}`;
       const outlined = Boolean(outlinedLayer && outlinedLayer.has(key));
@@ -636,12 +640,14 @@ export function cubePreviewModel(customization) {
         face,
         index,
         outlined,
+        needsHalo: outlined && needsHalo,
         dimmed,
-        fill: dimmed ? scaledHex(cube.palette[face], dimFactor) : normalizeHex(cube.palette[face]),
+        fill: dimmed ? scaledHex(cube.palette[face], dimFactor) : stickerHex,
       });
     }
   }
   const thickness = Math.max(0.5, Math.min(2.5, Number(cube.highlight.thickness) || 1));
+  const ringWidth = Math.round((0.6 + thickness * 1.1) * 100) / 100;
   return {
     mode,
     highlightLabel: CUBE_HIGHLIGHT_LABELS[mode],
@@ -652,8 +658,11 @@ export function cubePreviewModel(customization) {
     bodyTop: rgbToHex({ r: body.r * 1.28, g: body.g * 1.28, b: body.b * 1.28 }),
     bodyFront: rgbToHex(body),
     bodyRight: rgbToHex({ r: body.r * 0.8, g: body.g * 0.8, b: body.b * 0.8 }),
-    highlightColor: normalizeHex(highlightColorFor(c)),
-    ringWidth: Math.round((0.6 + thickness * 1.1) * 100) / 100,
+    highlightColor: highlightHex,
+    ringWidth,
+    // Matches CubeViewport3D's RING_HALO_COLOR / RING_HALO_OFFSET_BELOW.
+    haloColor: '#090B0D',
+    haloWidth: Math.round((ringWidth + 2.2) * 100) / 100,
     cells,
   };
 }
@@ -695,7 +704,7 @@ function renderCubePreview(c) {
       const col = cell.index % 3;
       const x = col * PREVIEW_CELL + PREVIEW_STICKER_INSET;
       const y = row * PREVIEW_CELL + PREVIEW_STICKER_INSET;
-      return `<rect data-cube-cell="${cell.key}" x="${x}" y="${y}" width="${PREVIEW_STICKER_SIZE}" height="${PREVIEW_STICKER_SIZE}" rx="${PREVIEW_STICKER_RADIUS}" fill="${cell.fill}"/><rect data-cube-ring="${cell.key}" x="${x}" y="${y}" width="${PREVIEW_STICKER_SIZE}" height="${PREVIEW_STICKER_SIZE}" rx="${PREVIEW_STICKER_RADIUS}" fill="none" stroke="${model.highlightColor}" stroke-width="${model.ringWidth}"${cell.outlined ? '' : ' display="none"'}/>`;
+      return `<rect data-cube-cell="${cell.key}" x="${x}" y="${y}" width="${PREVIEW_STICKER_SIZE}" height="${PREVIEW_STICKER_SIZE}" rx="${PREVIEW_STICKER_RADIUS}" fill="${cell.fill}"/><rect data-cube-halo="${cell.key}" x="${x}" y="${y}" width="${PREVIEW_STICKER_SIZE}" height="${PREVIEW_STICKER_SIZE}" rx="${PREVIEW_STICKER_RADIUS}" fill="none" stroke="${model.haloColor}" stroke-width="${model.haloWidth}"${cell.needsHalo ? '' : ' display="none"'}/><rect data-cube-ring="${cell.key}" x="${x}" y="${y}" width="${PREVIEW_STICKER_SIZE}" height="${PREVIEW_STICKER_SIZE}" rx="${PREVIEW_STICKER_RADIUS}" fill="none" stroke="${model.highlightColor}" stroke-width="${model.ringWidth}"${cell.outlined ? '' : ' display="none"'}/>`;
     }).join('');
     return `<g transform="matrix(${m})"><rect data-cube-plate="${face}" x="0" y="0" width="90" height="90" fill="${facePlates[face]}"/>${cells}</g>`;
   }).join('');

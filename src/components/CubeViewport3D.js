@@ -11,6 +11,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { FACE_ORDER, CORNER_DEFS, EDGE_DEFS, NORMAL } from '../core/cubeState.js';
+import { outlineNeedsSeparation } from '../core/customization.js';
 import { cubiesByHome, moveRotation } from '../app/model.js';
 
 const AXES = ['x', 'y', 'z'];
@@ -36,13 +37,18 @@ const STICKER_OFFSET = HALF + 0.003;
 const STICKERLESS_OFFSET = HALF + 0.0012;
 const RING_OFFSET = HALF + 0.0045;
 const STICKERLESS_RING_OFFSET = HALF + 0.0027;
+// A dark separator band tucked under the inner edge of the accent outline.
+// It is only shown on faces where the chosen accent sits too close to the
+// sticker colour (for example mint over the green face), keeping the accent
+// colour intact while restoring outline contrast.
+const RING_HALO_COLOR = 0x090b0d;
+const RING_HALO_OFFSET_BELOW = 0.0004;
 const HIGHLIGHT_COLOR = 0x3ecf8e;
 const HIGHLIGHT_FADE_MS = 300;
 const RING_INSET = 0.04;
 // Frame-time clamp for rAF-driven motion: a slow frame or screenshot pause
 // advances a turn by at most this much, so the slice never jumps mid-turn.
 const MAX_FRAME_DT_MS = 40;
-const DIM_STICKER_SCALE = 0.32;
 const BLACKOUT_STICKER_COLOR = 0x050607;
 const BODY_BRIGHT = { color: 0x3c434b, roughness: 0.68, matteRoughness: 0.9 };
 const BODY_DIM = { roughness: 0.78, matteRoughness: 0.96 };
@@ -52,7 +58,7 @@ const STICKER_MATTE_ROUGHNESS = 0.86;
 const STICKER_MATTE_DIM_ROUGHNESS = 0.94;
 const RING_INSET_BASE = 0.04;
 const DEFAULT_FINISH_DARKNESS = 70;
-const DEFAULT_HIGHLIGHT_DIM = 32;
+const DEFAULT_HIGHLIGHT_DIM = 38;
 
 function parseHighlightColor(value, fallback = HIGHLIGHT_COLOR) {
   if (typeof value === 'number' && Number.isFinite(value)) {
@@ -279,7 +285,7 @@ export class CubeView {
     const scale = 1 - darkness / 100;
     this.bodyColor = new THREE.Color(BODY_BRIGHT.color).multiplyScalar(scale);
     const dimLevel = Math.max(5, Math.min(80, Number(this._dimLevel ?? DEFAULT_HIGHLIGHT_DIM))) / 100;
-    // Body dim ratio tracks the sticker dim slider (about 0.65 at the default 32%).
+    // Body dim ratio tracks the sticker dim slider (about 0.67 at the default 38%).
     this.dimBodyColor = this.bodyColor.clone().multiplyScalar(0.5 + dimLevel * 0.45);
   }
 
@@ -300,18 +306,36 @@ export class CubeView {
       ));
       return new THREE.ShapeGeometry(shape, 6);
     };
+    // Separator halo sits just inside the accent ring's inner edge. Its width
+    // scales gently with outline thickness so the contrast band stays modest.
+    const haloWidth = Math.min(0.035, Math.max(0.012, inset * 0.45));
+    const haloShapeFor = (size, radius) => {
+      const outerSize = size - inset * 2;
+      const outerRadius = Math.max(0.02, radius - inset);
+      const shape = roundedRectShape(outerSize, outerRadius);
+      shape.holes.push(roundedRect(
+        new THREE.Path(),
+        outerSize - haloWidth * 2,
+        Math.max(0.02, outerRadius - haloWidth),
+      ));
+      return new THREE.ShapeGeometry(shape, 6);
+    };
     return {
       stickered: {
         sticker: new THREE.ShapeGeometry(roundedRectShape(STICKER_SIZE, STICKER_RADIUS), 6),
         ring: ringShapeFor(STICKER_SIZE, STICKER_RADIUS),
+        halo: haloShapeFor(STICKER_SIZE, STICKER_RADIUS),
         stickerOffset: STICKER_OFFSET,
         ringOffset: RING_OFFSET,
+        haloOffset: RING_OFFSET - RING_HALO_OFFSET_BELOW,
       },
       stickerless: {
         sticker: new THREE.ShapeGeometry(roundedRectShape(STICKERLESS_SIZE, STICKERLESS_RADIUS), 6),
         ring: ringShapeFor(STICKERLESS_SIZE, STICKERLESS_RADIUS),
+        halo: haloShapeFor(STICKERLESS_SIZE, STICKERLESS_RADIUS),
         stickerOffset: STICKERLESS_OFFSET,
         ringOffset: STICKERLESS_RING_OFFSET,
+        haloOffset: STICKERLESS_RING_OFFSET - RING_HALO_OFFSET_BELOW,
       },
     };
   }
@@ -345,8 +369,19 @@ export class CubeView {
         depthTest: true,
         depthWrite: false,
       });
+      // Dark separator halo used only on faces where the accent and sticker
+      // hues are too close. Shares the ring fade so both appear together.
+      const haloMat = new THREE.MeshBasicMaterial({
+        color: RING_HALO_COLOR,
+        toneMapped: false,
+        transparent: true,
+        opacity: 0,
+        depthTest: true,
+        depthWrite: false,
+      });
       const stickers = [];
       const rings = [];
+      const halos = [];
       for (const normal of localNormals) {
         const face = FACE_ORDER.find((f) => NORMAL[f].every((v, i) => v === normal[i]));
         const n = new THREE.Vector3(normal[0], normal[1], normal[2]);
@@ -367,17 +402,25 @@ export class CubeView {
         sticker.position.copy(n).multiplyScalar(metrics.stickerOffset);
         sticker.quaternion.copy(q);
         group.add(sticker);
-        stickers.push({ mesh: sticker, face, mat: stickerMat, brightColor, dimColor, blackoutColor });
+        const halo = new THREE.Mesh(metrics.halo, haloMat);
+        halo.position.copy(n).multiplyScalar(metrics.haloOffset);
+        halo.quaternion.copy(q);
+        halo.renderOrder = 1;
+        halo.visible = false;
+        group.add(halo);
         const ring = new THREE.Mesh(metrics.ring, ringMat);
         ring.position.copy(n).multiplyScalar(metrics.ringOffset);
         ring.quaternion.copy(q);
+        ring.renderOrder = 2;
         ring.visible = false;
         group.add(ring);
+        stickers.push({ mesh: sticker, face, mat: stickerMat, brightColor, dimColor, blackoutColor, halo, needsHalo: false });
         rings.push(ring);
+        halos.push(halo);
       }
       this.cubeGroup.add(group);
       this.cubies.set(key, {
-        group, body, bodyMat, stickers, rings, ringMat, curPos: [0, 0, 0],
+        group, body, bodyMat, stickers, rings, halos, ringMat, haloMat, curPos: [0, 0, 0],
         curBright: 1, curRing: 0, fromBright: 1, fromRing: 0, targetBright: 1, targetRing: 0,
       });
     };
@@ -389,6 +432,17 @@ export class CubeView {
       addCubie(`e${i}`, EDGE_DEFS[i].faces.map((f) => NORMAL[f]));
     }
     for (let i = 0; i < 6; i++) addCubie(`m${i}`, [NORMAL[FACE_ORDER[i]]]);
+    this._refreshRingSeparation();
+  }
+
+  _refreshRingSeparation() {
+    const highlightHex = `#${this.highlightColor.getHexString()}`;
+    for (const c of this.cubies.values()) {
+      for (const s of c.stickers) {
+        const stickerHex = `#${s.brightColor.getHexString()}`;
+        s.needsHalo = outlineNeedsSeparation(highlightHex, stickerHex);
+      }
+    }
   }
 
   _applyCamera() {
@@ -759,6 +813,11 @@ export class CubeView {
           ring.geometry = metrics.ring;
           ring.position.copy(dir).multiplyScalar(metrics.ringOffset);
         }
+        const halo = c.stickers[i].halo;
+        if (halo) {
+          halo.geometry = metrics.halo;
+          halo.position.copy(dir).multiplyScalar(metrics.haloOffset);
+        }
       }
     }
     this._needsRender = true;
@@ -789,8 +848,9 @@ export class CubeView {
         s.brightColor.copy(this.faceColors[s.face] || this.blackoutStickerColor);
         s.dimColor.copy(s.brightColor).multiplyScalar(this._dimLevel / 100);
       }
-      this._applyCubieHighlight(c);
     }
+    this._refreshRingSeparation();
+    for (const c of this.cubies.values()) this._applyCubieHighlight(c);
     this._needsRender = true;
     this._kick();
   }
@@ -822,6 +882,8 @@ export class CubeView {
     if (next.equals(this.highlightColor)) return;
     this.highlightColor.copy(next);
     for (const c of this.cubies.values()) c.ringMat.color.copy(this.highlightColor);
+    this._refreshRingSeparation();
+    for (const c of this.cubies.values()) this._applyCubieHighlight(c);
     this._needsRender = true;
     this._kick();
   }
@@ -840,11 +902,12 @@ export class CubeView {
       for (const metrics of Object.values(old)) {
         metrics.sticker?.dispose();
         metrics.ring?.dispose();
+        metrics.halo?.dispose();
       }
     }
   }
 
-  /** How much non-highlighted stickers darken (5..80, default 32). */
+  /** How much non-highlighted stickers darken (5..80, default 38). */
   setDimLevel(percent) {
     const n = Number(percent);
     if (!Number.isFinite(n)) return;
@@ -922,8 +985,10 @@ export class CubeView {
     }
     const r = Math.min(1, Math.max(0, c.curRing));
     c.ringMat.opacity = r;
+    c.haloMat.opacity = r * 0.88;
     const showRing = r > 0.004;
     for (const ring of c.rings) ring.visible = showRing;
+    for (const s of c.stickers) s.halo.visible = showRing && s.needsHalo;
   }
 
   /**
@@ -1159,6 +1224,7 @@ export class CubeView {
     for (const metrics of Object.values(this._tileGeos || {})) {
       metrics.sticker?.dispose();
       metrics.ring?.dispose();
+      metrics.halo?.dispose();
     }
     // Release the WebGL context immediately (shared preview must never leave
     // a stale context behind if the library view is torn down).

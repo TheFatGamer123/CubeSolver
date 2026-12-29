@@ -18,7 +18,7 @@ export const THEME_PRESETS = {
       '--bg': '#0F1113', '--bg-top': '#0F1113', '--card': '#131619', '--card-2': '#101316',
       '--inset': '#0F1215', '--elev': '#181C20', '--field': '#0C0F11',
       '--border': '#22262B', '--border-soft': '#1B1F24', '--border-strong': '#2E3339',
-      '--text': '#F3F4F6', '--text-soft': '#C4CAD1', '--muted': '#8B949E', '--muted-2': '#69727C',
+      '--text': '#F3F4F6', '--text-soft': '#C4CAD1', '--muted': '#8B949E', '--muted-2': '#7A8490',
       '--scroll-thumb': '#2A2F35', '--switch-track': '#262B31', '--switch-knob': '#C4CAD1',
       '--stage-a': '#171B1F', '--stage-b': '#121518',
     },
@@ -29,7 +29,7 @@ export const THEME_PRESETS = {
       '--bg': '#000000', '--bg-top': '#000000', '--card': '#070809', '--card-2': '#040505',
       '--inset': '#000000', '--elev': '#131516', '--field': '#030404',
       '--border': '#1E2225', '--border-soft': '#131618', '--border-strong': '#2E3338',
-      '--text': '#F5F7F8', '--text-soft': '#C7D0D6', '--muted': '#8B959D', '--muted-2': '#636D75',
+      '--text': '#F5F7F8', '--text-soft': '#C7D0D6', '--muted': '#8B959D', '--muted-2': '#747E87',
       '--scroll-thumb': '#262B2F', '--switch-track': '#22272B', '--switch-knob': '#C7D0D6',
       '--stage-a': '#0B0D0E', '--stage-b': '#050606',
     },
@@ -40,7 +40,7 @@ export const THEME_PRESETS = {
       '--bg': '#0C1118', '--bg-top': '#0B0F15', '--card': '#121A25', '--card-2': '#0F161F',
       '--inset': '#0A0F16', '--elev': '#1A2533', '--field': '#090D13',
       '--border': '#253243', '--border-soft': '#1A2532', '--border-strong': '#34465C',
-      '--text': '#EEF3F9', '--text-soft': '#C2CFDD', '--muted': '#8A9BAE', '--muted-2': '#65778A',
+      '--text': '#EEF3F9', '--text-soft': '#C2CFDD', '--muted': '#8A9BAE', '--muted-2': '#788A9D',
       '--scroll-thumb': '#2A394B', '--switch-track': '#253243', '--switch-knob': '#B8C7D6',
       '--stage-a': '#17263A', '--stage-b': '#0E1724',
     },
@@ -51,7 +51,7 @@ export const THEME_PRESETS = {
       '--bg': '#14110F', '--bg-top': '#14110F', '--card': '#1B1714', '--card-2': '#171310',
       '--inset': '#110E0C', '--elev': '#241F1B', '--field': '#0F0C0A',
       '--border': '#332B25', '--border-soft': '#261F1A', '--border-strong': '#453A31',
-      '--text': '#F5F0EA', '--text-soft': '#CEC4B9', '--muted': '#9B8E81', '--muted-2': '#756B60',
+      '--text': '#F5F0EA', '--text-soft': '#CEC4B9', '--muted': '#9B8E81', '--muted-2': '#908477',
       '--scroll-thumb': '#3A322C', '--switch-track': '#332B25', '--switch-knob': '#C8BDB1',
       '--stage-a': '#251E19', '--stage-b': '#181411',
     },
@@ -225,7 +225,7 @@ export function defaultCubeCustomization() {
   return {
     palette: { ...WCA_PALETTE },
     finish: { darkness: 70, gloss: true },
-    highlight: { color: 'accent', thickness: 1, dimLevel: 32, mode: 'remaining' },
+    highlight: { color: 'accent', thickness: 1, dimLevel: 38, mode: 'remaining' },
     playbackSpeed: 1,
     crossFaceDown: true,
   };
@@ -529,6 +529,19 @@ export function contrastRatio(lumA, lumB) {
   const hi = Math.max(a, b);
   const lo = Math.min(a, b);
   return (hi + 0.05) / (lo + 0.05);
+}
+
+// A highlight outline keeps its chosen accent colour; when that colour sits
+// too close to the sticker underneath, both the 3D viewer and the Settings
+// preview add a dark separator halo so the outline stays legible without
+// overriding the accent. This helper is the shared source of truth used by
+// both the 3D viewer and the Settings preview.
+export const OUTLINE_SEPARATION_THRESHOLD = 2.2;
+export function outlineNeedsSeparation(highlightHex, stickerHex, threshold = OUTLINE_SEPARATION_THRESHOLD) {
+  if (!isHexColor(highlightHex) || !isHexColor(stickerHex)) return false;
+  const lumA = relativeLuminanceRgb(hexToRgb(highlightHex));
+  const lumB = relativeLuminanceRgb(hexToRgb(stickerHex));
+  return contrastRatio(lumA, lumB) < threshold;
 }
 
 /**

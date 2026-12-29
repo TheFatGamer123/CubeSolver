@@ -15,7 +15,7 @@
   --text: #F3F4F6;
   --text-soft: #C4CAD1;
   --muted: #8B949E;
-  --muted-2: #69727C;
+  --muted-2: #7A8490;
   --accent: #3ECF8E;
   --accent-hi: #63DBA3;
   --accent-ink: #04261A;
@@ -146,7 +146,7 @@ a { color: var(--accent); }
   app-region: no-drag;
 }
 .topbar-inner {
-  min-height: var(--topbar-h);
+  min-height: 48px;
   padding: 6px 16px 6px max(16px, calc((100% - 1528px) / 2));
   display: flex; align-items: center; gap: 12px;
 }
@@ -167,7 +167,7 @@ html.is-fullscreen body { border-radius: 0; }
 .window-controls { display: none; }
 html.is-tauri .window-controls {
   position: fixed; top: 0; right: 0; z-index: 90;
-  display: flex; align-items: stretch; height: var(--topbar-h);
+  display: flex; align-items: stretch; height: 48px;
   -webkit-app-region: no-drag; app-region: no-drag;
 }
 .win-btn {
@@ -197,9 +197,9 @@ html.is-tauri .window-controls {
 /* The scramble bar and solver-only controls stay scoped to Solver. */
 body:not([data-view="solver"]) #scramble-form { display: none; }
 
-.scramble-form { flex: 1 1 420px; display: flex; gap: 8px; align-items: center; min-width: 0; }
+.scramble-form { flex: 0 1 auto; display: flex; gap: 8px; align-items: center; min-width: 0; }
 .scramble-field {
-  flex: 1 1 auto; min-width: 0; height: 36px;
+  flex: 0 1 auto; min-width: 0; height: 36px;
   display: flex; align-items: center;
   background: var(--field);
   border: 1px solid var(--border);
@@ -212,12 +212,19 @@ body:not([data-view="solver"]) #scramble-form { display: none; }
 }
 .scramble-input {
   flex: 1 1 auto; min-width: 0; height: 100%;
+  field-sizing: content;
   padding: 0 4px 0 12px;
   background: transparent; border: 0; outline: none;
   font-family: var(--mono); font-size: 11.5px; letter-spacing: 0.03em; font-weight: 500;
   color: var(--text);
   user-select: text;
   -webkit-user-select: text;
+}
+/* Fallback for engines without field-sizing: keep the bar usable and capped
+   rather than letting default input sizing truncate ordinary scrambles. */
+@supports not (field-sizing: content) {
+  .scramble-form { flex: 1 1 420px; }
+  .scramble-field { flex: 1 1 auto; max-width: 760px; }
 }
 .scramble-input::placeholder { color: var(--muted-2); letter-spacing: 0.01em; font-family: var(--font); font-size: 12px; }
 .copy-btn {
@@ -349,18 +356,39 @@ body.settings-open .topbar-inner > .help-btn {
 .viewer-card { padding: 0; overflow: hidden; }
 .cube-stage {
   position: relative;
+  isolation: isolate;
   height: clamp(380px, 56.5vh, 500px);
   overflow: hidden;
   background: radial-gradient(62% 56% at 50% 44%, var(--stage-a) 0%, var(--stage-b) 55%, var(--bg) 100%);
   border-bottom: 1px solid var(--border-soft);
 }
-.cube-mount { position: absolute; inset: 0; }
+/* Soft ambient glow behind the cube so the dark plastic silhouette separates
+   from the dark stage. Radial and fully transparent at the edges, so it never
+   paints a boxed band over themes, wallpapers or frosted panels. */
+.cube-stage::before {
+  content: "";
+  position: absolute; inset: 0; z-index: 0; pointer-events: none;
+  background:
+    radial-gradient(46% 42% at 50% 47%, color-mix(in srgb, var(--accent) 17%, transparent) 0%, color-mix(in srgb, var(--accent) 6%, transparent) 46%, transparent 72%),
+    radial-gradient(64% 56% at 50% 48%, color-mix(in srgb, var(--text-soft) 5%, transparent) 0%, transparent 70%);
+}
+[data-theme="contrast"] .cube-stage::before {
+  background:
+    radial-gradient(48% 44% at 50% 47%, color-mix(in srgb, var(--accent) 15%, transparent) 0%, color-mix(in srgb, var(--text) 11%, transparent) 42%, transparent 74%),
+    radial-gradient(68% 60% at 50% 48%, color-mix(in srgb, var(--text) 6%, transparent) 0%, transparent 72%);
+}
+[data-bg-tone="light"] .cube-stage::before {
+  background:
+    radial-gradient(46% 42% at 50% 47%, color-mix(in srgb, var(--accent) 26%, transparent) 0%, color-mix(in srgb, var(--accent) 10%, transparent) 46%, transparent 74%),
+    radial-gradient(64% 56% at 50% 48%, color-mix(in srgb, var(--fg-on-bg) 8%, transparent) 0%, transparent 70%);
+}
+.cube-mount { position: absolute; inset: 0; z-index: 1; }
 .cube-mount canvas { display: block; width: 100%; height: 100%; cursor: grab; outline: none; }
 .cube-mount canvas.dragging { cursor: grabbing; }
 .cube-overlay { position: absolute; z-index: 3; pointer-events: none; }
 .cube-overlay.top-right { top: 12px; right: 12px; pointer-events: auto; display: flex; gap: 6px; }
 .cube-fallback {
-  position: absolute; inset: 0; display: grid; place-items: center; text-align: center;
+  position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; text-align: center;
   padding: 24px; color: var(--muted); font-size: 13px;
 }
 
@@ -417,16 +445,17 @@ body.settings-open .topbar-inner > .help-btn {
   background: var(--card);
   border-bottom: 1px solid var(--border-soft);
 }
-.move-strip-wrap::before, .move-strip-wrap::after {
-  content: ""; position: absolute; top: 0; bottom: 0; width: 20px; z-index: 2; pointer-events: none;
-}
-.move-strip-wrap::before { left: 0; background: linear-gradient(90deg, var(--card), transparent); }
-.move-strip-wrap::after { right: 0; background: linear-gradient(270deg, var(--card), transparent); }
 .move-strip {
+  --move-fade-left: 0px;
+  --move-fade-right: 0px;
   display: flex; overflow-x: auto; overflow-y: hidden;
   padding: 9px 14px 3px;
   scrollbar-width: none; -ms-overflow-style: none;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 var(--move-fade-left), #000 calc(100% - var(--move-fade-right)), transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0, #000 var(--move-fade-left), #000 calc(100% - var(--move-fade-right)), transparent 100%);
 }
+.move-strip.can-scroll-left { --move-fade-left: 16px; }
+.move-strip.can-scroll-right { --move-fade-right: 22px; }
 .move-strip::-webkit-scrollbar { display: none; }
 .move-strip-track {
   position: relative; flex: 0 0 auto;
@@ -512,7 +541,7 @@ body.settings-open .topbar-inner > .help-btn {
 .t-btn:disabled:hover { background: var(--card-2); border-color: var(--border); color: var(--text-soft); }
 /* Playback is a neutral control; Solve is the only mint call to action. */
 .t-play {
-  width: 32px; height: 32px; margin-right: 3px; border-radius: 10px;
+  width: 32px; height: 32px; margin: 0 1px; border-radius: 10px;
   background: var(--elev);
   border-color: var(--border-strong);
   color: var(--text);
@@ -545,7 +574,8 @@ body.settings-open .topbar-inner > .help-btn {
   background: var(--accent); border: 2px solid var(--bg-top);
 }
 .move-counter {
-  flex: 0 0 auto; font-family: var(--font); font-size: 11.5px; font-weight: 500; color: var(--text-soft);
+  flex: 0 0 auto; min-width: 82px; text-align: right;
+  font-family: var(--font); font-size: 11.5px; font-weight: 500; color: var(--text-soft);
   font-variant-numeric: tabular-nums; white-space: nowrap; letter-spacing: 0.005em;
 }
 .speed-label { flex: 0 0 auto; display: inline-flex; align-items: center; margin-left: 6px; }
@@ -709,6 +739,12 @@ body.settings-open .topbar-inner > .help-btn {
     color var(--t-fast) var(--ease-out), opacity var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out);
 }
 .cross-tab .dot { width: 7px; height: 7px; }
+.tab-star {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 auto; width: 11px; height: 11px;
+  font-size: 11px; line-height: 1; color: var(--muted);
+  transform: translateY(-0.5px);
+}
 .cross-tab:hover:not(:disabled):not(.is-active) { background: var(--elev); border-color: var(--border-strong); color: var(--text); }
 .cross-tab:active:not(:disabled) { transform: scale(0.98); }
 .cross-tab.is-active {
@@ -718,12 +754,14 @@ body.settings-open .topbar-inner > .help-btn {
   font-weight: 700;
   box-shadow: none;
 }
-.cross-tab.is-active[data-tab="auto"] .dot.split {
-  background: var(--accent);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 50%, transparent);
-}
+.cross-tab.is-active[data-tab="auto"] .tab-star { color: var(--accent); }
 .cross-tab:disabled { opacity: 0.42; cursor: not-allowed; }
 .tab-label { font-variant-numeric: tabular-nums; }
+.tab-time {
+  font-size: 10.5px; font-weight: 600; color: var(--muted);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.cross-tab.is-active .tab-time { color: var(--text-soft); }
 
 /* ------------------------------------------------------------------ timeline */
 .timeline-card { padding: 11px 18px 16px 22px; }
@@ -751,9 +789,21 @@ body.settings-open .topbar-inner > .help-btn {
 .stage-chip:active { transform: scale(0.985); }
 .stage-chip.is-active { background: var(--elev); border-color: var(--border-strong); }
 .stage-chip.is-done:not(.is-active) { background: var(--inset); }
+.stage-chip.is-skip,
+.stage-chip.is-skip.is-done:not(.is-active) {
+  border-style: dashed; border-color: var(--border);
+  background: var(--card-2); color: var(--muted);
+}
+.stage-chip.is-skip .chip-kicker { color: var(--muted); font-weight: 600; }
+.stage-chip.is-skip .chip-meta { color: var(--muted); }
+.stage-chip.is-skip:hover { border-color: var(--border-strong); background: var(--elev); }
+.stage-chip.is-skip.is-active {
+  border-color: var(--border-strong); background: var(--elev);
+}
+.stage-chip.is-skip.is-active .chip-kicker { color: var(--text); }
 .timeline-indicator {
   position: absolute; left: 0; top: 0; z-index: 2;
-  height: 3px; border-radius: 99px;
+  height: 2px; border-radius: 99px;
   background: var(--accent);
   opacity: 0; pointer-events: none;
   will-change: transform;
@@ -816,7 +866,7 @@ body.settings-open .topbar-inner > .help-btn {
 }
 .notes-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 24px 0 3px; flex-wrap: wrap; }
 .notes-head h3 { margin: 0; font-size: 11px; font-weight: 700; letter-spacing: 0.01em; color: var(--text); }
-.notes-head .hint { font-size: 10.5px; color: var(--muted-2); }
+.notes-head .hint { font-size: 10.5px; color: var(--muted); }
 .notes-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .notes-list > li { border-bottom: 1px solid var(--border-soft); }
 .notes-list > li:last-child { border-bottom: 0; }
@@ -1529,10 +1579,26 @@ details.advanced[open] > summary { margin-bottom: 10px; color: var(--text-soft);
   .footer { padding: 16px 16px 28px; }
 }
 
-@media (max-width: 860px) {
+/* Below this width the single-row titlebar can no longer fit the whole
+   scramble plus Generate / Solve, so wrap the bar onto its own row instead of
+   letting the field shrink and clip the scramble. Shared header controls keep
+   their sizes and right alignment. */
+@media (max-width: 1260px) {
   .topbar-inner { flex-wrap: wrap; }
   .scramble-form { order: 3; flex: 1 1 100%; min-width: 0; }
+  .scramble-field { flex: 1 1 auto; }
   .settings-btn { margin-left: auto; }
+}
+
+/* In the desktop shell the caption-button gutter narrows the single-row
+   titlebar; wrap earlier so the scramble field never collapses to a sliver.
+   On the wrapped second row the field may run beneath that gutter (the
+   caption buttons only occupy the 48px first row). */
+@media (max-width: 1390px) {
+  html.is-tauri .topbar-inner { flex-wrap: wrap; }
+  html.is-tauri .scramble-form { order: 3; flex: 1 1 100%; min-width: 0; margin-right: -134px; }
+  html.is-tauri .scramble-field { flex: 1 1 auto; }
+  html.is-tauri .settings-btn { margin-left: auto; }
 }
 
 @media (max-width: 760px) {
@@ -1740,8 +1806,7 @@ body.panel-translucent .viewer-card .cube-stage {
   background: transparent;
   border-bottom-color: color-mix(in srgb, var(--border-soft) 70%, transparent);
 }
-body.panel-translucent .move-strip-wrap::before,
-body.panel-translucent .move-strip-wrap::after { display: none; }
+body.panel-translucent .viewer-card .cube-stage::before { opacity: 0.82; }
 body.panel-translucent .metric,
 body.panel-translucent .sd-stats > div,
 body.panel-translucent .stage-chip { background-color: color-mix(in srgb, var(--inset) calc(var(--panel-opacity, 1) * 100%), transparent); }
