@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Cube, makeRng, parseAlg, invertAlg, formatAlg } from '../src/core/cubeState.js';
+import { displayAlgText, displaySlot, displayText } from '../src/app/display.js';
 import { CubeView } from '../src/components/CubeViewport3D.js';
 import { loadCore } from './harness.mjs';
 import {
@@ -925,6 +926,105 @@ function crossEdgesDSolved(cube) {
   ok(startReplayFn.includes("dim: opts.dim === 'blackout' ? 'blackout' : 'dim'"), 'replay stores dim mode for masked replays');
   const appearanceFn = viewJs.slice(viewJs.indexOf('setAppearance(customization'), viewJs.indexOf('_applyCubeAppearance() {'));
   ok(appearanceFn.includes('this._renderScramble();'), 'appearance change refreshes orientation hint');
+}
+
+// ------------------------------------- white-cross display frame regression
+{
+  const sampleScramble = "U F R U2 F2 U' L' D R'";
+  const rawAnalysis = analyzeCrossSolve(sampleScramble, 'white', { maxRoutes: 4, timeLimitMs: 200 });
+  const rawCube = new Cube().applyAlg(sampleScramble);
+  ok(isCrossSolved(rawCube.clone().applyAlg(rawAnalysis.best.moves), 'white'), 'raw sample route solves white cross');
+  eq(rawAnalysis.best.text, "F R' U' R U' R", 'sample raw white-cross solution stays in WCA frame');
+  eq(displayAlgText(rawAnalysis.best.text, 'white'), "F L' D' L D' L", 'sample white-cross solution displays in z2 frame');
+  eq(rawAnalysis.routes.map((r) => displayAlgText(r.text, 'white')),
+    ["F L' D' L D' L", "L' D' L' F' L2 D'", "L' D' L D2 B D"], 'white-cross routes display in z2 frame');
+  eq(displayAlgText(sampleScramble, 'white'), "D F L D2 F2 D' R' U L'", 'sample white-cross scramble displays in z2 frame');
+  // The displayed scramble + displayed route are internally consistent in the
+  // rolled yellow-top frame (their raw-frame result is the yellow cross).
+  const displayStart = new Cube().applyAlg(displayAlgText(sampleScramble, 'white'));
+  for (const route of rawAnalysis.routes) {
+    const after = displayStart.clone().applyAlg(displayAlgText(route.text, 'white'));
+    ok(crossEdgesYellowSolved(after), 'displayed white-cross scramble + route agree in z2 frame');
+  }
+  const yellowAnalysis = analyzeCrossSolve(sampleScramble, 'yellow', { maxRoutes: 4, timeLimitMs: 200 });
+  eq(displayAlgText(sampleScramble, 'yellow'), sampleScramble, 'yellow-cross scramble display unchanged');
+  eq(displayAlgText(yellowAnalysis.best.text, 'yellow'), yellowAnalysis.best.text, 'yellow-cross route display unchanged');
+
+  // Cross+1 raw plans keep raw notation; display helpers translate every
+  // visible notation/position field for white cross and leave yellow alone.
+  const frPlan = await analyzeCrossPlus1({
+    scramble: sampleScramble, color: 'white', target: 'FR', crossTimeLimitMs: 600, pairTimeLimitMs: 600,
+  });
+  eq(frPlan.crossText, "F R' U' R U' R", 'Cross+1 raw cross plan stays raw');
+  eq(displayAlgText(frPlan.crossText, 'white'), "F L' D' L D' L", 'Cross+1 displayed cross plan');
+  eq(frPlan.insertText, "R D2 R2 D' R", 'Cross+1 raw insert stays raw');
+  eq(displayAlgText(frPlan.insertText, 'white'), "L U2 L2 U' L", 'Cross+1 displayed insert');
+  eq(displayAlgText(frPlan.plannedText, 'white'), "F L' D' L D' L L U2 L2 U' L", 'Cross+1 displayed full plan');
+  eq(frPlan.landing.text, 'Corner at DFR · edge at DF', 'Cross+1 raw landing stays raw');
+  eq(displayText(frPlan.landing.text, 'white'), 'Corner at UFL · edge at UF', 'Cross+1 displayed landing');
+  eq(displaySlot('FR', 'white'), 'FL', 'Cross+1 displayed target slot');
+  eq(frPlan.pairName, 'Green–Red', 'Cross+1 pair badge unchanged by z2');
+  const flPlan = await analyzeCrossPlus1({
+    scramble: sampleScramble, color: 'white', target: 'FL', crossTimeLimitMs: 600, pairTimeLimitMs: 600,
+  });
+  eq(displayText(flPlan.landing.text, 'white'), 'Corner at ULB · edge at BR', 'Cross+1 displayed landing 2');
+  const yellowPlan = await analyzeCrossPlus1({
+    scramble: sampleScramble, color: 'yellow', target: 'FR', crossTimeLimitMs: 600, pairTimeLimitMs: 600,
+  });
+  eq(displayAlgText(yellowPlan.crossText, 'yellow'), yellowPlan.crossText, 'yellow Cross+1 cross display unchanged');
+  eq(displayAlgText(yellowPlan.insertText, 'yellow'), yellowPlan.insertText, 'yellow Cross+1 insert display unchanged');
+  eq(displayText(yellowPlan.landing.text, 'yellow'), yellowPlan.landing.text, 'yellow Cross+1 landing unchanged');
+
+  // View wiring: Trainer visible text uses the display frame, while stored
+  // entries/reps, replay animation moves and Solver handoff stay raw.
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const viewJs = fs.readFileSync(path.join(rootDir, 'src', 'features', 'trainer', 'TrainerView.js'), 'utf8');
+  ok(viewJs.includes("import {\n  displayAlgText, displayMove, displaySlot, displayText,\n} from '../../app/display.js';"),
+    'TrainerView imports display-frame helpers');
+  const sliceFn = (start, end) => {
+    const at = viewJs.indexOf(start);
+    return at < 0 ? '' : viewJs.slice(at, end ? viewJs.indexOf(end, at + start.length) : undefined);
+  };
+  const scrambleFn = sliceFn('_renderScramble() {', '_renderBlindBar() {');
+  ok(scrambleFn.includes('this._displayAlg(entry.scramble, entry.crossColor)'), 'scramble text renders white-cross display frame');
+  const copyFn = sliceFn('_copyScramble() {', '_nextScramble() {');
+  ok(copyFn.includes('this._displayAlg('), 'copy scramble uses display-frame scramble');
+  const routeFn = sliceFn('_routeHtml(route, i, crossColor) {', '_crossRevealHtml(entry) {');
+  ok(routeFn.includes('this._displayAlg(route.text'), 'cross route tokens display in frame');
+  const crossRevealFn = sliceFn('_crossRevealHtml(entry) {', '_crossPlusOneRevealHtml(entry) {');
+  ok(crossRevealFn.includes('this._routeHtml(route, i, entry.crossColor)'), 'cross reveal passes entry cross color');
+  const plusOneFn = sliceFn('_crossPlusOneRevealHtml(entry) {', '_f2lRevealHtml(entry) {');
+  ok(plusOneFn.includes('this._displayText(') && plusOneFn.includes('this._displayAlg(plan.crossText')
+    && plusOneFn.includes('this._displayAlg(plan.insertText') && plusOneFn.includes('this._displayAlg(plan.plannedText'),
+    'Cross+1 reveal translates cross, insert, full plan and landing');
+  const f2lRevealFn = sliceFn('_f2lRevealHtml(entry) {', '_historyMeta(mode, rep) {');
+  ok(f2lRevealFn && !f2lRevealFn.includes('_displayAlg') && !f2lRevealFn.includes('_displayText'), 'F2L reveal stays in library frame');
+  const playFn = sliceFn('_playRoute(routeKey', '// ------------------------------------------------------------- rendering');
+  ok((playFn.match(/crossColor: entry\.crossColor/g) || []).length >= 2, 'cross and Cross+1 replays carry display color');
+  ok(playFn.includes('buildReplayStates(entry.scramble, route.moves)'), 'cross replay still builds from raw scramble and moves');
+  ok(playFn.includes('Array.isArray(plan.plannedMoves)'), 'Cross+1 replay still uses raw planned moves');
+  const startReplayFn = sliceFn('_startReplay(states, moves', '_stopReplay() {');
+  ok(startReplayFn.includes("crossColor: opts.crossColor === 'white'"), 'replay stores display color for labels');
+  const replayBarFn = sliceFn('_renderReplayBar() {', '_syncReplayReveal() {');
+  ok(replayBarFn.includes('this._displayMove('), 'replay bar translates visible move label');
+  const animFn = sliceFn('_animateReplayTo(token', '_runReplay() {');
+  ok(animFn.includes('r.moves[from]') && !animFn.includes('_displayMove'), 'replay animation keeps raw moves');
+  const historyFn = sliceFn('_historyHtml(mode, reps) {', '_breakdownHtml(mode, reps) {');
+  ok(historyFn.includes('this._displayAlg(') && historyFn.includes('rep.crossColor'), 'history scramble displays in frame');
+  const repModalFn = sliceFn('_renderRepModal() {', '_handleRepModalAction(action, btn) {');
+  ok(repModalFn.includes('this._displayAlg(rep.scramble') && repModalFn.includes('this._displayText(rep.pairLanding')
+    && repModalFn.includes('this._displayAlg(rep.crossMoves') && repModalFn.includes('this._displayAlg(rep.insertMoves'),
+    'rep modal translates scramble and Cross+1 fields');
+  const repActionFn = sliceFn('_handleRepModalAction(action, btn) {', '_setBlindRating(rating');
+  ok(repActionFn.includes("const scramble = rep.scramble || '';"), 'rep modal Open in Solver keeps raw scramble');
+  const buildRepFn = sliceFn('_buildRep(mode, entry, result) {', '_shouldAnimate() {');
+  ok(buildRepFn.includes('scramble: entry.scramble') && buildRepFn.includes('crossMoves: String(plan.crossText')
+    && buildRepFn.includes('insertMoves: plan.insertOk ? String(plan.insertText')
+    && buildRepFn.includes('pairLanding: String(landing'), 'reps still store raw WCA-frame text');
+  const openSolverFn = sliceFn('_openCurrentInSolver() {', null);
+  ok(openSolverFn.includes('this._openSolverWith(entry.scramble)'), 'Open in Solver hands off raw scramble');
+  const configFn = sliceFn('_renderConfig() {', '_f2lGroupedFilterCount(f =');
+  ok(configFn.includes('displaySlot(slot, pairColor)'), 'Cross+1 pair selector shows display-frame slots');
 }
 
 // ------------------------------------------------- depth breakdown markup

@@ -114,9 +114,10 @@ export function displayText(text, crossColor) {
       `${kind} ${piece}${displayFaceCode(from, crossColor)} ${arrow} ${displayFaceCode(to, crossColor)}`,
   );
 
-  // F2L summary start positions.
+  // F2L summary start positions and Cross+1 pair landing positions
+  // ("Corner at DFR · edge at DF", "Corner starts at DLF", "edge at DL").
   out = out.replace(
-    /\b(Corner starts at|corner starts at|Edge at|edge at)\s+([URFDLB]{2,3})\b/g,
+    /\b(Corner starts at|corner starts at|Corner at|corner at|Edge starts at|edge starts at|Edge at|edge at)\s+([URFDLB]{2,3})\b/g,
     (_, lead, code) => `${lead} ${displayFaceCode(code, crossColor)}`,
   );
 

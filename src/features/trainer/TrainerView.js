@@ -6,6 +6,9 @@
 // Scramble generation and Cross + 1 pair planning run in short slices or async
 // chains so hard depth filters never block input.
 import { CubeView } from '../../app/three-cube.js';
+import {
+  displayAlgText, displayMove, displaySlot, displayText,
+} from '../../app/display.js';
 import { loadCore } from '../../app/wasm.js';
 import { invertMove } from '../../core/cubeState.js';
 import {
@@ -972,6 +975,21 @@ export class TrainerView {
     this._modeThumbReady = true;
   }
 
+  // White-cross Cross / Cross+1 visible text uses the same z2 roll as the 3D
+  // preview (yellow top / green front). Stored scrambles, plans, reps, replay
+  // moves and Solver handoffs stay in the raw WCA frame.
+  _displayAlg(text, crossColor) {
+    return crossColor === 'white' ? displayAlgText(text, 'white') : String(text ?? '');
+  }
+
+  _displayMove(move, crossColor) {
+    return crossColor === 'white' ? displayMove(move, 'white') : String(move ?? '');
+  }
+
+  _displayText(text, crossColor) {
+    return crossColor === 'white' ? displayText(text, 'white') : String(text ?? '');
+  }
+
   _renderConfig() {
     if (!this.configEl) return;
     const s = this.store.settings;
@@ -987,8 +1005,9 @@ export class TrainerView {
       }
       if (mode === 'crossPlus1') {
         const pairOpts = [['auto', 'Auto (easiest)'], ['random', 'Random pair']];
+        const pairColor = (this._currentEntry()?.crossColor || ms.color) === 'yellow' ? 'yellow' : 'white';
         for (const slot of ['FR', 'FL', 'BL', 'BR']) {
-          pairOpts.push([slot, `${slot} · ${pairBadgeFor('white', slot, 'standard')}`]);
+          pairOpts.push([slot, `${displaySlot(slot, pairColor)} · ${pairBadgeFor(pairColor, slot, 'standard')}`]);
         }
         parts.push(selectField('targetPair', 'Pair', pairOpts, normalizePairTarget(ms.targetPair)));
       }
@@ -1101,6 +1120,18 @@ export class TrainerView {
         if (field) {
           field.classList.toggle('is-hidden-field', hide);
           if (field.dataset) field.dataset.hidden = hide ? 'true' : 'false';
+        }
+      }
+    }
+    if (this.mode === 'crossPlus1') {
+      const pairSel = this.configEl.querySelector('select[data-setting="targetPair"]');
+      const pairColor = (this._currentEntry()?.crossColor || ms.color) === 'yellow' ? 'yellow' : 'white';
+      if (pairSel && pairSel.dataset.pairColor !== pairColor) {
+        pairSel.dataset.pairColor = pairColor;
+        for (const opt of pairSel.options) {
+          if (opt.value === 'FR' || opt.value === 'FL' || opt.value === 'BL' || opt.value === 'BR') {
+            opt.textContent = `${displaySlot(opt.value, pairColor)} · ${pairBadgeFor(pairColor, opt.value, 'standard')}`;
+          }
         }
       }
     }
@@ -1334,8 +1365,11 @@ export class TrainerView {
 
   _copyScramble() {
     const entry = this._currentEntry();
-    const source = entry?.scramble || '';
-    if (!source) return;
+    const raw = entry?.scramble || '';
+    if (!raw) return;
+    const source = this.mode === 'cross' || this.mode === 'crossPlus1'
+      ? this._displayAlg(raw, entry.crossColor)
+      : raw;
     const done = (ok) => this._setStatus(ok ? 'Scramble copied.' : 'Could not copy the scramble.', ok ? 'info' : 'warn', 1600);
     try {
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -1996,6 +2030,7 @@ export class TrainerView {
       dim: opts.dim === 'blackout' ? 'blackout' : 'dim',
       label: opts.label || 'Replay',
       key: opts.key || '',
+      crossColor: opts.crossColor === 'white' ? 'white' : (opts.crossColor === 'yellow' ? 'yellow' : null),
     };
     this._replayShownIndex = index;
     this._replayAnimating = false;
@@ -2171,11 +2206,12 @@ export class TrainerView {
       : r.index;
     let move = 'Start';
     if (this._replayAnimating && this._replayAnimTo >= 0) {
-      move = this._replayAnimTo < this._replayShownIndex
+      const rawMove = this._replayAnimTo < this._replayShownIndex
         ? (r.moves[this._replayAnimTo] || '—')
         : (r.moves[this._replayAnimTo - 1] || '—');
+      move = this._displayMove(rawMove, r.crossColor);
     } else if (r.index > 0) {
-      move = r.moves[r.index - 1] || '—';
+      move = this._displayMove(r.moves[r.index - 1] || '—', r.crossColor);
     }
     if (this.replayLabelEl) this.replayLabelEl.textContent = r.label || 'Replay';
     if (this.replayStepEl) this.replayStepEl.textContent = `· ${move}`;
@@ -2261,6 +2297,7 @@ export class TrainerView {
         const built = buildReplayStates(entry.scramble, route.moves);
         const crossOnly = Boolean(entry.crossOnly);
         this._startReplay(built.states, route.moves, {
+          crossColor: entry.crossColor,
           highlightKeys: crossOnly ? crossOnlyMaskKeys(entry.crossColor) : crossEdgeKeys(entry.crossColor),
           dim: crossOnly ? 'blackout' : 'dim',
           label: idx === 0 ? 'Top route' : `Alternative ${idx}`,
@@ -2276,6 +2313,7 @@ export class TrainerView {
         const moves = Array.isArray(plan.plannedMoves) ? plan.plannedMoves.slice() : [];
         const built = buildReplayStates(entry.scramble, moves);
         this._startReplay(built.states, moves, {
+          crossColor: entry.crossColor,
           highlightKeys: plan.highlightKeys || [],
           label: 'Cross + 1 plan',
           key: 'crossPlus1',
@@ -2361,7 +2399,9 @@ export class TrainerView {
       return;
     }
     this.scrambleEl.classList.remove('is-empty');
-    this.scrambleEl.textContent = entry.scramble;
+    this.scrambleEl.textContent = mode === 'cross' || mode === 'crossPlus1'
+      ? this._displayAlg(entry.scramble, entry.crossColor)
+      : entry.scramble;
     const bits = [];
     const unlocked = this._revealUnlocked(entry);
     if (mode === 'cross' || mode === 'crossPlus1') {
@@ -3102,7 +3142,7 @@ export class TrainerView {
     return this._f2lRevealHtml(entry);
   }
 
-  _routeHtml(route, i) {
+  _routeHtml(route, i, crossColor) {
     const label = i === 0 ? 'Top route' : `Alternative ${i}`;
     const key = `cross-${i}`;
     const pills = [`${route.moveCount} moves`];
@@ -3111,7 +3151,7 @@ export class TrainerView {
     return `<div class="trainer-route${i === 0 ? ' is-best' : ''}">`
       + '<div class="trainer-route-main">'
       + `<div class="trainer-route-head"><span class="trainer-route-label">${escapeHtml(label)}</span>${pillHtml}</div>`
-      + `<div class="trainer-route-moves" data-replay-moves data-replay-key="${key}">${moveTokensHtml(route.text || '')}</div>`
+      + `<div class="trainer-route-moves" data-replay-moves data-replay-key="${key}">${moveTokensHtml(this._displayAlg(route.text || '', crossColor))}</div>`
       + `<div class="trainer-route-meta">cost ${escapeHtml(route.costText || '—')} · est ${escapeHtml(route.estText || '—')}</div>`
       + '</div>'
       + `<div class="trainer-route-actions"><button class="timer-text-btn" type="button" data-action="play-route" data-route="${i}" data-replay-key="${key}">Play in 3D</button></div>`
@@ -3128,7 +3168,7 @@ export class TrainerView {
     }
     const routes = Array.isArray(analysis.routes) ? analysis.routes : [];
     const body = routes.length
-      ? `<div class="trainer-routes">${routes.map((route, i) => this._routeHtml(route, i)).join('')}</div>`
+      ? `<div class="trainer-routes">${routes.map((route, i) => this._routeHtml(route, i, entry.crossColor)).join('')}</div>`
       : '<div class="trainer-panel-muted">No routes were found for this scramble.</div>';
     return `${head}<div class="trainer-reveal-sub">Human-scored routes · estimated times assume 6 TPS.</div>${body}${actions}`;
   }
@@ -3137,18 +3177,21 @@ export class TrainerView {
     const plan = entry.plan;
     const colorName = CROSS_COLOR_LABELS[entry.crossColor] || 'White';
     const landing = plan.landing && typeof plan.landing === 'object' ? plan.landing : null;
-    const landingText = landing ? landing.text : String(plan.landing || '');
+    const landingText = this._displayText(landing ? landing.text : String(plan.landing || ''), entry.crossColor);
+    const crossText = plan.crossText ? this._displayAlg(plan.crossText, entry.crossColor) : '—';
     const crossSub = `${plan.crossMoveCount} moves`;
     const facts = [];
     facts.push('<div class="trainer-fact"><span class="trainer-fact-label">Planned cross</span>'
-      + `<span class="trainer-fact-moves">${escapeHtml(plan.crossText || '—')}</span>`
+      + `<span class="trainer-fact-moves">${escapeHtml(crossText)}</span>`
       + `<span class="trainer-fact-sub">${escapeHtml(crossSub)}</span></div>`);
     facts.push('<div class="trainer-fact"><span class="trainer-fact-label">Pair after cross</span>'
       + `<span class="trainer-fact-text">${escapeHtml(landingText || 'Pair position unavailable')}</span>`
       + (landing && landing.paired ? `<span class="trainer-fact-sub">${landing.twisted ? 'Paired · twisted' : 'Paired'}</span>` : '')
       + '</div>');
     if (plan.insertOk) {
-      const insertMoves = plan.insertMoveCount > 0 ? plan.insertText : 'Already paired — no insert needed';
+      const insertMoves = plan.insertMoveCount > 0
+        ? this._displayAlg(plan.insertText || '', entry.crossColor)
+        : 'Already paired — no insert needed';
       const caseBits = [];
       if (plan.caseId) {
         caseBits.push(plan.caseId);
@@ -3163,8 +3206,9 @@ export class TrainerView {
         + '<span class="trainer-fact-text">No short insert found — finish the pair from where it lands with your normal F2L solution.</span></div>');
     }
     const plannedTotal = Array.isArray(plan.plannedMoves) ? plan.plannedMoves.length : 0;
+    const plannedText = plan.plannedText ? this._displayAlg(plan.plannedText, entry.crossColor) : '—';
     facts.push('<div class="trainer-fact"><span class="trainer-fact-label">Full plan</span>'
-      + `<span class="trainer-fact-moves" data-replay-moves data-replay-key="crossPlus1">${moveTokensHtml(plan.plannedText || '—')}</span>`
+      + `<span class="trainer-fact-moves" data-replay-moves data-replay-key="crossPlus1">${moveTokensHtml(plannedText)}</span>`
       + `<span class="trainer-fact-sub">${plannedTotal} moves</span></div>`);
     return '<div class="trainer-reveal-head"><span class="trainer-reveal-title">Cross + 1 plan</span></div>'
       + `<div class="trainer-reveal-facts">${facts.join('')}</div>`
@@ -3257,7 +3301,10 @@ export class TrainerView {
     const shown = reps.slice(-MAX_HISTORY_ROWS).reverse();
     const rows = shown.map((rep) => {
       const cls = rep.penalty === 'DNF' ? ' is-dnf' : (rep.penalty === '+2' ? ' is-plus2' : '');
-      const scramble = rep.scramble || '';
+      const rawScramble = rep.scramble || '';
+      const scramble = mode === 'cross' || mode === 'crossPlus1'
+        ? this._displayAlg(rawScramble, rep.crossColor)
+        : rawScramble;
       const id = escapeHtml(rep.id);
       const resultText = formatSolveResult(rep, decimals);
       const metaText = this._historyMeta(mode, rep);
@@ -3592,6 +3639,10 @@ export class TrainerView {
     }
     const decimals = this._timerDecimals();
     const cls = rep.penalty === 'DNF' ? ' is-dnf' : (rep.penalty === '+2' ? ' is-plus2' : '');
+    const notationColor = mode === 'cross' || mode === 'crossPlus1' ? rep.crossColor : null;
+    const scrambleText = mode === 'cross' || mode === 'crossPlus1'
+      ? this._displayAlg(rep.scramble || '', notationColor)
+      : (rep.scramble || '');
     const parts = [];
     parts.push('<button class="timer-modal-close" type="button" data-rep-close aria-label="Close rep details">×</button>');
     parts.push(`<div class="timer-modal-eyebrow">${escapeHtml(MODE_LABELS[mode])} rep</div>`);
@@ -3599,7 +3650,7 @@ export class TrainerView {
     parts.push(`<div class="trainer-rep-sub">${escapeHtml(this._historyMeta(mode, rep))}</div>`);
     parts.push('<div class="trainer-detail-label">Scramble</div>');
     parts.push(rep.scramble
-      ? `<div class="trainer-detail-scramble">${escapeHtml(rep.scramble)}</div>`
+      ? `<div class="trainer-detail-scramble">${escapeHtml(scrambleText)}</div>`
       : '<div class="trainer-detail-scramble is-empty">No scramble recorded for this rep.</div>');
     const detail = (label, value) => {
       if (!value) return;
@@ -3610,12 +3661,12 @@ export class TrainerView {
       detail('Optimal cross depth', `${rep.optimalDepth} ${rep.optimalDepth === 1 ? 'move' : 'moves'}`);
       if (mode === 'crossPlus1') {
         detail('Tracked pair', rep.pairName || '');
-        detail('Pair after cross', rep.pairLanding || '');
-        detail('Planned cross', rep.crossMoves || '');
-        if (rep.insertMoves) detail('Pair 1 insert', rep.insertMoves);
+        detail('Pair after cross', this._displayText(rep.pairLanding || '', notationColor));
+        detail('Planned cross', this._displayAlg(rep.crossMoves || '', notationColor));
+        if (rep.insertMoves) detail('Pair 1 insert', this._displayAlg(rep.insertMoves, notationColor));
         else if (rep.pairLanding) detail('Pair 1 insert', 'No short insert found.');
       } else {
-        detail('Cross solution', rep.crossMoves || 'Not recorded');
+        detail('Cross solution', rep.crossMoves ? this._displayAlg(rep.crossMoves, notationColor) : 'Not recorded');
       }
       if (rep.blind) {
         detail('Blind', rep.blindRating ? `Rated ${RATING_LABELS[rep.blindRating] || rep.blindRating}` : 'Not rated yet');

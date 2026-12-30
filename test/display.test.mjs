@@ -68,6 +68,15 @@ eq(displayAlgText("D' R2 d R' D R' D' R d' R2 y R' D R", 'white'),
 eq(displayAlgText("D' R2 d R' D R' D' R d' R2 y R' D R", 'yellow'),
   "D' R2 d R' D R' D' R d' R2 y R' D R", 'PLL Ga yellow algorithm unchanged');
 
+// White-cross Trainer sample: holding yellow top / green front, the raw
+// scramble and solution both read in the rolled z2 display frame.
+const sampleScramble = "U F R U2 F2 U' L' D R'";
+const sampleSolution = "F R' U' R U' R";
+eq(displayAlgText(sampleScramble, 'white'), "D F L D2 F2 D' R' U L'", 'sample white cross scramble z2');
+eq(displayAlgText(sampleSolution, 'white'), "F L' D' L D' L", 'sample white cross solution z2');
+eq(displayAlgText(sampleScramble, 'yellow'), sampleScramble, 'sample scramble yellow unchanged');
+eq(displayAlgText(sampleSolution, 'yellow'), sampleSolution, 'sample solution yellow unchanged');
+
 const textCases = [
   [
     'Build the white cross on the U (white center) face in 5 moves (cost 7.9). Planned during the 15-second inspection, so no recognition time is added. Ends with all four white edges solved around the white center.',
@@ -98,6 +107,26 @@ const textCases = [
     'temporarily displaces the solved BR pair; it is restored before this step ends',
     'temporarily displaces the solved BL pair; it is restored before this step ends',
     'F2L displaced pair note',
+  ],
+  [
+    'Corner at DFR · edge at DF',
+    'Corner at UFL · edge at UF',
+    'pair landing positions',
+  ],
+  [
+    'Corner at DRB · edge at BL',
+    'Corner at ULB · edge at BR',
+    'pair landing positions 2',
+  ],
+  [
+    'Paired in the FR slot',
+    'Paired in the FL slot',
+    'paired landing slot',
+  ],
+  [
+    'Corner + edge together in the BL slot (twisted)',
+    'Corner + edge together in the BR slot (twisted)',
+    'twisted landing slot',
   ],
   [
     "D' — AUF: turn the last layer so its pattern matches the stored algorithm. D': cost 1.05 (base 1.00, grip transition +0.05).",
