@@ -24,6 +24,7 @@ import { F2L_CURATION } from './curation/f2l.mjs';
 import { OLL_CURATION } from './curation/oll.mjs';
 import { PLL_CURATION } from './curation/pll.mjs';
 import { OLL_NICKNAMES } from '../src/features/algorithms/ollNicknames.js';
+import { classifyF2LEO, transformAlgDetailed } from '../src/features/algorithms/f2lTools.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const outDir = path.join(root, 'src', 'features', 'algorithms', 'data');
@@ -79,8 +80,8 @@ const PLL_GROUP_CUES = {
 const F2L_GROUP_ORDER = ['Basic Inserts', 'Same Color Top', 'Opposite Color Top', 'Trapped Corner', 'Trapped Edge'];
 const F2L_GROUP_CUES = {
   'Basic Inserts': 'Both pieces are in the U layer. Pair them with one short trigger and drop them into the front-right slot.',
-  'Same Color Top': 'Both pieces are in the U layer with the same colour facing up. Pair them first, then insert.',
-  'Opposite Color Top': 'Both pieces are in the U layer with opposite colours facing up. Separate, re-pair, then insert.',
+  'Same Color Top': 'Both pieces are in the U layer with the same color facing up. Pair them first, then insert.',
+  'Opposite Color Top': 'Both pieces are in the U layer with opposite colors facing up. Separate, re-pair, then insert.',
   'Trapped Corner': 'The corner is trapped in the front-right slot. Pull it out while keeping the cross intact.',
   'Trapped Edge': 'The edge is trapped in the front-right slot. Free it, pair with the corner, then insert.',
 };
@@ -485,6 +486,46 @@ function inspectF2L(c) {
   return { group, recognition, cornerSolved, edgeSolved, moves, start };
 }
 
+function targetPairSignature(cube) {
+  const cornerPos = cube.cp.indexOf(4); // home DFR corner
+  const edgePos = cube.ep.indexOf(8); // home FR edge
+  return `${cornerPos}:${cube.co[cornerPos]}:${edgePos}:${cube.eo[edgePos]}`;
+}
+
+// Pair every F2L case with the case obtained by mirroring its primary line
+// across the FR diagonal (F <-> R). Target-pair configurations are compared
+// modulo AUF, because U turns only relabel the free last-layer pieces.
+function f2lMirrorMap(cases) {
+  const starts = new Map();
+  for (const c of cases) {
+    const moves = parseAlg(c.algs[0].moves);
+    starts.set(c.id, { moves, start: new Cube().applyAlg(invertAlg(moves)) });
+  }
+  const bySignature = new Map();
+  for (const [id, { start }] of starts) {
+    for (const auf of AUF) {
+      const cube = auf ? start.clone().applyAlg(parseAlg(auf)) : start;
+      const signature = targetPairSignature(cube);
+      const list = bySignature.get(signature) || [];
+      if (!list.includes(id)) list.push(id);
+      bySignature.set(signature, list);
+    }
+  }
+  const mirrorOf = new Map();
+  for (const c of cases) {
+    const { moves } = starts.get(c.id);
+    const diag = transformAlgDetailed(moves, 'diag');
+    if (!diag.ok) throw new Error(`f2l: ${c.id} diagonal mirror skipped ${diag.skipped.join(' ')}`);
+    const mirrorStart = new Cube().applyAlg(invertAlg(parseAlg(diag.alg)));
+    const candidates = [...new Set(bySignature.get(targetPairSignature(mirrorStart)) || [])];
+    if (candidates.length !== 1) {
+      throw new Error(`f2l: ${c.id} diagonal mirror matched ${candidates.length} cases (${candidates.join(', ')})`);
+    }
+    mirrorOf.set(c.id, candidates[0]);
+  }
+  return mirrorOf;
+}
+
 function buildF2l() {
   const ids = F2L_SIGNATURES.map((c) => `F2L ${c.id}`);
   checkCurationCoverage('f2l', ids, F2L_CURATION);
@@ -504,6 +545,14 @@ function buildF2l() {
       diagram: { type: 'f2l', view: 'isometric' },
     };
   }).sort((a, b) => a.number - b.number);
+  const mirrorOf = f2lMirrorMap(cases);
+  for (const c of cases) {
+    const moves = parseAlg(c.algs[0].moves);
+    const start = new Cube().applyAlg(invertAlg(moves));
+    c.mirrorOf = mirrorOf.get(c.id);
+    c.eo = classifyF2LEO(start).eo;
+    c.slotAlgs = {};
+  }
   const groups = F2L_GROUP_ORDER.map((label) => ({ label, cue: F2L_GROUP_CUES[label] }));
   return { groups, cases };
 }

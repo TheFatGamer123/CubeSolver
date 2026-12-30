@@ -22,10 +22,18 @@ import { PLL_CUES, pllCue } from '../src/features/algorithms/pllCues.js';
 import { libraryLookup, caseDisplay, renderCaseModal } from '../src/app/library.js';
 import {
   buildAlgorithmStates, caseStartCube, f2lTargetFacelets, f2lFaceletRoles, pllSideStrips,
-  F2L_TARGET_CUBIE_KEYS,
+  F2L_TARGET_CUBIE_KEYS, F2L_SLOTS, f2lSlotCubieKeys, f2lSlotPieces, f2lSlotSolved,
+  f2lTargetFaceletsForSlot, f2lFaceletRolesForSlot,
   LIBRARY_COLORS, LIBRARY_COLOR_NAMES, PLL_CANONICAL_STATES, canonicalPllCube, pllArrows,
   PLL_POINTS, PLL_GRID_POINTS, pllGridPoint,
 } from '../src/features/algorithms/caseState.js';
+import {
+  F2L_SLOT_INFO, F2L_SLOT_SYMMETRY, EO_PILL_TEXT, normalizeSlot, resolveSymmetry,
+  transformMoveDetailed, transformMove, transformAlgDetailed, transformAlg, transformAlgForSlotDetailed,
+  transformAlgForSlot, isOuterBMove, algContainsB, resolveSlotAlg,
+  orientationFromCube, classifyF2LEO, f2lEOForAlg, canonicalFrEO,
+  analyzeMoveSequence, isRotationlessAlg, eoPillText, extractSetupRotations, liveF2LEO, liveEoPillState,
+} from '../src/features/algorithms/f2lTools.js';
 import {
   CaseSvgIcon, clearCaseIconCache, pllOverlayModel, PLL_LEGEND_ROWS, pllLegendSwatch,
 } from '../src/components/CaseSvgIcon.js';
@@ -232,6 +240,352 @@ for (const item of stageByKey.f2l.cases) {
   }
   const end = buildAlgorithmStates(primaryAlgorithm(item).moves).endCube;
   ok(end.cp[4] === 4 && end.ep[8] === 8, `${item.id} solved by inserting c4 + e8 into FR slot`);
+}
+
+// ------------------------------------------------------------------ F2L mastery helpers
+{
+  const f2lCases = stageByKey.f2l.cases;
+  const SLOT_PIECES = {
+    FR: { corner: 4, edge: 8 }, FL: { corner: 5, edge: 9 },
+    BR: { corner: 7, edge: 11 }, BL: { corner: 6, edge: 10 },
+  };
+
+  // Slot helpers resolve the home corner/edge pair and target facelets for all four slots.
+  eq(F2L_SLOTS, ['FR', 'FL', 'BR', 'BL'], 'F2L slots order');
+  for (const slot of F2L_SLOTS) {
+    eq(f2lSlotPieces(slot), { slot, ...SLOT_PIECES[slot] }, `${slot} slot pieces`);
+    eq(f2lSlotCubieKeys(slot), [`c${SLOT_PIECES[slot].corner}`, `e${SLOT_PIECES[slot].edge}`], `${slot} slot cubie keys`);
+    eq(normalizeSlot(slot.toLowerCase()), slot, `${slot} normalize case-insensitive`);
+  }
+  eq(normalizeSlot('XX'), null, 'unknown slot normalizes to null');
+  for (const item of f2lCases) {
+    for (const slot of F2L_SLOTS) {
+      const base = primaryAlgorithm(item).moves;
+      const resolved = slot === 'FR' ? { moves: parseAlg(base), alg: base } : resolveSlotAlg(item, slot, base);
+      const start = new Cube().applyAlg(invertAlg(resolved.moves));
+      const target = f2lTargetFaceletsForSlot(start, slot);
+      const roles = f2lFaceletRolesForSlot(start, slot);
+      eq(target.size, 5, `${item.id} ${slot} target facelets`);
+      eq(roles.filter((role) => role === 'pair').length, 5, `${item.id} ${slot} pair roles`);
+      ok(!f2lSlotSolved(start, slot), `${item.id} ${slot} starts unsolved`);
+      ok(f2lSlotSolved(new Cube(), slot), `${slot} solved in solved cube`);
+    }
+    eq(f2lTargetFacelets(caseStartCube(item)).size, 5, `${item.id} FR target helper unchanged`);
+    eq(f2lFaceletRoles(caseStartCube(item)).filter((role) => role === 'pair').length, 5, `${item.id} FR role helper unchanged`);
+  }
+
+  // EO rules: U, D and E layers across several holding orientations with
+  // different active front/back centre colours. eo=0 versus eo=1 flips every
+  // F2L edge; the expected good polarity depends on the active colour frame.
+  const positions = [1, 5, 8, 10]; // UF (U), DF (D), FR (E), BL (E)
+  const orientationCases = [
+    { name: 'default', rotation: '', pieces: [8, 9, 10, 11], goodEo: 0, orient: { up: 'U', down: 'D', front: 'F', back: 'B' } },
+    { name: 'y', rotation: 'y', pieces: [8, 9, 10, 11], goodEo: 1, orient: { up: 'U', down: 'D', front: 'R', back: 'L' } },
+    { name: "y'", rotation: "y'", pieces: [8, 9, 10, 11], goodEo: 1, orient: { up: 'U', down: 'D', front: 'L', back: 'R' } },
+    { name: 'x', rotation: 'x', pieces: [0, 2, 4, 6], goodEo: 0, orient: { up: 'F', down: 'B', front: 'D', back: 'U' } },
+    { name: 'z', rotation: 'z', pieces: [1, 3, 5, 7], goodEo: 1, orient: { up: 'L', down: 'R', front: 'F', back: 'B' } },
+  ];
+  const makeEdgeState = (cfg, eoValue, overrides = null) => {
+    const cube = new Cube();
+    if (cfg.rotation) cube.applyAlg(parseAlg(cfg.rotation));
+    const dummy = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].find((piece) => !cfg.pieces.includes(piece));
+    cube.ep = Uint8Array.from(Array(12).fill(dummy));
+    cube.eo = new Uint8Array(12).fill(0);
+    positions.forEach((pos, i) => {
+      cube.ep[pos] = cfg.pieces[i];
+      cube.eo[pos] = overrides ? overrides[i] : eoValue;
+    });
+    return cube;
+  };
+  for (const cfg of orientationCases) {
+    for (const eoValue of [0, 1]) {
+      const cube = makeEdgeState(cfg, eoValue);
+      const expectedGood = eoValue === cfg.goodEo;
+      eq(orientationFromCube(cube), cfg.orient, `${cfg.name} active orientation colours`);
+      const result = classifyF2LEO(cube);
+      eq(result.orientation, cfg.orient, `${cfg.name} classifier orientation`);
+      eq(result.edges.map((edge) => edge.layer), ['U', 'D', 'E', 'E'], `${cfg.name} eo=${eoValue} layers`);
+      eq(result.edges.map((edge) => edge.piece), cfg.pieces, `${cfg.name} eo=${eoValue} F2L edge pieces`);
+      eq(result.edges.map((edge) => edge.good), [expectedGood, expectedGood, expectedGood, expectedGood], `${cfg.name} eo=${eoValue} per-edge good`);
+      eq(result.eo, expectedGood ? 'good' : 'bad', `${cfg.name} eo=${eoValue} verdict`);
+      eq(result.goodCount, expectedGood ? 4 : 0, `${cfg.name} eo=${eoValue} good count`);
+      eq(result.badCount, expectedGood ? 0 : 4, `${cfg.name} eo=${eoValue} bad count`);
+    }
+    // Individual mixed good/bad edges in the same state.
+    const mixed = makeEdgeState(cfg, 0, [cfg.goodEo, 1 - cfg.goodEo, cfg.goodEo, 1 - cfg.goodEo]);
+    const mixedResult = classifyF2LEO(mixed);
+    eq(mixedResult.edges.map((edge) => edge.good), [true, false, true, false], `${cfg.name} mixed edge good flags`);
+    eq(mixedResult.eo, 'bad', `${cfg.name} mixed verdict`);
+    ok(mixedResult.goodCount === 2 && mixedResult.badCount === 2, `${cfg.name} mixed counts`);
+  }
+  // Explicit orientation override is honoured instead of the cube's centres.
+  {
+    const defaultCfg = orientationCases[0];
+    const cube = makeEdgeState(defaultCfg, 0);
+    eq(classifyF2LEO(cube).eo, 'good', 'default centres are good');
+    eq(classifyF2LEO(cube, { front: 'R', back: 'L' }).eo, 'bad', 'explicit front/back override changes EO');
+    eq(classifyF2LEO(cube, { front: 'R', back: 'L' }).edges.filter((edge) => edge.good).length, 0, 'override flips all F2L edges');
+  }
+
+  // EO is invariant under any <R, U, L, D> sequence on every F2L case state.
+  const ruldSequences = [
+    'R', 'U', "L'", 'D2', "R U R' U'", "L D L' D' R2 U2",
+    "D' L2 U' R U R' L D", "R2 U2 R U' L2 D L' D2",
+  ];
+  let ruldChecks = 0;
+  for (const item of f2lCases) {
+    const start = buildAlgorithmStates(primaryAlgorithm(item).moves).startCube;
+    const base = classifyF2LEO(start);
+    for (const seq of ruldSequences) {
+      const moved = classifyF2LEO(start.clone().applyAlg(parseAlg(seq)));
+      eq(moved.eo, base.eo, `${item.id} EO invariant under ${seq}`);
+      eq(moved.goodCount, base.goodCount, `${item.id} good count invariant under ${seq}`);
+      eq(moved.badCount, base.badCount, `${item.id} bad count invariant under ${seq}`);
+      eq(moved.edges.length, 4, `${item.id} still four F2L edges after ${seq}`);
+      ruldChecks++;
+    }
+  }
+  eq(ruldChecks, 41 * ruldSequences.length, 'RULD invariance covered every F2L case');
+
+  // y / y' flips every U/D-layer F2L edge's EO and preserves E-layer EO.
+  const scrambleStates = [
+    "R U F2 D L' B R2 F' D2 L U2 B'",
+    "F R U' B2 L D' R2 U F' D L2",
+    "U R2 F D' L2 B U' R' F2 D B2",
+    "L' F2 D R' U2 B L2 D' F R U'",
+  ].map((seq) => ({ seq, cube: new Cube().applyAlg(parseAlg(seq)) }));
+  let sawU = false;
+  let sawD = false;
+  let sawE = false;
+  const checkYFlip = (cube, label) => {
+    const before = classifyF2LEO(cube);
+    for (const rotation of ['y', "y'"]) {
+      const rotatedCube = cube.clone().applyAlg(parseAlg(rotation));
+      const after = classifyF2LEO(rotatedCube);
+      const beforeByPiece = new Map(before.edges.map((edge) => [edge.piece, edge]));
+      eq(after.edges.length, 4, `${label} ${rotation} keeps four F2L edges`);
+      for (const edge of after.edges) {
+        const previous = beforeByPiece.get(edge.piece);
+        ok(previous, `${label} ${rotation} piece ${edge.piece} tracked`);
+        eq(edge.layer, previous.layer, `${label} ${rotation} piece ${edge.piece} layer unchanged`);
+        if (edge.layer === 'E') eq(edge.good, previous.good, `${label} ${rotation} E edge preserved`);
+        else ok(edge.good !== previous.good, `${label} ${rotation} U/D edge flipped`);
+      }
+      ok(after.orientation.front !== before.orientation.front && after.orientation.back !== before.orientation.back, `${label} ${rotation} changes active front/back colours`);
+    }
+  };
+  for (const item of f2lCases) {
+    const start = buildAlgorithmStates(primaryAlgorithm(item).moves).startCube;
+    checkYFlip(start, item.id);
+  }
+  for (const sample of scrambleStates) {
+    const layerSet = new Set(classifyF2LEO(sample.cube).edges.map((edge) => edge.layer));
+    if (layerSet.has('U')) sawU = true;
+    if (layerSet.has('D')) sawD = true;
+    if (layerSet.has('E')) sawE = true;
+    checkYFlip(sample.cube, `sample ${sample.seq}`);
+  }
+  ok(sawU && sawD && sawE, 'y/y flip checks cover U, D and E layers');
+
+  // Move-sequence rotationless helper and setup/live EO pill helpers.
+  ok(isRotationlessAlg("R U R' U' L D L' D'"), '<R,U,L,D> sequence is rotationless');
+  ok(isRotationlessAlg("r U r' U' M2"), 'wide R/L and M slices count as rotationless');
+  ok(!isRotationlessAlg("F R U R' U' F'"), 'F move is not rotationless');
+  ok(!isRotationlessAlg("B L U L' B'"), 'B move is not rotationless');
+  ok(!isRotationlessAlg("R U R' U' y L' U' L"), 'y rotation is not rotationless');
+  ok(!isRotationlessAlg(''), 'empty sequence is not rotationless');
+  const mixedSeq = analyzeMoveSequence("R U F y r M'");
+  eq(mixedSeq.rotationless, false, 'mixed sequence rotationless false');
+  ok(mixedSeq.usesFB && mixedSeq.usesRotation && mixedSeq.usesY && mixedSeq.usesWide && mixedSeq.usesSlice, 'sequence analysis flags move families');
+  eq(analyzeMoveSequence('R U L D').strictRULD, true, 'strict RULD helper');
+  eq(analyzeMoveSequence("r U r'").strictRULD, false, 'wide move not strict RULD');
+  eq(analyzeMoveSequence('F').usesFB, true, 'F flagged as FB family');
+  eq(extractSetupRotations("y' U R' U R U' R' U' R"), ["y'"], 'leading setup rotation extracted');
+  eq(extractSetupRotations("x y R U"), ['x', 'y'], 'multiple leading rotations extracted');
+  eq(extractSetupRotations("U R U' R'"), [], 'no setup rotation returns empty');
+  eq(eoPillText('good'), EO_PILL_TEXT.good, 'good pill text helper');
+  eq(eoPillText('bad'), EO_PILL_TEXT.bad, 'bad pill text helper');
+  eq(EO_PILL_TEXT, { good: 'Good EO · rotationless', bad: 'Bad EO · rotate or F/B' }, 'pill strings exact');
+  {
+    const item13 = f2lCases.find((c) => c.id === 'F2L 13');
+    const start = buildAlgorithmStates(primaryAlgorithm(item13).moves).startCube;
+    eq(classifyF2LEO(start).eo, 'bad', 'F2L 13 start canonical bad EO');
+    eq(liveF2LEO(start, ['y']).eo, 'good', 'F2L 13 y setup makes EO good');
+    eq(liveF2LEO(start, ["y'"]).eo, 'good', 'F2L 13 y-prime setup makes EO good');
+    eq(liveF2LEO(start, ['y', "y'"]).eo, 'bad', 'F2L 13 y y-prime setup returns bad EO');
+    const pill = liveEoPillState(start, ['y']);
+    eq(pill.eo, 'good', 'liveEoPillState verdict');
+    eq(pill.text, EO_PILL_TEXT.good, 'liveEoPillState good label');
+    eq(liveEoPillState(start, []).text, EO_PILL_TEXT.bad, 'liveEoPillState canonical bad label');
+  }
+
+  // Explicit move-map contracts for all four symmetries.
+  const moveMapChecks = [
+    ['M_LR', {
+      R: "L'", "R'": 'L', R2: 'L2', L: "R'", "L'": 'R', L2: 'R2',
+      U: "U'", "U'": 'U', D: "D'", F: "F'", B: "B'", y: "y'",
+      r: "l'", "r'": 'l', r2: 'l2', l: "r'", f: "f'", b: "b'",
+      M: 'M', "M'": "M'", Rw: "l'", "Rw'": 'l', "Rw2": 'l2',
+    }],
+    ['M_FB', {
+      F: "B'", "F'": 'B', F2: 'B2', B: "F'", "B'": 'F', B2: 'F2',
+      R: "R'", "R'": 'R', L: "L'", U: "U'", D: "D'", y: "y'",
+      r: "r'", "r'": 'r', l: "l'", l2: 'l2', M: "M'", "M'": 'M',
+    }],
+    ['y2', {
+      R: 'L', "R'": "L'", R2: 'L2', L: 'R', "L'": "R'", F: 'B', "F'": "B'", F2: 'B2',
+      U: 'U', D: 'D', y: 'y', r: 'l', "r'": "l'", f: 'b', "f'": "b'", M: "M'", "M'": 'M',
+    }],
+    ['diag', {
+      R: "F'", "R'": 'F', R2: 'F2', F: "R'", "F'": 'R', L: "B'", "L'": 'B', L2: 'B2',
+      B: "L'", "B'": 'L', U: "U'", D: "D'", y: "y'", r: "f'", "r'": 'f',
+    }],
+  ];
+  for (const [symmetry, cases] of moveMapChecks) {
+    for (const [token, expected] of Object.entries(cases)) {
+      const result = transformMoveDetailed(token, symmetry);
+      ok(result.ok, `${symmetry} ${token} supported`);
+      eq(result.move, expected, `${symmetry} maps ${token}`);
+      eq(transformMove(token, symmetry), expected, `${symmetry} transformMove ${token}`);
+    }
+  }
+  for (const token of ['R', "R'", 'R2', 'r', "r'", 'M', "M'", 'x', "y'", 'Rw', "Rw'"]) {
+    eq(transformMoveDetailed(token, 'identity').move, token.startsWith('Rw') ? token.replace('Rw', 'r') : token, `identity preserves ${token}`);
+  }
+  eq(resolveSymmetry('m_lr').key, 'M_LR', 'symmetry alias resolves');
+  eq(resolveSymmetry('unknown').valid, false, 'unknown symmetry invalid');
+  eq(transformAlgForSlot('R U', 'FL'), "L' U'", 'slot transform FR->FL basic');
+  eq(transformAlgForSlot('R U', 'BR'), "R' U'", 'slot transform FR->BR basic');
+  eq(transformAlgForSlot('R U', 'BL'), 'L U', 'slot transform FR->BL basic');
+  eq(transformAlgForSlot('R U', 'FR'), 'R U', 'slot transform FR identity');
+  {
+    const transformed = transformAlgForSlotDetailed("Rw U M' y r' x", 'FL');
+    ok(transformed.ok, 'whole-line wide/slice/rotation transform succeeds');
+    eq(transformed.alg, "l' U' M' y' l x", 'whole-line wide/slice/rotation transform result');
+    parseAlg(transformed.alg); // must be valid notation
+    const bad = transformAlgDetailed('R Foo U', 'M_LR');
+    eq(bad.ok, false, 'unsupported token marks result not ok');
+    eq(bad.skipped, ['Foo'], 'unsupported token is skipped and listed');
+    eq(bad.alg, "L' U'", 'valid tokens still transform around skipped token');
+    parseAlg(bad.alg);
+    eq(transformMoveDetailed('Foo', 'M_LR').reason, 'unsupported-token', 'unsupported token reason');
+    eq(transformMove('Foo', 'M_LR'), null, 'transformMove returns null for unsupported token');
+    eq(transformMoveDetailed('R', 'bogus').reason, 'unknown-symmetry', 'unknown symmetry reason');
+    const badSlot = transformAlgForSlotDetailed('R U', 'XX');
+    eq(badSlot.ok, false, 'unknown slot returns not ok');
+    eq(badSlot.alg, '', 'unknown slot emits no invalid notation');
+  }
+  ok(algContainsB("U B U'"), 'algContainsB detects B');
+  ok(algContainsB("R B' U"), 'algContainsB detects B prime');
+  ok(algContainsB('R B2 U'), 'algContainsB detects B2');
+  ok(!algContainsB("r U r' R U R'"), 'algContainsB ignores wide r');
+  ok(!algContainsB("R U R' U'"), 'algContainsB false without B');
+  ok(isOuterBMove("B'") && !isOuterBMove('b') && !isOuterBMove('Bw'), 'outer B check');
+
+  // Canonical EO metadata matches the simulator state for every case; mirror
+  // closure, exact pair/self counts, and the expected good/bad split.
+  const f2lById = new Map(f2lCases.map((item) => [item.id, item]));
+  const goodIds = [];
+  const badIds = [];
+  const mirrorPairs = new Set();
+  const selfSymmetric = [];
+  for (const item of f2lCases) {
+    const primary = primaryAlgorithm(item).moves;
+    const start = new Cube().applyAlg(invertAlg(parseAlg(primary)));
+    const expected = classifyF2LEO(start).eo;
+    eq(item.eo, expected, `${item.id} canonical eo matches simulator`);
+    eq(f2lEOForAlg(primary).eo, expected, `${item.id} f2lEOForAlg matches simulator`);
+    eq(canonicalFrEO(primary), expected, `${item.id} canonicalFrEO matches simulator`);
+    eq(caseStartCube(item).toFacelets().join(''), start.toFacelets().join(''), `${item.id} caseStartCube matches inverse`);
+    if (expected === 'good') goodIds.push(item.id); else badIds.push(item.id);
+    ok(item.slotAlgs && typeof item.slotAlgs === 'object' && !Array.isArray(item.slotAlgs), `${item.id} slotAlgs hook object`);
+    ok(typeof item.mirrorOf === 'string' && f2lById.has(item.mirrorOf), `${item.id} mirrorOf points to an F2L case`);
+    const mate = f2lById.get(item.mirrorOf);
+    eq(mate.mirrorOf, item.id, `${item.id} mirrorOf is involutive`);
+    if (mate.id === item.id) selfSymmetric.push(item.id);
+    else mirrorPairs.add([item.id, mate.id].sort().join('|'));
+  }
+  eq(goodIds, [
+    'F2L 1', 'F2L 4', 'F2L 5', 'F2L 7', 'F2L 10', 'F2L 12', 'F2L 14', 'F2L 15', 'F2L 17', 'F2L 19',
+    'F2L 21', 'F2L 23', 'F2L 25', 'F2L 27', 'F2L 30', 'F2L 32', 'F2L 33', 'F2L 34', 'F2L 38', 'F2L 39',
+  ], '20 good EO F2L cases');
+  eq(badIds, [
+    'F2L 2', 'F2L 3', 'F2L 6', 'F2L 8', 'F2L 9', 'F2L 11', 'F2L 13', 'F2L 16', 'F2L 18', 'F2L 20',
+    'F2L 22', 'F2L 24', 'F2L 26', 'F2L 28', 'F2L 29', 'F2L 31', 'F2L 35', 'F2L 36', 'F2L 37', 'F2L 40', 'F2L 41',
+  ], '21 bad EO F2L cases');
+  eq(goodIds.length + badIds.length, 41, 'EO split covers all F2L cases');
+  eq(mirrorPairs.size, 19, 'exactly 19 mirror pairs');
+  eq(selfSymmetric, ['F2L 31', 'F2L 32', 'F2L 37'], 'exactly three self-symmetric cases');
+  eq(mirrorPairs.size * 2 + selfSymmetric.length, 41, 'mirror groups cover all 41 cases');
+  ok(mirrorPairs.has(['F2L 1', 'F2L 2'].sort().join('|')) && mirrorPairs.has(['F2L 40', 'F2L 41'].sort().join('|')), 'mirror pair samples present');
+
+  // All 41 x 3 auto-generated FL/BR/BL algorithms solve the intended slot from
+  // the inverse state without disturbing the cross or the other three slots.
+  let generatedSlotCount = 0;
+  const bFlaggedBySlot = { FL: [], BR: [], BL: [] };
+  for (const item of f2lCases) {
+    const base = primaryAlgorithm(item).moves;
+    for (const slot of ['FL', 'BR', 'BL']) {
+      const resolved = resolveSlotAlg(item, slot, base);
+      ok(resolved.ok, `${item.id} ${slot} auto transform ok`);
+      eq(resolved.source, 'transform', `${item.id} ${slot} transform source`);
+      eq(resolved.symmetry, F2L_SLOT_SYMMETRY[slot], `${item.id} ${slot} symmetry`);
+      eq(resolved.alg, transformAlgForSlot(base, slot), `${item.id} ${slot} matches transformAlgForSlot`);
+      eq(resolved.skipped, [], `${item.id} ${slot} no skipped tokens`);
+      parseAlg(resolved.alg);
+      const start = new Cube().applyAlg(invertAlg(resolved.moves));
+      for (let edgePos = 4; edgePos <= 7; edgePos++) {
+        ok(start.ep[edgePos] === edgePos && start.eo[edgePos] === 0, `${item.id} ${slot} inverse state keeps cross edge ${edgePos}`);
+      }
+      for (const otherSlot of F2L_SLOTS) {
+        if (otherSlot === slot) continue;
+        ok(f2lSlotSolved(start, otherSlot), `${item.id} ${slot} inverse state keeps ${otherSlot} solved`);
+      }
+      ok(!f2lSlotSolved(start, slot), `${item.id} ${slot} inverse state leaves target slot unsolved`);
+      const end = start.clone().applyAlg(resolved.moves);
+      eq(end.toFacelets().join(''), SOLVED, `${item.id} ${slot} valid auto-mirrored alg ends solved`);
+      const key = `${slot}:${item.id}`;
+      ok(start.cp[SLOT_PIECES[slot].corner] !== SLOT_PIECES[slot].corner || start.co[SLOT_PIECES[slot].corner] !== 0
+        || start.ep[SLOT_PIECES[slot].edge] !== SLOT_PIECES[slot].edge || start.eo[SLOT_PIECES[slot].edge] !== 0, `${key} target slot state is genuinely scrambled`);
+      eq(resolved.containsB, algContainsB(resolved.alg), `${item.id} ${slot} containsB flag`);
+      eq(resolved.bMoveFlag, Boolean(resolved.autoMirrored && resolved.ok && resolved.containsB), `${item.id} ${slot} bMoveFlag rule`);
+      if (resolved.bMoveFlag) bFlaggedBySlot[slot].push(item.id);
+      generatedSlotCount++;
+    }
+  }
+  eq(generatedSlotCount, 123, 'all 41x3 auto-mirrored slot algorithms checked');
+  const expectedBIds = ['F2L 2', 'F2L 3', 'F2L 9', 'F2L 11', 'F2L 13', 'F2L 16', 'F2L 18', 'F2L 20', 'F2L 24', 'F2L 25', 'F2L 26', 'F2L 28', 'F2L 29', 'F2L 31', 'F2L 35', 'F2L 36', 'F2L 37'];
+  eq(bFlaggedBySlot.FL, [], 'no FL auto-mirrors contain outer B moves');
+  eq(bFlaggedBySlot.BR, expectedBIds, 'BR auto-mirrors containing B moves flagged');
+  eq(bFlaggedBySlot.BL, expectedBIds, 'BL auto-mirrors containing B moves flagged');
+
+  // slotAlgs override precedence when populated, with graceful fallback.
+  {
+    const baseItem = f2lCases[0];
+    const base = primaryAlgorithm(baseItem).moves;
+    const item = { ...baseItem, slotAlgs: { FL: "L U L'", BR: '   ', BL: 'R U R2' } };
+    const fl = resolveSlotAlg(item, 'FL', base);
+    eq(fl.source, 'override', 'slotAlgs override wins for FL');
+    eq(fl.alg, "L U L'", 'slotAlgs override notation used');
+    eq(fl.autoMirrored, false, 'override is not auto-mirrored');
+    eq(fl.bMoveFlag, false, 'override not flagged as mirror B move');
+    eq(fl.containsB, false, 'override containsB computed from override');
+    const br = resolveSlotAlg(item, 'BR', base);
+    eq(br.source, 'transform', 'blank override falls back to transform');
+    eq(br.alg, transformAlgForSlot(base, 'BR'), 'blank override falls back to verified transform');
+    const bl = resolveSlotAlg(item, 'BL', base);
+    eq(bl.source, 'override', 'valid BL override wins');
+    eq(bl.alg, 'R U R2', 'BL override notation used');
+    const fr = resolveSlotAlg(item, 'FR', base);
+    eq(fr.source, 'original', 'FR uses original base line');
+    eq(fr.alg, base, 'FR original notation unchanged');
+    const invalid = resolveSlotAlg({ slotAlgs: { FL: 'NotAMove' } }, 'FL', base);
+    eq(invalid.source, 'transform', 'unparseable override falls back to transform');
+    eq(invalid.alg, transformAlgForSlot(base, 'FL'), 'fallback notation is the verified transform');
+    const withB = resolveSlotAlg({ slotAlgs: { FL: "B U L'" } }, 'FL', base);
+    eq(withB.containsB, true, 'override containsB detects B');
+    eq(withB.source, 'override', 'override with B still wins');
+  }
 }
 
 // ------------------------------------------------------------------ icons (static SVG)
@@ -1211,5 +1565,69 @@ for (const item of stageByKey.f2l.cases) {
   ok(/hide\(\) \{[\s\S]{0,140}this\._closeLegend\(\);/.test(algView), 'leaving the algorithms view closes the legend');
   ok(/pop\.style\.right = '0px';/.test(algView) && /rect\.left < margin/.test(algView) && /rect\.right > viewport - margin/.test(algView), 'popover right-aligns under the trigger and clamps inside the viewport');
   ok(/\.pll-legend\s*\{[^}]*position:\s*relative;/.test(algCss) && /\.pll-legend-pop\s*\{[^}]*position:\s*absolute;[^}]*right:\s*0;/.test(algCss), 'legend popover anchors beneath the ? button');
+}
+
+// ------------------------------------------------------- F2L Pass A UI contracts
+{
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const algView = fs.readFileSync(path.join(rootDir, 'src', 'features', 'algorithms', 'AlgorithmsView.js'), 'utf8');
+  const followView = fs.readFileSync(path.join(rootDir, 'src', 'components', 'FollowAlongView.js'), 'utf8');
+  const cardView = fs.readFileSync(path.join(rootDir, 'src', 'components', 'CaseCard.js'), 'utf8');
+  const algCss = fs.readFileSync(path.join(rootDir, 'src', 'features', 'algorithms', 'algorithms.css'), 'utf8');
+
+  // Shared toolbar stays locked: tabs/search/filters/count remain together and
+  // the F2L/PLL contextual rows sit directly beneath the toolbar divider.
+  const toolbarAt = algView.indexOf('class="alg-toolbar"');
+  const toolbarTabsAt = algView.indexOf('class="alg-tabs"', toolbarAt);
+  const toolbarSearchAt = algView.indexOf('class="alg-search"', toolbarAt);
+  const toolbarFiltersAt = algView.indexOf('class="alg-filters"', toolbarAt);
+  const toolbarCountAt = algView.indexOf('data-count', toolbarAt);
+  const f2lContextAt = algView.indexOf('data-f2l-context hidden');
+  const pllContextAt = algView.indexOf('data-pll-context hidden');
+  ok(toolbarAt > 0 && toolbarTabsAt > toolbarAt && toolbarSearchAt > toolbarTabsAt
+    && toolbarFiltersAt > toolbarSearchAt && toolbarCountAt > toolbarFiltersAt
+    && f2lContextAt > toolbarCountAt && pllContextAt > f2lContextAt, 'F2L/PLL contextual rows sit below the shared toolbar');
+  ok(algView.includes('class="f2l-context" data-f2l-context hidden') && algView.includes('data-f2l-eo-modes') && algView.includes('data-f2l-layout-modes'), 'F2L contextual row wrapper and groups exist');
+  ok(algView.includes('data-f2l-eo="all"') && algView.includes('data-f2l-eo="good"') && algView.includes('data-f2l-eo="bad"'), 'F2L EO filter buttons exist');
+  ok(algView.includes('>All</button>') && algView.includes('>Good EO</button>') && algView.includes('>Bad EO</button>'), 'F2L EO button labels');
+  ok(algView.includes('data-f2l-layout="stage"') && algView.includes('data-f2l-layout="mirror"') && algView.includes('>By stage</button>') && algView.includes('>Mirror pairs</button>'), 'F2L layout buttons exist');
+  ok(/this\.f2lContextEl\.hidden = !onF2l;/.test(algView) && /this\.pllContextEl\.hidden = !onPll;/.test(algView), 'contextual rows show only on their stage');
+  ok(/this\.f2lEO !== 'all' \|\| this\.f2lLayout === 'mirror'/.test(algView), 'collapse state respects F2L EO and mirror layout filters');
+  ok(algView.includes("label: 'Mirror pairs'") && algView.includes("label: 'Self-symmetric'") && algView.includes('These three cases mirror onto themselves.'), 'Mirror pairs and Self-symmetric section markup');
+  ok(algView.includes('data-mirror-pair=') && algView.includes('f2l-mirror-grid') && algView.includes('f2l-mirror-pair'), 'mirror pair grouping markup');
+  ok(algView.includes('this.f2lEO = \'all\';') && algView.includes('this.f2lLayout = \'stage\';'), 'reset filters resets F2L controls');
+
+  // Cards stay clean: icon + title + learned dot, no F2L EO/mirror additions.
+  ok(!cardView.includes('case-card-reco'), 'CaseCard has no recommendation badge');
+  for (const item of stageByKey.f2l.cases) {
+    const html = CaseCard('f2l', item, { learned: true });
+    ok(!html.includes('case-card-reco') && !html.includes('case-card-cue') && !html.includes('case-card-nick'), `${item.id} card has no added labels/cues`);
+    ok(!/\bEO\b/i.test(html) && !/Mirror/i.test(html), `${item.id} card has no EO or mirror text`);
+    eq((html.match(/class="case-card-title"/g) || []).length, 1, `${item.id} card keeps one title`);
+    eq((html.match(/class="case-card-dot"/g) || []).length, 1, `${item.id} learned card keeps only the dot marker`);
+  }
+
+  // Case Detail F2L controls and OLL/PLL isolation.
+  ok(followView.includes("let f2lControls = '';") && followView.includes('if (this.isF2L) {') && followView.includes('${f2lControls}'), 'F2L detail controls render only for F2L');
+  ok(followView.includes('if (!this.isF2L || !alg) return null;') && followView.includes('resolveSlotAlg(this.item, this.f2lSlot, alg.moves)'), 'slot resolution is F2L-only');
+  ok(followView.includes('data-f2l-controls') && followView.includes('data-f2l-slot="${slot}"') && followView.includes('data-f2l-setup="${value}"'), 'F2L slot switcher and setup controls exist');
+  ok(followView.includes('data-f2l-eo-pill') && followView.includes('data-f2l-b-note hidden>Mirror contains B moves'), 'F2L EO pill and B-move note exist');
+  ok(followView.includes('data-action="mirror-jump"') && followView.includes('data-mirror-case=') && followView.includes('data-f2l-self-chip') && followView.includes('Self-symmetric'), 'F2L mirror jump and self-symmetric chip exist');
+  ok(followView.includes('Mirror: ${escapeHtml(caseLabel(this.f2lMirrorItem))}') && followView.includes("this.onOpenCase?.('f2l', targetId)"), 'mirror jump opens the paired F2L case');
+  ok(followView.includes('this.activeAlgText = this.f2lResolved ? this.f2lResolved.alg') && /const text = this\.activeAlgText \|\| alg\.moves;/.test(followView), 'Copy and playback use the resolved slot algorithm');
+  ok(followView.includes('const showFrCues = !nonFrSlot;') && followView.includes('${showFrCues && triggers.length ?') && followView.includes('${showFrCues && fingertricks ?'), 'FR-only trigger and fingertrick cues are hidden for non-FR slots');
+  ok(followView.includes('FR-only fingertrick and trigger cues are hidden for the'), 'non-FR slots show the FR cue handling note');
+  ok(followView.includes('liveEoPillState(startCube, this.f2lSetup)') && followView.includes('this.f2lBNote.hidden = !show;'), 'live EO pill and mirror B note stay synchronised');
+  ok(followView.includes('current === value ? [] : [value]') && followView.includes('this.setF2lSetup('), 'y/y-prime setup buttons update the live EO pill');
+  ok(followView.includes('this.f2lPairKeys = this.isF2L ? f2lSlotCubieKeys(this.f2lSlot) : null;') && followView.includes('this.f2lPairKeys = f2lSlotCubieKeys(next);'), 'slot switch updates the highlighted target pair');
+
+  // CSS structure, responsive layout and theme tokens.
+  for (const selector of ['.f2l-context', '.f2l-modes', '.f2l-mode-btn', '.f2l-mirror-grid', '.f2l-mirror-pair', '.f2l-controls', '.f2l-slot-switch', '.f2l-slot-btn', '.f2l-eo-pill.is-good', '.f2l-eo-pill.is-bad', '.f2l-b-note', '.f2l-mirror-jump', '.f2l-self-chip', '.f2l-fr-cue-note', '.f2l-setup-switch .f2l-slot-btn']) {
+    ok(algCss.includes(selector), `F2L styles include ${selector}`);
+  }
+  ok(algCss.includes('grid-template-columns: repeat(auto-fill, minmax(282px, 302px));') && algCss.includes('grid-template-columns: repeat(2, minmax(0, 1fr));'), 'mirror pair grid keeps cards around 146px wide');
+  ok(algCss.includes('[data-bg-tone="light"] .f2l-context') && algCss.includes('.f2l-context[hidden],') && algCss.includes('.f2l-b-note[hidden] { display: none; }'), 'F2L row supports light-wallpaper tone and hidden state');
+  ok(algCss.includes('.f2l-mirror-grid { grid-template-columns: minmax(0, 1fr); }') && algCss.includes('.f2l-mirror-pair { grid-template-columns: minmax(0, 1fr); }'), 'F2L mirror layout collapses responsively on narrow screens');
+  ok(algCss.includes('color: var(--warn)') && algCss.includes('color: var(--accent);') && algCss.includes('background: var(--inset);'), 'F2L controls reuse theme tokens');
 }
 console.log(`library tests passed (${checks} checks)`);

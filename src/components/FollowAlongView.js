@@ -13,8 +13,13 @@ import {
   jumpSingleDurationFor, jumpSkipFinalDurationFor, planJump,
 } from './playbackTiming.js';
 import { invertMove, parseAlg } from '../core/cubeState.js';
-import { caseAlgorithms, caseLabel } from '../features/algorithms/data/index.js';
-import { LIBRARY_COLOR_MAP, F2L_TARGET_CUBIE_KEYS, buildAlgorithmStates } from '../features/algorithms/caseState.js';
+import { F2L_CASES, caseAlgorithms, caseLabel } from '../features/algorithms/data/index.js';
+import {
+  LIBRARY_COLOR_MAP, buildAlgorithmStates, f2lSlotCubieKeys,
+} from '../features/algorithms/caseState.js';
+import {
+  F2L_SLOTS, EO_PILL_TEXT, liveEoPillState, normalizeSlot, resolveSlotAlg,
+} from '../features/algorithms/f2lTools.js';
 import { willMoveCubieIds } from '../app/model.js';
 import { sanitizePreferences } from '../core/preferences.js';
 import { defaultCustomization, cubeAppearanceFor } from '../core/customization.js';
@@ -76,6 +81,7 @@ export class FollowAlongView {
     this.getCustomAlgs = typeof options.getCustomAlgs === 'function' ? options.getCustomAlgs : () => [];
     this.addCustomAlg = typeof options.addCustomAlg === 'function' ? options.addCustomAlg : () => ({ ok: false, error: 'Saving is unavailable.' });
     this.onOrbit = typeof options.onOrbit === 'function' ? options.onOrbit : () => {};
+    this.onOpenCase = typeof options.onOpenCase === 'function' ? options.onOpenCase : null;
     this.preferences = sanitizePreferences(options.preferences);
     this.customization = options.customization || defaultCustomization();
     this.accentColor = options.accentColor || null;
@@ -92,7 +98,17 @@ export class FollowAlongView {
     // black out every other cubie, so the case reads like a textbook F2L
     // diagram while it turns.
     this.isF2L = String(options.stage || '').toLowerCase() === 'f2l';
-    this.f2lPairKeys = this.isF2L ? F2L_TARGET_CUBIE_KEYS.slice() : null;
+    this.f2lSlot = 'FR';
+    this.f2lSetup = [];
+    this.f2lPairKeys = this.isF2L ? f2lSlotCubieKeys(this.f2lSlot) : null;
+    this.f2lResolved = null;
+    this.f2lInfo = null;
+    this.activeAlgText = '';
+    const mirrorId = this.isF2L ? String(this.item?.mirrorOf || '') : '';
+    this.f2lSelfSymmetric = Boolean(mirrorId && mirrorId === this.item?.id);
+    this.f2lMirrorItem = this.isF2L && mirrorId && !this.f2lSelfSymmetric
+      ? (F2L_CASES.find((c) => c.id === mirrorId) || null)
+      : null;
     // Shared with the solver's "Highlight active pieces" preference (main.js
     // persists it in UI settings), so the toggle stays in sync across modes.
     this.isHighlighted = typeof options.isHighlighted === 'function' ? options.isHighlighted : () => true;
@@ -173,6 +189,33 @@ export class FollowAlongView {
     const nickname = String(item.nickname || '').trim();
     const cue = item.recognition || 'Look at the top-layer pattern and match it to the diagram.';
     const subgroup = this._subgroupText();
+    let f2lControls = '';
+    if (this.isF2L) {
+      const slotButtons = F2L_SLOTS.map((slot) => `<button class="f2l-slot-btn${slot === this.f2lSlot ? ' is-active' : ''}" type="button" data-f2l-slot="${slot}" aria-pressed="${slot === this.f2lSlot ? 'true' : 'false'}">${slot}</button>`).join('');
+      const setupButtons = [['y', 'y'], ["y'", "y'"]].map(([value, label]) => `<button class="f2l-slot-btn" type="button" data-f2l-setup="${value}" aria-pressed="false" title="Apply a ${label} setup rotation to test edge orientation">${label}</button>`).join('');
+      const mirrorControl = this.f2lSelfSymmetric
+        ? '<span class="f2l-self-chip" data-f2l-self-chip title="Mirrors onto itself under the FR diagonal mirror">Self-symmetric</span>'
+        : (this.f2lMirrorItem
+          ? `<button class="f2l-mirror-jump" type="button" data-action="mirror-jump" data-mirror-case="${escapeHtml(this.f2lMirrorItem.id)}">Mirror: ${escapeHtml(caseLabel(this.f2lMirrorItem))}</button>`
+          : '');
+      f2lControls = `
+        <div class="f2l-controls card" data-f2l-controls>
+          <div class="f2l-control-group">
+            <span class="f2l-control-label">Slot</span>
+            <div class="f2l-slot-switch" role="group" aria-label="F2L slot">${slotButtons}</div>
+          </div>
+          <div class="f2l-control-group">
+            <span class="f2l-control-label">Setup</span>
+            <div class="f2l-slot-switch f2l-setup-switch" role="group" aria-label="Setup rotation for edge orientation">${setupButtons}</div>
+          </div>
+          <div class="f2l-live-group">
+            <span class="f2l-eo-pill is-good" data-f2l-eo-pill role="status" aria-live="polite">${escapeHtml(EO_PILL_TEXT.good)}</span>
+            <span class="f2l-b-note" data-f2l-b-note hidden>Mirror contains B moves</span>
+          </div>
+          <span class="f2l-controls-spacer"></span>
+          ${mirrorControl}
+        </div>`;
+    }
     this.container.innerHTML = `
       <section class="follow-view" tabindex="-1" aria-label="Follow along: ${escapeHtml(label)}">
         <div class="follow-top">
@@ -188,6 +231,7 @@ export class FollowAlongView {
             <span class="follow-learned-label">Mark as learned</span>
           </button>
         </div>
+        ${f2lControls}
 
         <div class="follow-grid">
           <div class="follow-stage-col">
@@ -272,6 +316,11 @@ export class FollowAlongView {
     this.addForm = q('[data-add-alg-form]');
     this.addInput = q('#alg-add-input');
     this.addError = q('[data-add-error]');
+    this.f2lSlotButtons = this.isF2L ? [...this.container.querySelectorAll('[data-f2l-slot]')] : [];
+    this.f2lSetupButtons = this.isF2L ? [...this.container.querySelectorAll('[data-f2l-setup]')] : [];
+    this.f2lEoPill = q('[data-f2l-eo-pill]');
+    this.f2lBNote = q('[data-f2l-b-note]');
+    this.f2lMirrorJump = q('[data-action="mirror-jump"]');
   }
 
   _bind() {
@@ -311,6 +360,27 @@ export class FollowAlongView {
       if (copy) {
         blurOnPointer(e, copy);
         this._copyAlg();
+        return;
+      }
+      const slotBtn = e.target.closest('[data-f2l-slot]');
+      if (slotBtn) {
+        blurOnPointer(e, slotBtn);
+        this._setF2lSlot(slotBtn.dataset.f2lSlot);
+        return;
+      }
+      const setupBtn = e.target.closest('[data-f2l-setup]');
+      if (setupBtn) {
+        blurOnPointer(e, setupBtn);
+        const value = setupBtn.dataset.f2lSetup;
+        const current = this.f2lSetup.length === 1 ? this.f2lSetup[0] : '';
+        this.setF2lSetup(current === value ? [] : [value]);
+        return;
+      }
+      const mirrorJump = e.target.closest('[data-action="mirror-jump"]');
+      if (mirrorJump) {
+        blurOnPointer(e, mirrorJump);
+        const targetId = mirrorJump.dataset.mirrorCase;
+        if (targetId) this.onOpenCase?.('f2l', targetId);
         return;
       }
       const algBtn = e.target.closest('[data-alg-index]');
@@ -384,16 +454,36 @@ export class FollowAlongView {
     this._applyAlgorithm();
   }
 
+  _resolvedForAlg(alg) {
+    if (!this.isF2L || !alg) return null;
+    const resolved = resolveSlotAlg(this.item, this.f2lSlot, alg.moves);
+    if (resolved && resolved.alg) return resolved;
+    return {
+      ...(resolved || {}),
+      ok: false,
+      moves: parseAlg(alg.moves),
+      alg: alg.moves,
+      containsB: false,
+      autoMirrored: false,
+      bMoveFlag: false,
+    };
+  }
+
   _applyAlgorithm() {
     this._settle();
     const alg = this.algs[this.selectedAlg];
+    this.f2lResolved = this._resolvedForAlg(alg);
+    this.activeAlgText = this.f2lResolved ? this.f2lResolved.alg : (alg ? alg.moves : '');
     let info;
     try {
-      info = buildAlgorithmStates(alg ? alg.moves : '');
+      info = buildAlgorithmStates(this.activeAlgText);
     } catch (err) {
       console.warn('Could not prepare algorithm state:', err);
-      info = buildAlgorithmStates(parseAlg("R U R' U'"));
+      this.activeAlgText = "R U R' U'";
+      info = buildAlgorithmStates(parseAlg(this.activeAlgText));
     }
+    this.f2lInfo = this.isF2L ? info : null;
+    this.f2lPairKeys = this.isF2L ? f2lSlotCubieKeys(this.f2lSlot) : null;
     this.moves = info.moves.slice();
     this.states = info.states.slice();
     // OLL/PLL highlight only the pieces moved by the single active notation
@@ -425,6 +515,7 @@ export class FollowAlongView {
     this.moveStrip?.setMoves(this.moves);
     this._renderAlgOptions();
     this._renderAlgDetail();
+    this._syncF2lControls();
     this._syncUI();
   }
 
@@ -436,11 +527,14 @@ export class FollowAlongView {
       const tag = alg.custom
         ? (alg.label || `Custom ${index + 1}`)
         : (index === 0 ? 'Recommended' : (alg.label || `Alternative ${index}`));
-      const count = alg.moveCount ? `${alg.moveCount} moves` : '';
+      const resolved = this.isF2L ? this._resolvedForAlg(alg) : null;
+      const displayMoves = resolved ? resolved.alg : alg.moves;
+      const moveCount = resolved && resolved.moves.length ? resolved.moves.length : alg.moveCount;
+      const count = moveCount ? `${moveCount} moves` : '';
       return `<button class="alg-option${selected ? ' is-selected' : ''}${alg.recommended ? ' is-recommended' : ''}${alg.custom ? ' is-custom' : ''}" type="button" role="radio" aria-checked="${selected ? 'true' : 'false'}" data-alg-index="${index}">
         <span class="alg-option-tag${index === 0 && !alg.custom ? ' is-rec' : ''}">${escapeHtml(tag)}</span>
         <span class="alg-option-main">
-          <span class="alg-option-text">${escapeHtml(alg.moves)}</span>
+          <span class="alg-option-text">${escapeHtml(displayMoves)}</span>
           <span class="alg-option-meta">${count ? `${count}${alg.difficultyLabel ? ` · ${escapeHtml(alg.difficultyLabel)}` : ''}` : (alg.difficultyLabel ? escapeHtml(alg.difficultyLabel) : 'Custom line')}</span>
         </span>
         <span class="alg-option-mark" aria-hidden="true"></span>
@@ -451,7 +545,11 @@ export class FollowAlongView {
   _renderAlgDetail() {
     const alg = this.algs[this.selectedAlg];
     if (!alg) { this.algDetailEl.innerHTML = ''; return; }
-    const count = Number.isFinite(alg.moveCount) ? alg.moveCount : parseAlg(alg.moves).length;
+    const resolved = this.isF2L ? this._resolvedForAlg(alg) : null;
+    const nonFrSlot = this.isF2L && this.f2lSlot !== 'FR';
+    const effectiveMoves = resolved ? resolved.alg : alg.moves;
+    const parsedCount = resolved && resolved.moves.length ? resolved.moves.length : parseAlg(effectiveMoves).length;
+    const count = Number.isFinite(alg.moveCount) && !this.isF2L ? alg.moveCount : parsedCount;
     const difficulty = clamp(Math.round(Number(alg.difficulty) || 3), 1, 5);
     const triggers = Array.isArray(alg.triggers) ? alg.triggers : [];
     const pros = Array.isArray(alg.pros) ? alg.pros : [];
@@ -461,19 +559,83 @@ export class FollowAlongView {
     const list = (items, cls) => items.length
       ? `<ul class="alg-points ${cls}">${items.map((t) => `<li>${escapeHtml(t)}</li>`).join('')}</ul>`
       : '';
+    const showFrCues = !nonFrSlot;
+    const frOnlyNote = nonFrSlot
+      ? `<div class="alg-detail-block f2l-fr-cue-note"><div class="alg-detail-k">Fingertricks</div><p class="alg-fingertricks">FR-only fingertrick and trigger cues are hidden for the ${escapeHtml(this.f2lSlot)} slot. Follow the mirrored notation above.</p></div>`
+      : '';
     this.algDetailEl.innerHTML = `
       <div class="alg-detail-stats">
         <div class="alg-stat"><span class="alg-stat-k">Moves</span><span class="alg-stat-v">${count}</span></div>
         <div class="alg-stat"><span class="alg-stat-k">Difficulty</span><span class="alg-stat-v alg-diff">${escapeHtml(alg.difficultyLabel || difficultyLabel(difficulty))}<span class="diff-dots" aria-hidden="true">${difficultyDots(difficulty)}</span></span></div>
       </div>
-      ${triggers.length ? `<div class="alg-detail-block"><div class="alg-detail-k">Trigger recipe</div><div class="trigger-chips">${triggers.map((t) => `<span class="trigger-chip">${escapeHtml(t)}</span>`).join('')}</div></div>` : ''}
-      ${fingertricks ? `<div class="alg-detail-block"><div class="alg-detail-k">Fingertricks</div><p class="alg-fingertricks">${escapeHtml(fingertricks)}</p></div>` : ''}
+      ${showFrCues && triggers.length ? `<div class="alg-detail-block"><div class="alg-detail-k">Trigger recipe</div><div class="trigger-chips">${triggers.map((t) => `<span class="trigger-chip">${escapeHtml(t)}</span>`).join('')}</div></div>` : ''}
+      ${showFrCues && fingertricks ? `<div class="alg-detail-block"><div class="alg-detail-k">Fingertricks</div><p class="alg-fingertricks">${escapeHtml(fingertricks)}</p></div>` : ''}
+      ${frOnlyNote}
       ${(pros.length || cons.length) ? `<div class="alg-detail-block alg-proscons">
         ${pros.length ? `<div><div class="alg-detail-k is-pro">Advantages</div>${list(pros, 'is-pro')}</div>` : ''}
         ${cons.length ? `<div><div class="alg-detail-k is-con">Trade-offs</div>${list(cons, 'is-con')}</div>` : ''}
       </div>` : ''}
       ${note ? `<div class="alg-detail-block"><div class="alg-detail-k">Recognition note</div><p class="alg-note-text">${escapeHtml(note)}</p></div>` : ''}
     `;
+  }
+
+  _syncF2lControls() {
+    if (!this.isF2L) return;
+    for (const btn of this.f2lSlotButtons) {
+      const active = btn.dataset.f2lSlot === this.f2lSlot;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    for (const btn of this.f2lSetupButtons) {
+      const active = this.f2lSetup.length === 1 && this.f2lSetup[0] === btn.dataset.f2lSetup;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    if (this.f2lEoPill) {
+      const startCube = this.f2lInfo && this.f2lInfo.startCube;
+      const live = startCube ? liveEoPillState(startCube, this.f2lSetup) : null;
+      const eo = live && live.eo === 'bad' ? 'bad' : 'good';
+      const text = live ? live.text : EO_PILL_TEXT[eo];
+      this.f2lEoPill.textContent = text;
+      this.f2lEoPill.dataset.eo = eo;
+      this.f2lEoPill.classList.toggle('is-good', eo === 'good');
+      this.f2lEoPill.classList.toggle('is-bad', eo === 'bad');
+    }
+    if (this.f2lBNote) {
+      const show = Boolean(this.f2lResolved && this.f2lResolved.bMoveFlag);
+      this.f2lBNote.hidden = !show;
+      if (show) this.f2lBNote.textContent = 'Mirror contains B moves';
+    }
+  }
+
+  /** Optional setup rotations (for example ["y'"]); refreshes the live EO pill. */
+  setF2lSetup(moves = []) {
+    if (!this.isF2L) return;
+    const parsed = [];
+    try {
+      const entries = Array.isArray(moves) ? moves : [moves];
+      for (const entry of entries) {
+        if (typeof entry !== 'string' || !entry.trim()) continue;
+        parsed.push(...parseAlg(entry));
+      }
+    } catch (err) {
+      parsed.length = 0;
+    }
+    this.f2lSetup = parsed;
+    this._syncF2lControls();
+  }
+
+  _setF2lSlot(slot) {
+    if (!this.isF2L) return;
+    const next = normalizeSlot(slot);
+    if (!next) return;
+    if (next === this.f2lSlot) {
+      this._syncF2lControls();
+      return;
+    }
+    this.f2lSlot = next;
+    this.f2lPairKeys = f2lSlotCubieKeys(next);
+    this._applyAlgorithm();
   }
 
   _syncLearned() {
@@ -494,7 +656,7 @@ export class FollowAlongView {
   _copyAlg() {
     const alg = this.algs[this.selectedAlg];
     if (!alg) return;
-    const text = alg.moves;
+    const text = this.activeAlgText || alg.moves;
     const done = () => {
       if (!this.copyBtn) return;
       const old = this.copyBtn.textContent;

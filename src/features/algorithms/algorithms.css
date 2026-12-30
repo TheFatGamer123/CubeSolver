@@ -101,6 +101,35 @@
   }
 }
 
+/* F2L-only contextual row: mirrors the PLL Diagram row directly beneath the
+   toolbar divider. The shared toolbar (tabs/search/filters/count) never moves
+   between stages; only these F2L controls appear or collapse. */
+.f2l-context {
+  display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap;
+  gap: 6px 8px;
+  margin: 0 -4px; padding: 6px 4px 2px;
+}
+.f2l-context-label {
+  font-size: 10.5px; font-weight: 600; letter-spacing: 0.01em;
+  color: var(--fg-on-bg-muted); white-space: nowrap;
+}
+.f2l-context-gap { margin-left: 4px; }
+@media (min-width: 861px) {
+  [data-bg-tone="light"] .f2l-context {
+    margin: 0;
+    padding: 6px 14px 2px;
+  }
+}
+.f2l-modes {
+  flex: 0 0 auto;
+  display: inline-flex; align-items: center; gap: 2px;
+  height: 34px; padding: 3px; border-radius: 9px;
+  background: var(--card-2); border: 1px solid var(--border-soft);
+}
+.f2l-context[hidden],
+.f2l-modes[hidden] { display: none; }
+.f2l-mode-btn { padding: 0 9px; font-size: 11px; }
+
 .alg-tabs { position: relative; display: inline-flex; align-items: stretch; gap: 2px; flex: 0 0 auto; }
 .alg-tab {
   position: relative; display: inline-flex; align-items: baseline; gap: 7px;
@@ -246,6 +275,19 @@
 .alg-cat-cue { margin: 0 0 11px; padding-top: 10px; border-top: 1px solid var(--border-soft); font-size: 11.5px; line-height: 1.5; color: var(--muted); }
 
 .alg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); gap: 10px; }
+/* Mirror-pair layout: each pair is a 2-up mini-grid capped so its cards stay
+   ~146px wide like the normal grid (never stretched into oversized tiles). */
+.f2l-mirror-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(282px, 302px));
+  justify-content: start;
+  gap: 10px;
+}
+.f2l-mirror-pair {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px; min-width: 0;
+}
+.f2l-mirror-pair > .case-card { min-width: 0; }
 
 /* ----------------------------------------------------------------- case tile */
 .case-card {
@@ -483,6 +525,79 @@ html.reduce-motion .case-card:hover { transform: none; }
   background: color-mix(in srgb, var(--fg-on-bg-accent) 15%, rgba(10, 12, 14, 0.42));
 }
 
+/* F2L detail controls: slot switcher, live EO pill, mirror jump / self chip. */
+.f2l-controls {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 9px 12px;
+  margin: 0 0 12px; padding: 9px 12px; border-radius: 13px;
+}
+.f2l-control-group { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.f2l-control-label {
+  font-size: 10px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+  color: var(--muted); white-space: nowrap;
+}
+.f2l-slot-switch {
+  display: inline-flex; align-items: center; gap: 2px;
+  height: 32px; padding: 3px; border-radius: 9px;
+  background: var(--inset); border: 1px solid var(--border-soft);
+}
+.f2l-slot-btn {
+  height: 24px; min-width: 34px; padding: 0 8px;
+  border: 0; border-radius: 6px; background: transparent;
+  color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: 0.02em;
+  cursor: pointer; white-space: nowrap;
+  transition: background-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out), box-shadow var(--t-fast) var(--ease-out);
+}
+.f2l-slot-btn:hover { color: var(--text); background: color-mix(in srgb, var(--elev) 65%, transparent); }
+.f2l-slot-btn.is-active {
+  background: var(--card); color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+.f2l-setup-switch .f2l-slot-btn { min-width: 30px; padding: 0 6px; }
+.f2l-live-group { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
+.f2l-eo-pill {
+  display: inline-flex; align-items: center; height: 26px; padding: 0 10px;
+  border-radius: 999px; border: 1px solid var(--border);
+  background: var(--inset); color: var(--text-soft);
+  font-size: 10.5px; font-weight: 650; letter-spacing: 0.005em; white-space: nowrap;
+  transition: color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out), background-color var(--t-fast) var(--ease-out);
+}
+.f2l-eo-pill.is-good {
+  color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft);
+}
+.f2l-eo-pill.is-bad {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 36%, transparent);
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+}
+.f2l-b-note {
+  display: inline-flex; align-items: center; height: 24px; padding: 0 8px;
+  border-radius: 6px; border: 1px solid color-mix(in srgb, var(--warn) 28%, transparent);
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+  color: var(--warn); font-size: 10px; font-weight: 600; white-space: nowrap;
+}
+.f2l-b-note[hidden] { display: none; }
+.f2l-controls-spacer { flex: 1 1 auto; }
+.f2l-mirror-jump {
+  display: inline-flex; align-items: center; height: 30px; padding: 0 11px;
+  border-radius: 8px; border: 1px solid var(--border);
+  background: var(--inset); color: var(--text-soft);
+  font-size: 11px; font-weight: 650; white-space: nowrap; cursor: pointer;
+  transition: background-color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+.f2l-mirror-jump:hover { background: var(--elev); border-color: var(--border-strong); color: var(--text); }
+.f2l-self-chip {
+  display: inline-flex; align-items: center; height: 28px; padding: 0 10px;
+  border-radius: 999px; border: 1px dashed var(--border);
+  background: var(--inset); color: var(--muted);
+  font-size: 10.5px; font-weight: 650; letter-spacing: 0.01em; white-space: nowrap;
+}
+.f2l-fr-cue-note {
+  padding: 9px 10px; border-radius: 9px;
+  border: 1px dashed var(--border); background: var(--card);
+}
+.f2l-fr-cue-note .alg-detail-k { margin-bottom: 4px; }
+.f2l-fr-cue-note .alg-fingertricks { color: var(--muted); }
+
 .follow-grid { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr); gap: 14px; align-items: start; }
 .follow-stage-col { position: sticky; top: 12px; min-width: 0; }
 .follow-viewer { overflow: hidden; }
@@ -664,7 +779,8 @@ html.reduce-motion .case-card:hover { transform: none; }
 @media (min-width: 861px) and (max-width: 1120px) {
   .alg-toolbar { gap: 6px; }
   .alg-tab { padding-left: 10px; padding-right: 10px; }
-  .pll-mode-btn { padding: 0 7px; }
+  .pll-mode-btn,
+  .f2l-mode-btn { padding: 0 7px; }
 }
 
 @media (max-width: 860px) {
@@ -675,6 +791,7 @@ html.reduce-motion .case-card:hover { transform: none; }
   .alg-search { flex: 1 1 270px; min-width: min(270px, 100%); max-width: none; margin-left: 0; }
   .alg-count { margin-left: auto; }
   .alg-progress { flex: 1 1 220px; }
+  .f2l-context { justify-content: flex-start; margin: 0; padding-left: 0; padding-right: 0; }
 }
 
 @media (max-width: 760px) {
@@ -698,6 +815,17 @@ html.reduce-motion .case-card:hover { transform: none; }
   .alg-option-mark { display: none; }
   .alg-search { flex-basis: 100%; }
   .alg-count { display: none; }
+  .f2l-mirror-grid { grid-template-columns: minmax(0, 1fr); }
+  .f2l-controls { gap: 8px; padding: 8px 10px; }
+  .f2l-controls-spacer { display: none; }
+  .f2l-slot-btn { min-width: 32px; padding: 0 7px; }
+  .f2l-setup-switch .f2l-slot-btn { min-width: 28px; padding: 0 6px; }
+  .f2l-eo-pill { padding: 0 8px; font-size: 10px; }
+  .f2l-mirror-jump, .f2l-self-chip { margin-left: auto; }
+}
+
+@media (max-width: 360px) {
+  .f2l-mirror-pair { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* ============================================== Phase 4 contrast polish (UI-22)
@@ -708,6 +836,7 @@ html.reduce-motion .case-card:hover { transform: none; }
 .pll-legend-btn:hover { color: var(--text); border-color: var(--border-strong); }
 .pll-legend-btn.is-active { color: var(--accent); border-color: var(--accent-line); }
 .pll-context-label { color: var(--fg-on-bg-soft); }
+.f2l-context-label { color: var(--fg-on-bg-soft); }
 .alg-sub { color: var(--fg-on-bg-soft); }
 .alg-head .eyebrow { color: var(--fg-on-bg-soft); }
 .alg-cat-cue { color: var(--text-soft); }

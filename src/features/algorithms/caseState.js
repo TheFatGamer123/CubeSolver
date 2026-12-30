@@ -10,6 +10,7 @@ import {
   CORNER_FACELETS, EDGE_FACELETS,
 } from '../../core/cubeState.js';
 import { primaryAlgorithm } from './data/index.js';
+import { F2L_SLOTS, F2L_SLOT_INFO, normalizeSlot } from './f2lTools.js';
 
 // Library frame: yellow U, white D, blue F, green B, red R, orange L.
 export const LIBRARY_COLORS = {
@@ -212,35 +213,68 @@ export const PLL_POINTS = {
  */
 export const F2L_TARGET_CUBIE_KEYS = ['c4', 'e8'];
 
-/** Facelet indices of the F2L target pair (FR corner + FR edge) at start. */
-export function f2lTargetFacelets(startCube) {
+/** Home cubie keys (highlight ids) for an F2L slot, e.g. FL -> ['c5', 'e9']. */
+export function f2lSlotCubieKeys(slot = 'FR') {
+  const key = normalizeSlot(slot) || 'FR';
+  return F2L_SLOT_INFO[key].keys.slice();
+}
+
+/** Target home corner/edge indices for an F2L slot. */
+export function f2lSlotPieces(slot = 'FR') {
+  const key = normalizeSlot(slot) || 'FR';
+  return { slot: key, corner: F2L_SLOT_INFO[key].corner, edge: F2L_SLOT_INFO[key].edge };
+}
+
+/** True when the slot's home corner and edge are solved in place. */
+export function f2lSlotSolved(cube, slot = 'FR') {
+  const { corner, edge } = f2lSlotPieces(slot);
+  if (!cube) return false;
+  return cube.cp[corner] === corner && cube.co[corner] === 0
+    && cube.ep[edge] === edge && cube.eo[edge] === 0;
+}
+
+/** Facelet indices of the target pair (corner + edge) for an F2L slot at start. */
+export function f2lTargetFaceletsForSlot(startCube, slot = 'FR') {
   const set = new Set();
   if (!startCube) return set;
-  const cornerPos = startCube.cp.indexOf(4); // home DFR
+  const { corner, edge } = f2lSlotPieces(slot);
+  const cornerPos = startCube.cp.indexOf(corner);
   if (cornerPos >= 0) for (const idx of CORNER_FACELETS[cornerPos]) set.add(idx);
-  const edgePos = startCube.ep.indexOf(8); // home FR
+  const edgePos = startCube.ep.indexOf(edge);
   if (edgePos >= 0) for (const idx of EDGE_FACELETS[edgePos]) set.add(idx);
   return set;
 }
 
+/** Facelet indices of the F2L target pair (FR corner + FR edge) at start. */
+export function f2lTargetFacelets(startCube) {
+  return f2lTargetFaceletsForSlot(startCube, 'FR');
+}
+
 /**
  * Per-facelet role for the F2L icon (54 entries):
- *  - 'pair'   stickers of the target DFR corner + FR edge pieces
+ *  - 'pair'   stickers of the target corner + edge pieces for the slot
  *  - 'base'   centers and D-layer cross edges (dim frame of reference)
  *  - 'hidden' last-layer pieces and the other three F2L pairs (blacked out)
  */
-export function f2lFaceletRoles(startCube) {
+export function f2lFaceletRolesForSlot(startCube, slot = 'FR') {
   const roles = new Array(54).fill('hidden');
   for (const face of FACE_ORDER) roles[FACE_START[face] + 4] = 'base';
   if (!startCube) return roles;
+  const { corner, edge } = f2lSlotPieces(slot);
   for (let p = 0; p < 8; p++) {
-    const role = startCube.cp[p] === 4 ? 'pair' : 'hidden';
+    const role = startCube.cp[p] === corner ? 'pair' : 'hidden';
     for (const idx of CORNER_FACELETS[p]) roles[idx] = role;
   }
   for (let p = 0; p < 12; p++) {
     const piece = startCube.ep[p];
-    const role = piece === 8 ? 'pair' : (piece >= 4 && piece <= 7 ? 'base' : 'hidden');
+    const role = piece === edge ? 'pair' : (piece >= 4 && piece <= 7 ? 'base' : 'hidden');
     for (const idx of EDGE_FACELETS[p]) roles[idx] = role;
   }
   return roles;
 }
+
+export function f2lFaceletRoles(startCube) {
+  return f2lFaceletRolesForSlot(startCube, 'FR');
+}
+
+export { F2L_SLOTS };

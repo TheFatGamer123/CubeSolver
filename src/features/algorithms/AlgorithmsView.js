@@ -46,6 +46,8 @@ export class AlgorithmsView {
     this.stage = 'f2l';
     this.query = '';
     this.filter = 'all';
+    this.f2lEO = 'all'; // all | good | bad
+    this.f2lLayout = 'stage'; // stage | mirror
     this.collapsed = new Set(); // "stage:group"
     this.progress = emptyLibraryProgress();
     this.loaded = false;
@@ -143,6 +145,20 @@ export class AlgorithmsView {
           <span class="alg-count" data-count></span>
         </div>
 
+        <div class="f2l-context" data-f2l-context hidden>
+          <span class="f2l-context-label">EO</span>
+          <div class="f2l-modes" role="group" aria-label="Filter F2L by edge orientation" data-f2l-eo-modes>
+            <button class="alg-filter-btn f2l-mode-btn" type="button" data-f2l-eo="all" aria-pressed="true">All</button>
+            <button class="alg-filter-btn f2l-mode-btn" type="button" data-f2l-eo="good" aria-pressed="false">Good EO</button>
+            <button class="alg-filter-btn f2l-mode-btn" type="button" data-f2l-eo="bad" aria-pressed="false">Bad EO</button>
+          </div>
+          <span class="f2l-context-label f2l-context-gap">Layout</span>
+          <div class="f2l-modes" role="group" aria-label="Group F2L cases" data-f2l-layout-modes>
+            <button class="alg-filter-btn f2l-mode-btn" type="button" data-f2l-layout="stage" aria-pressed="true">By stage</button>
+            <button class="alg-filter-btn f2l-mode-btn" type="button" data-f2l-layout="mirror" aria-pressed="false">Mirror pairs</button>
+          </div>
+        </div>
+
         <div class="pll-context" data-pll-context hidden>
           <span class="pll-context-label">Diagram</span>
           <div class="pll-modes" role="group" aria-label="PLL diagram style" data-pll-modes hidden>
@@ -187,6 +203,9 @@ export class AlgorithmsView {
     this.searchInput = q('[data-search]');
     this.clearSearchBtn = q('[data-clear-search]');
     this.filterButtons = [...this.container.querySelectorAll('[data-filter]')];
+    this.f2lContextEl = q('[data-f2l-context]');
+    this.f2lEOButtons = [...this.container.querySelectorAll('[data-f2l-eo]')];
+    this.f2lLayoutButtons = [...this.container.querySelectorAll('[data-f2l-layout]')];
     this.pllContextEl = q('[data-pll-context]');
     this.pllModesEl = q('[data-pll-modes]');
     this.pllModeButtons = this.pllModesEl ? [...this.pllModesEl.querySelectorAll('[data-pll-mode]')] : [];
@@ -239,6 +258,20 @@ export class AlgorithmsView {
       });
     }
 
+    this.f2lContextEl?.addEventListener('click', (e) => {
+      const eoBtn = e.target.closest('[data-f2l-eo]');
+      if (eoBtn) {
+        this._setF2lEO(eoBtn.dataset.f2lEo);
+        blurOnPointer(e, eoBtn);
+        return;
+      }
+      const layoutBtn = e.target.closest('[data-f2l-layout]');
+      if (layoutBtn) {
+        this._setF2lLayout(layoutBtn.dataset.f2lLayout);
+        blurOnPointer(e, layoutBtn);
+      }
+    });
+
     this.pllModesEl?.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-pll-mode]');
       if (!btn) return;
@@ -253,6 +286,8 @@ export class AlgorithmsView {
 
     this.resetFiltersBtn.addEventListener('click', (e) => {
       this.filter = 'all';
+      this.f2lEO = 'all';
+      this.f2lLayout = 'stage';
       this._setQuery('');
       blurOnPointer(e, this.resetFiltersBtn);
     });
@@ -264,13 +299,14 @@ export class AlgorithmsView {
         if (!section) return;
         this.hoverPreview?.hideNow();
         const key = section.dataset.groupKey || '';
-        const collapsed = !section.classList.contains('is-collapsed');
-        section.classList.toggle('is-collapsed', collapsed);
-        toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-        const body = section.querySelector('.alg-cat-body');
-        if (body) body.hidden = collapsed;
-        const forced = Boolean(normalizeQuery(this.query)) || this.filter !== 'all';
+        const forced = Boolean(normalizeQuery(this.query)) || this.filter !== 'all'
+          || (this.stage === 'f2l' && (this.f2lEO !== 'all' || this.f2lLayout === 'mirror'));
         if (!forced) {
+          const collapsed = !section.classList.contains('is-collapsed');
+          section.classList.toggle('is-collapsed', collapsed);
+          toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+          const body = section.querySelector('.alg-cat-body');
+          if (body) body.hidden = collapsed;
           if (collapsed) this.collapsed.add(key);
           else this.collapsed.delete(key);
         }
@@ -383,6 +419,20 @@ export class AlgorithmsView {
   _paletteSignature() {
     const palette = this._libraryPalette();
     return ['U', 'D', 'F', 'B', 'L', 'R'].map((face) => String(palette[face] || '').toUpperCase()).join(',');
+  }
+
+  _setF2lEO(value) {
+    if (!['all', 'good', 'bad'].includes(value) || value === this.f2lEO) return;
+    this.f2lEO = value;
+    this._renderGroups();
+    this._syncToolbar();
+  }
+
+  _setF2lLayout(value) {
+    if (!['stage', 'mirror'].includes(value) || value === this.f2lLayout) return;
+    this.f2lLayout = value;
+    this._renderGroups();
+    this._syncToolbar();
   }
 
   _setPllMode(mode) {
@@ -527,6 +577,18 @@ export class AlgorithmsView {
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
+    const onF2l = this.stage === 'f2l';
+    if (this.f2lContextEl) this.f2lContextEl.hidden = !onF2l;
+    for (const btn of this.f2lEOButtons) {
+      const active = btn.dataset.f2lEo === this.f2lEO;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    for (const btn of this.f2lLayoutButtons) {
+      const active = btn.dataset.f2lLayout === this.f2lLayout;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
     const onPll = this.stage === 'pll';
     if (this.pllContextEl) this.pllContextEl.hidden = !onPll;
     if (this.pllModesEl) {
@@ -642,48 +704,124 @@ export class AlgorithmsView {
     const learnedSet = new Set(this.progress.learned[this.stage] || []);
     const query = normalizeQuery(this.query);
     this._renderedQueryKey = query;
-    const filtering = this.filter !== 'all';
-    const forceOpen = Boolean(query) || filtering;
+    const isF2l = this.stage === 'f2l';
+    const eoFilter = isF2l ? this.f2lEO : 'all';
+    const mirrorLayout = isF2l && this.f2lLayout === 'mirror';
+    const filtering = this.filter !== 'all' || eoFilter !== 'all';
+    const forceOpen = Boolean(query) || filtering || mirrorLayout;
     const pllOpts = this.stage === 'pll'
       ? { pllMode: this.preferences.pllIconMode, palette: this._libraryPalette() }
       : {};
     let visible = 0;
     const parts = [];
-
-    for (const group of stageData.groups) {
-      const allCases = stageData.cases.filter((c) => c.group === group.label);
-      const cases = allCases.filter((c) => {
-        const learned = learnedSet.has(c.id);
-        if (this.filter === 'learned' && !learned) return false;
-        if (this.filter === 'to-learn' && learned) return false;
-        if (!query) return true;
-        return caseMatchesQuery(c, query, this._customAlgs(this.stage, c.id));
-      });
-      if (!cases.length) continue;
-      visible += cases.length;
-      const key = `${this.stage}:${group.label}`;
+    const matches = (c) => {
+      const learned = learnedSet.has(c.id);
+      if (this.filter === 'learned' && !learned) return false;
+      if (this.filter === 'to-learn' && learned) return false;
+      if (eoFilter !== 'all' && c.eo !== eoFilter) return false;
+      if (!query) return true;
+      return caseMatchesQuery(c, query, this._customAlgs(this.stage, c.id));
+    };
+    const cardsFor = (cases) => cases.map((c) => CaseCard(this.stage, c, {
+      learned: learnedSet.has(c.id),
+      customAlgs: this._customAlgs(this.stage, c.id),
+      hoverPreview: this._hoverPreviewForCurrentStage(),
+      ...pllOpts,
+    })).join('');
+    const sectionHtml = ({ key, label, cue, allCount, learnedCount, countLabel, gridHtml, gridClass = 'alg-grid' }) => {
       const collapsed = !forceOpen && this.collapsed.has(key);
-      const learnedCount = allCases.filter((c) => learnedSet.has(c.id)).length;
-      const complete = allCases.length > 0 && learnedCount === allCases.length;
-      const countLabel = cases.length === allCases.length ? String(allCases.length) : `${cases.length} / ${allCases.length}`;
-      const cards = cases.map((c) => CaseCard(this.stage, c, {
-        learned: learnedSet.has(c.id),
-        customAlgs: this._customAlgs(this.stage, c.id),
-        hoverPreview: this._hoverPreviewForCurrentStage(),
-        ...pllOpts,
-      })).join('');
-      parts.push(`<section class="alg-cat${collapsed ? ' is-collapsed' : ''}" data-group-key="${escapeHtml(key)}">
+      const complete = allCount > 0 && learnedCount === allCount;
+      return `<section class="alg-cat${collapsed ? ' is-collapsed' : ''}" data-group-key="${escapeHtml(key)}">
         <button class="alg-cat-toggle" type="button" data-group-toggle="${escapeHtml(key)}" aria-expanded="${collapsed ? 'false' : 'true'}">
           ${CHEVRON}
-          <span class="alg-cat-name">${escapeHtml(group.label)}</span>
-          <span class="alg-cat-count">${countLabel}</span>
-          <span class="alg-cat-learned${complete ? ' is-complete' : ''}">${complete ? '<span class="alg-cat-check" aria-hidden="true">✓</span>' : ''}${learnedCount} / ${allCases.length} learned</span>
+          <span class="alg-cat-name">${escapeHtml(label)}</span>
+          <span class="alg-cat-count">${escapeHtml(String(countLabel))}</span>
+          <span class="alg-cat-learned${complete ? ' is-complete' : ''}">${complete ? '<span class="alg-cat-check" aria-hidden="true">✓</span>' : ''}${learnedCount} / ${allCount} learned</span>
         </button>
         <div class="alg-cat-body"${collapsed ? ' hidden' : ''}>
-          <p class="alg-cat-cue">${escapeHtml(group.cue || '')}</p>
-          <div class="alg-grid">${cards}</div>
+          <p class="alg-cat-cue">${escapeHtml(cue || '')}</p>
+          <div class="${escapeHtml(gridClass)}">${gridHtml}</div>
         </div>
-      </section>`);
+      </section>`;
+    };
+
+    if (mirrorLayout) {
+      const byId = new Map(stageData.cases.map((c) => [c.id, c]));
+      const seen = new Set();
+      const pairs = [];
+      for (const c of stageData.cases) {
+        if (seen.has(c.id)) continue;
+        const mirrorId = c.mirrorOf;
+        if (!mirrorId || mirrorId === c.id) {
+          seen.add(c.id);
+          continue;
+        }
+        const mate = byId.get(mirrorId);
+        if (!mate) {
+          seen.add(c.id);
+          continue;
+        }
+        seen.add(c.id);
+        seen.add(mate.id);
+        pairs.push([c, mate]);
+      }
+      const symmetric = stageData.cases.filter((c) => c.mirrorOf === c.id);
+      const pairAll = pairs.flat();
+      const pairCards = [];
+      let visiblePairs = 0;
+      for (const pair of pairs) {
+        const matched = pair.filter(matches);
+        if (!matched.length) continue;
+        visible += matched.length;
+        visiblePairs += 1;
+        pairCards.push(`<div class="f2l-mirror-pair" data-mirror-pair="${escapeHtml(pair.map((c) => c.id).join('|'))}">${cardsFor(matched)}</div>`);
+      }
+      if (pairCards.length) {
+        const pairLearned = pairAll.filter((c) => learnedSet.has(c.id)).length;
+        parts.push(sectionHtml({
+          key: `${this.stage}:Mirror pairs`,
+          label: 'Mirror pairs',
+          cue: 'Each case sits beside its FR-diagonal mirror. Open a case to jump to its twin from the detail view.',
+          allCount: pairAll.length,
+          learnedCount: pairLearned,
+          countLabel: visiblePairs === pairs.length ? `${pairs.length} pairs` : `${visiblePairs} / ${pairs.length} pairs`,
+          gridHtml: pairCards.join(''),
+          gridClass: 'f2l-mirror-grid',
+        }));
+      }
+      const selfMatched = symmetric.filter(matches);
+      if (selfMatched.length) {
+        visible += selfMatched.length;
+        const selfLearned = symmetric.filter((c) => learnedSet.has(c.id)).length;
+        parts.push(sectionHtml({
+          key: `${this.stage}:Self-symmetric`,
+          label: 'Self-symmetric',
+          cue: 'These three cases mirror onto themselves.',
+          allCount: symmetric.length,
+          learnedCount: selfLearned,
+          countLabel: selfMatched.length === symmetric.length ? String(symmetric.length) : `${selfMatched.length} / ${symmetric.length}`,
+          gridHtml: cardsFor(selfMatched),
+        }));
+      }
+    } else {
+      for (const group of stageData.groups) {
+        const allCases = stageData.cases.filter((c) => c.group === group.label);
+        const cases = allCases.filter(matches);
+        if (!cases.length) continue;
+        visible += cases.length;
+        const key = `${this.stage}:${group.label}`;
+        const learnedCount = allCases.filter((c) => learnedSet.has(c.id)).length;
+        const countLabel = cases.length === allCases.length ? String(allCases.length) : `${cases.length} / ${allCases.length}`;
+        parts.push(sectionHtml({
+          key,
+          label: group.label,
+          cue: group.cue,
+          allCount: allCases.length,
+          learnedCount,
+          countLabel,
+          gridHtml: cardsFor(cases),
+        }));
+      }
     }
 
     this.groupsEl.innerHTML = parts.join('');
@@ -703,6 +841,8 @@ export class AlgorithmsView {
         detail = `No ${stageData.label} cases are marked as learned yet.`;
       } else if (this.filter === 'to-learn') {
         detail = `Every ${stageData.label} case is already marked as learned.`;
+      } else if (isF2l && eoFilter !== 'all') {
+        detail = `No F2L cases match the ${eoFilter === 'good' ? 'Good' : 'Bad'} EO filter.`;
       }
       this.emptyDetailEl.textContent = detail;
     }
@@ -732,8 +872,12 @@ export class AlgorithmsView {
     this._closeLegend();
     this.hoverPreview?.hideNow();
     this.tooltips?.hideNow?.();
-    this._openedCase = { stage, id };
     this._savedScroll = this.container.scrollTop || 0;
+    this._mountFollow(stage, stageData, item, id);
+  }
+
+  _mountFollow(stage, stageData, item, id) {
+    this._openedCase = { stage, id };
     this.libEl.hidden = true;
     this.followHost.hidden = false;
     this.container.scrollTop = 0;
@@ -747,6 +891,7 @@ export class AlgorithmsView {
       customization: this.customization,
       accentColor: this.accentColor,
       onBack: () => this.closeFollow(),
+      onOpenCase: (targetStage, targetId) => this._switchFollowCase(targetStage, targetId),
       isLearned: () => this._isLearned(stage, id),
       setLearned: (learned) => this.setLearned(stage, id, learned),
       getCustomAlgs: () => this._customAlgs(stage, id),
@@ -755,6 +900,22 @@ export class AlgorithmsView {
       isHighlighted: () => this.getHighlight(),
       setHighlighted: (on) => this.setHighlight(on),
     });
+  }
+
+  // Mirror-jump inside FollowAlongView: replace the detail in place while
+  // keeping the library scroll position saved for the eventual Back click.
+  _switchFollowCase(stage, id) {
+    const stageData = LIBRARY_STAGE_BY_KEY[stage];
+    const item = stageData && stageData.cases.find((c) => c.id === id);
+    if (!item || !this.follow) return;
+    const prev = this.follow;
+    this.follow = null;
+    if (prev) {
+      try { prev.destroy(); } catch (err) { console.warn('Could not switch follow-along cleanly:', err); }
+    }
+    this.followHost.innerHTML = '';
+    this.tooltips?.hideNow?.();
+    this._mountFollow(stage, stageData, item, id);
   }
 
   closeFollow() {
@@ -776,13 +937,20 @@ export class AlgorithmsView {
     this._renderLibrary();
     if (this.active && restore) {
       this.container.scrollTop = this._savedScroll;
-      requestAnimationFrame(() => {
-        if (!this.active || this.follow) return;
-        this._positionTabIndicator();
+      // Focus right away (the restored library is already in the DOM) and
+      // again on the next frame so a deferred focus-fixup from removing the
+      // follow view cannot leave focus on <body>.
+      const focusOpened = () => {
         if (!opened) return;
         const cards = [...this.libEl.querySelectorAll('.case-card')];
         const target = cards.find((el) => (el.dataset.stage || this.stage) === opened.stage && el.dataset.caseId === opened.id);
         if (target && typeof target.focus === 'function') target.focus({ preventScroll: true });
+      };
+      focusOpened();
+      requestAnimationFrame(() => {
+        if (!this.active || this.follow) return;
+        this._positionTabIndicator();
+        focusOpened();
       });
     }
   }
