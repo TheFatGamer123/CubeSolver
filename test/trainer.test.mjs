@@ -978,7 +978,8 @@ function crossEdgesDSolved(cube) {
   // View wiring: Trainer visible text uses the display frame, while stored
   // entries/reps, replay animation moves and Solver handoff stay raw.
   const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const viewJs = fs.readFileSync(path.join(rootDir, 'src', 'features', 'trainer', 'TrainerView.js'), 'utf8');
+  const viewJs = fs.readFileSync(path.join(rootDir, 'src', 'features', 'trainer', 'TrainerView.js'), 'utf8')
+    .replace(/\r\n?/g, '\n');
   ok(viewJs.includes("import {\n  displayAlgText, displayMove, displaySlot, displayText,\n} from '../../app/display.js';"),
     'TrainerView imports display-frame helpers');
   const sliceFn = (start, end) => {
