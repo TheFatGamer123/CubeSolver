@@ -1,7 +1,4 @@
-Cross-only Trainer mode and workspace polish:
+Fix Trainer white-cross orientation:
 
-- Trainer's Cross tab now defaults to Cross only: short scrambles target just the cross, the 3D cube and replay mask everything except the cross edges and centers, and an orientation hint shows the starting top/front colors. Toggle it off for a full-cube scramble; the choice is saved.
-- Cross + Pair 1 summaries show boundary-merge information when the pair insert joins the cross solution, and the cross-distance minimum-moves label is clearer.
-- Settings now disable or explain controls that don't apply, with live cube and timer previews.
-- Solver, Timer, Trainer and Algorithms views have clearer spacing, contrast, tooltips, filters and transport controls across light and dark themes.
-- F2L cards use a uniform layout with recognition tags and a learned-progress tooltip; PLL legend and card contrast are improved.
+- White-cross scrambles and solutions now display in the same yellow-top / green-front orientation shown by the 3D cube, so the scramble can be performed exactly as displayed and the move labels match what turns on screen (for example `D'` instead of `U'`).
+- Cross + 1 pair slots and the "Pair after cross" landing position follow the same rolled orientation, and Copy, session history, rep details and 3D replay labels all match. Solver still receives the standard scramble when opened from Trainer. Yellow-cross notation and F2L drills are unchanged.
