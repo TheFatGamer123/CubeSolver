@@ -142,6 +142,8 @@
   white-space: nowrap;
 }
 .trainer-info-pill.is-warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+.trainer-info-pill.is-eo-good { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
+.trainer-info-pill.is-eo-bad { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 36%, transparent); background: color-mix(in srgb, var(--warn) 10%, transparent); }
 .trainer-info-pill.trainer-orientation-hint { color: var(--muted); font-weight: 550; }
 
 /* ----------------------------------------------------------- config bar */
@@ -966,6 +968,21 @@
 .trainer-fact-text { font-size: 12.5px; line-height: 1.45; color: var(--text-soft); }
 .trainer-fact-sub { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .trainer-fact-note { font-size: 12px; line-height: 1.5; color: var(--warn); }
+.trainer-mirror-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px dashed var(--border);
+  background: var(--inset);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.trainer-mirror-jump { height: 26px; padding: 0 10px; border-radius: 999px; }
+.trainer-alt-meta.is-warn { color: var(--warn); }
 
 .trainer-alg-moves {
   padding: 9px 11px;
@@ -1253,6 +1270,8 @@
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 13%, transparent);
 }
+.trainer-case-tag.is-eo-good { color: var(--accent); background: var(--accent-soft); }
+.trainer-case-tag.is-eo-bad { color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
 
 /* ---------------------------------------------------------- modal overlays */
 .trainer-overlay-host { position: relative; z-index: 95; }
@@ -1405,6 +1424,19 @@
 .trainer-selector-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .trainer-selector-name { font-size: 12.5px; font-weight: 600; color: var(--text); }
 .trainer-selector-name .trainer-selector-id { color: var(--text-soft); font-weight: 650; margin-right: 6px; }
+.trainer-eo-tag, .trainer-mirror-tag {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.trainer-eo-tag.is-good { color: var(--accent); }
+.trainer-eo-tag.is-bad { color: var(--warn); }
+.trainer-mirror-tag { color: var(--muted); font-weight: 600; letter-spacing: 0.02em; }
 .trainer-selector-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .trainer-selector-side { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px; }
 .trainer-selector-stats { font-family: var(--mono); font-size: 10.5px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }

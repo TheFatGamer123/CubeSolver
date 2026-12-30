@@ -21,6 +21,7 @@ const CROSS_COLORS_SINGLE = ['white', 'yellow'];
 const PAIR_TARGETS = ['auto', 'random', 'UF', 'UR', 'UB', 'UL', 'FR', 'FL', 'BL', 'BR'];
 const F2L_FILTERS = ['all', 'learned', 'toLearn', 'weakest'];
 const F2L_GROUPS = ['all', 'Basic Inserts', 'Same Color Top', 'Opposite Color Top', 'Trapped Corner', 'Trapped Edge'];
+const F2L_EOS = ['all', 'good', 'bad'];
 const DRILL_ORDERS = ['random', 'weighted', 'recap'];
 const DISPLAY_MODES = ['3d', 'scramble', 'both'];
 const F2L_SLOTS = ['FR', 'FL', 'BR', 'BL', 'random'];
@@ -49,6 +50,7 @@ export const DEFAULT_TRAINER_SETTINGS = Object.freeze({
   f2l: Object.freeze({
     filter: 'all',
     group: 'all',
+    eo: 'all',
     selectedCaseIds: F2L_CASE_IDS,
     drillOrder: 'random',
     displayMode: 'both',
@@ -154,6 +156,7 @@ function cleanF2LSettings(raw, fallback) {
   return {
     filter: cleanEnum(src.filter, F2L_FILTERS, fallback.filter),
     group: cleanEnum(src.group, F2L_GROUPS, fallback.group),
+    eo: cleanEnum(src.eo, F2L_EOS, fallback.eo),
     selectedCaseIds: selected,
     drillOrder: cleanEnum(src.drillOrder, DRILL_ORDERS, fallback.drillOrder),
     displayMode: cleanEnum(src.displayMode, DISPLAY_MODES, fallback.displayMode),

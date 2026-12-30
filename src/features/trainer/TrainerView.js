@@ -36,7 +36,7 @@ import {
   pairBadgeFor, buildF2LDrill, activeF2LCaseIds, f2lSelectorRows, weakestCaseIds,
   pickRandomCaseId, pickWeightedCaseId, nextRecapCase, computeModeStats,
   computeBlindAccuracy, computeDepthBreakdown, buildF2LCaseTable, sortF2LCaseRows,
-  makeTrainerRep, formatAlg, replayTokenState,
+  makeTrainerRep, formatAlg, replayTokenState, f2lCaseSummary,
 } from './trainerEngine.js';
 import './trainer.css';
 
@@ -70,6 +70,7 @@ const F2L_FILTER_DEFAULTS = { preAuf: 'none', rotateY: 'none', crossColor: 'whit
 const F2L_PRE_AUF_OPTIONS = [['none', 'None'], ['random', 'Random'], ['U', 'U'], ["U'", "U'"], ['U2', 'U2']];
 const F2L_ROTATE_OPTIONS = [['none', 'None'], ['random', 'Random'], ['y', 'y'], ["y'", "y'"], ['y2', 'y2']];
 const F2L_FILTER_OPTIONS = [['all', 'All'], ['learned', 'Learned'], ['toLearn', 'To learn'], ['weakest', 'Weakest 5']];
+const F2L_EO_OPTIONS = [['all', 'All EO'], ['good', 'Good EO'], ['bad', 'Bad EO']];
 
 function isEditableTarget(target) {
   if (!target) return false;
@@ -436,10 +437,11 @@ export class TrainerView {
             <div>
               <div class="timer-modal-eyebrow">F2L drill pool</div>
               <div class="trainer-selector-title" id="trainer-selector-title">Choose cases to drill</div>
-              <div class="trainer-selector-sub">Filters and subgroup pills narrow the list; checkboxes pick individual cases. Learned progress stays in sync with the Algorithm Library.</div>
+              <div class="trainer-selector-sub">Filters, edge orientation and subgroup pills narrow the list; checkboxes pick individual cases. Learned progress stays in sync with the Algorithm Library.</div>
             </div>
           </div>
           <div class="trainer-filter-chips" data-selector-filters></div>
+          <div class="trainer-filter-chips trainer-eo-chips" data-selector-eo></div>
           <div class="trainer-group-pills" data-selector-groups></div>
           <div class="trainer-selector-tools">
             <div class="trainer-selector-tools-group">
@@ -465,6 +467,7 @@ export class TrainerView {
     this.selectorEl = q('[data-selector-backdrop]');
     this.selectorCard = q('[data-selector-card]');
     this.selectorFiltersEl = q('[data-selector-filters]');
+    this.selectorEoEl = q('[data-selector-eo]');
     this.selectorGroupsEl = q('[data-selector-groups]');
     this.selectorListEl = q('[data-selector-list]');
     this.selectorWarningEl = q('[data-selector-warning]');
@@ -559,6 +562,12 @@ export class TrainerView {
       const filterBtn = e.target.closest('[data-selector-filter]');
       if (filterBtn) {
         this._patchF2L({ filter: filterBtn.dataset.selectorFilter }, true);
+        this._renderSelector();
+        return;
+      }
+      const eoBtn = e.target.closest('[data-selector-eo]');
+      if (eoBtn) {
+        this._patchF2L({ eo: eoBtn.dataset.selectorEo }, true);
         this._renderSelector();
         return;
       }
@@ -1327,6 +1336,7 @@ export class TrainerView {
       case 'play-route': this._togglePlayRoute(el); break;
       case 'open-solver': this._openCurrentInSolver(); break;
       case 'open-follow': this._openFollowAlong(el?.dataset.caseId || this._currentEntry()?.caseId || null); break;
+      case 'mirror-case': this._jumpToMirrorCase(el?.dataset.mirrorCase || null); break;
       case 'toggle-learned': this._toggleLearned(el?.dataset.caseId || this._currentEntry()?.caseId || null); break;
       case 'sort-case': this._toggleCaseSort(el?.dataset.sortKey || 'id'); break;
       case 'drill-slowest': this._drillSlowestFive(); break;
@@ -1441,6 +1451,7 @@ export class TrainerView {
       caseStats: this.store.modes.f2l.caseStats || {},
       filter: f.filter,
       group: f.group,
+      eo: f.eo,
     });
     this._f2lPoolSig = pool.join(',');
     return pool;
@@ -2431,6 +2442,15 @@ export class TrainerView {
       bits.push(`<span class="trainer-info-pill">${escapeHtml(F2L_SLOT_LABELS[drill.slot] || drill.slot)}</span>`);
       if (drill.rotateY && drill.rotateY !== 'none') bits.push(`<span class="trainer-info-pill">Rotation ${escapeHtml(drill.rotateY)}</span>`);
       if (drill.preAuf && drill.preAuf !== 'none') bits.push(`<span class="trainer-info-pill">Pre-AUF ${escapeHtml(drill.preAuf)}</span>`);
+      if (drill.eo) {
+        const eoText = drill.eoText || (drill.eo === 'good' ? 'Good EO' : 'Bad EO');
+        const eoClass = drill.eo === 'good' ? ' is-eo-good' : ' is-eo-bad';
+        const eoTip = drill.eoDiffers
+          ? `Live edge orientation; this case is ${drill.caseEo === 'good' ? 'Good' : 'Bad'} EO in the FR frame`
+          : 'Edge orientation of the pair for this drill';
+        bits.push(`<span class="trainer-info-pill${eoClass}" data-eo="${escapeHtml(drill.eo)}" data-tooltip="${escapeHtml(eoTip)}">${escapeHtml(eoText)}</span>`);
+      }
+      if (drill.bNote) bits.push(`<span class="trainer-info-pill is-warn" data-b-note data-tooltip="Back-slot mirrors can require B moves; keep to the back slot or expect a regrip">${escapeHtml(drill.bNote)}</span>`);
       if (entry.recap) bits.push(`<span class="trainer-info-pill">Recap ${entry.recap.position} / ${entry.recap.total}</span>`);
     }
     if (this.scrambleMetaEl) this.scrambleMetaEl.innerHTML = bits.join('');
@@ -3223,32 +3243,53 @@ export class TrainerView {
     const learned = this._f2lLearnedSet().has(caseId);
     const stats = (this.store.modes.f2l.caseStats || {})[caseId] || null;
     const parts = [];
+    const mirrorLabel = drill.selfSymmetric ? '' : (f2lCaseSummary(drill.mirrorOf)?.label || drill.mirrorOf || '');
+    const mirrorControl = drill.selfSymmetric
+      ? '<span class="trainer-mirror-chip" data-self-symmetric title="Mirrors onto itself under the FR diagonal mirror">Self-symmetric</span>'
+      : (mirrorLabel
+        ? `<button class="timer-text-btn trainer-mirror-jump" type="button" data-action="mirror-case" data-mirror-case="${escapeHtml(drill.mirrorOf)}" title="Start a drill for the mirror case">Mirror: ${escapeHtml(mirrorLabel)}</button>`
+        : '');
+    const eoPill = drill.eo
+      ? `<span class="trainer-info-pill${drill.eo === 'good' ? ' is-eo-good' : ' is-eo-bad'}" data-eo="${escapeHtml(drill.eo)}">${escapeHtml(drill.eoText || (drill.eo === 'good' ? 'Good EO' : 'Bad EO'))}</span>`
+      : '';
     parts.push(`<div class="trainer-reveal-head"><span class="trainer-reveal-title">${escapeHtml(caseId)} · ${escapeHtml(drill.caseName || caseId)}</span>`
       + (drill.group ? `<span class="trainer-info-pill">${escapeHtml(drill.group)}</span>` : '')
       + (drill.subgroup ? `<span class="trainer-info-pill">${escapeHtml(drill.subgroup)}</span>` : '')
-      + `<span class="trainer-info-pill">${escapeHtml(F2L_SLOT_LABELS[drill.slot] || drill.slot || 'FR')}</span></div>`);
+      + `<span class="trainer-info-pill">${escapeHtml(F2L_SLOT_LABELS[drill.slot] || drill.slot || 'FR')}</span>`
+      + eoPill
+      + mirrorControl
+      + '</div>');
     if (drill.recognition) parts.push(`<div class="trainer-reveal-sub">${escapeHtml(drill.recognition)}</div>`);
     parts.push('<div class="trainer-section-label">Solution from this setup</div>');
     parts.push(`<div class="trainer-alg-moves" data-replay-moves data-replay-key="f2l-${escapeHtml(caseId)}">${moveTokensHtml(drill.solutionText || drill.algText || '')}</div>`);
     if (drill.preAufNote) parts.push(`<div class="trainer-fact-note">${escapeHtml(drill.preAufNote)}</div>`);
     if (drill.slotNote) parts.push(`<div class="trainer-fact-note">${escapeHtml(drill.slotNote)}</div>`);
+    if (drill.bNote) parts.push(`<div class="trainer-fact-note trainer-b-note" data-b-note>${escapeHtml(drill.bNote)}</div>`);
     if (drill.adjusted) {
-      parts.push(`<div class="trainer-section-label">Base algorithm (${escapeHtml(drill.slot)} slot)</div>`);
+      parts.push('<div class="trainer-section-label">Base algorithm (FR slot)</div>');
       parts.push(`<div class="trainer-alg-moves is-sub">${escapeHtml(drill.baseAlgText || '')}</div>`);
+    }
+    if (drill.slotAlgText && drill.slotAlgText !== drill.baseAlgText) {
+      parts.push(`<div class="trainer-section-label">Slot algorithm (${escapeHtml(drill.slot)} slot)</div>`);
+      parts.push(`<div class="trainer-alg-moves is-sub">${escapeHtml(drill.slotAlgText)}</div>`);
     }
     const alts = Array.isArray(drill.alternatives) ? drill.alternatives : [];
     if (alts.length) {
       parts.push('<div class="trainer-section-label">Library algorithms</div>');
       parts.push(alts.map((alt, i) => {
         const label = alt.recommended ? 'Recommended' : (alt.label || `Option ${i + 1}`);
-        const movesText = Array.isArray(alt.moves) ? formatAlg(alt.moves) : String(alt.moves || '');
+        const movesText = typeof alt.slotAlgText === 'string' && alt.slotAlgText
+          ? alt.slotAlgText
+          : (Array.isArray(alt.moves) ? formatAlg(alt.moves) : String(alt.moves || ''));
         const metaBits = [`${alt.moveCount} moves`];
+        if (alt.autoMirrored) metaBits.push('Auto-mirrored');
         if (alt.difficultyLabel) metaBits.push(alt.difficultyLabel);
         if (Array.isArray(alt.triggers) && alt.triggers.length) metaBits.push(alt.triggers.join(' · '));
         return `<div class="trainer-alt-row${alt.recommended ? ' is-recommended' : ''}">`
           + `<span class="trainer-alt-label">${escapeHtml(label)}</span>`
           + `<span class="trainer-alt-moves">${escapeHtml(movesText)}</span>`
           + `<span class="trainer-alt-meta">${escapeHtml(metaBits.join(' · '))}</span>`
+          + (alt.bNote ? `<span class="trainer-alt-meta is-warn">${escapeHtml(alt.bNote)}</span>` : '')
           + (alt.note ? `<span class="trainer-alt-meta">${escapeHtml(alt.note)}</span>` : '')
           + '</div>';
       }).join(''));
@@ -3375,8 +3416,14 @@ export class TrainerView {
       return `<td class="is-num">${escapeHtml(formatMetric(value, decimals))}</td>`;
     };
     const rows = sorted.map((row) => {
+      const eoTag = row.eo === 'good'
+        ? '<span class="trainer-case-tag is-eo-good">Good EO</span>'
+        : (row.eo === 'bad' ? '<span class="trainer-case-tag is-eo-bad">Bad EO</span>' : '');
+      const mirrorNote = row.selfSymmetric
+        ? ' · Self-symmetric'
+        : (row.mirrorOf && row.mirrorOf !== row.id ? ` · Mirror ${row.mirrorOf}` : '');
       return '<tr>'
-        + `<td><div class="trainer-case-name-cell"><span><span class="trainer-case-id">${escapeHtml(row.id)}</span>${row.learned ? '<span class="trainer-case-tag">Learned</span>' : ''}</span><span class="trainer-case-sub">${escapeHtml(row.subgroup || '')}</span></div></td>`
+        + `<td><div class="trainer-case-name-cell"><span><span class="trainer-case-id">${escapeHtml(row.id)}</span>${eoTag}${row.learned ? '<span class="trainer-case-tag">Learned</span>' : ''}</span><span class="trainer-case-sub">${escapeHtml(`${row.subgroup || ''}${mirrorNote}`)}</span></div></td>`
         + `<td>${escapeHtml(row.name || '—')}</td>`
         + `<td>${escapeHtml(row.group || '')}</td>`
         + `<td class="is-num${row.attempts ? '' : ' is-muted'}">${row.attempts}</td>`
@@ -3399,6 +3446,7 @@ export class TrainerView {
       caseStats: this.store.modes.f2l.caseStats || {},
       filter: f.filter,
       group: f.group,
+      eo: f.eo,
     };
   }
 
@@ -3478,6 +3526,24 @@ export class TrainerView {
       const active = f.filter === value;
       return `<button class="trainer-pill${active ? ' is-active' : ''}" type="button" data-selector-filter="${value}" aria-pressed="${active ? 'true' : 'false'}">${escapeHtml(labels[value] || value)}</button>`;
     }).join('');
+    if (this.selectorEoEl) {
+      let goodCount = 0;
+      let badCount = 0;
+      for (const id of F2L_TRAINER_CASE_IDS) {
+        const eo = f2lCaseSummary(id)?.eo;
+        if (eo === 'good') goodCount++;
+        else if (eo === 'bad') badCount++;
+      }
+      const eoLabels = {
+        all: `All EO (${total})`,
+        good: `Good EO (${goodCount})`,
+        bad: `Bad EO (${badCount})`,
+      };
+      this.selectorEoEl.innerHTML = F2L_EO_OPTIONS.map(([value]) => {
+        const active = f.eo === value;
+        return `<button class="trainer-pill${active ? ' is-active' : ''}" type="button" data-selector-eo="${value}" aria-pressed="${active ? 'true' : 'false'}">${escapeHtml(eoLabels[value] || value)}</button>`;
+      }).join('');
+    }
     const groups = [['all', 'All groups'], ...F2L_GROUP_LABELS.map((label) => [label, label])];
     this.selectorGroupsEl.innerHTML = groups.map(([value, label]) => {
       const active = f.group === value;
@@ -3500,10 +3566,16 @@ export class TrainerView {
         const subText = row.name && row.name !== row.id
           ? `${row.subgroup || ''}${row.recognition ? ` — ${row.recognition}` : ''}`
           : `${row.group || ''}${row.recognition ? ` — ${row.recognition}` : ''}`;
+        const eoTag = row.eo === 'good'
+          ? '<span class="trainer-eo-tag is-good">Good EO</span>'
+          : (row.eo === 'bad' ? '<span class="trainer-eo-tag is-bad">Bad EO</span>' : '');
+        const mirrorTag = row.selfSymmetric
+          ? '<span class="trainer-mirror-tag">Self-symmetric</span>'
+          : (row.mirrorOf && row.mirrorOf !== row.id ? `<span class="trainer-mirror-tag">Mirror ${escapeHtml(row.mirrorOf)}</span>` : '');
         return `<label class="trainer-selector-row">`
           + `<input type="checkbox" data-case-id="${escapeHtml(row.id)}"${row.selected ? ' checked' : ''}>`
           + '<span class="trainer-selector-main">'
-          + `<span class="trainer-selector-name"><span class="trainer-selector-id">${escapeHtml(row.id)}</span>${escapeHtml(nameExtra)}</span>`
+          + `<span class="trainer-selector-name"><span class="trainer-selector-id">${escapeHtml(row.id)}</span>${escapeHtml(nameExtra)}${eoTag}${mirrorTag}</span>`
           + `<span class="trainer-selector-sub">${escapeHtml(subText)}</span>`
           + '</span>'
           + '<span class="trainer-selector-side">'
@@ -3523,7 +3595,7 @@ export class TrainerView {
       const warn = count === 0;
       this.selectorWarningEl.hidden = !warn;
       this.selectorWarningEl.textContent = warn
-        ? 'No cases active — the drill is paused until at least one case is selected with the current filter and group.'
+        ? 'No cases active — the drill is paused until at least one case is selected with the current filter, EO and group.'
         : '';
     }
   }
@@ -3560,7 +3632,8 @@ export class TrainerView {
 
   _drillSlowestFive() {
     if (!this.hydrated || this.destroyed) return;
-    const ids = weakestCaseIds(this.store.modes.f2l.caseStats || {}, this._f2lLearnedSet(), 'all', 5);
+    const eo = this.store.settings.f2l.eo;
+    const ids = weakestCaseIds(this.store.modes.f2l.caseStats || {}, this._f2lLearnedSet(), 'all', 5, eo);
     this._patchF2L({ filter: 'weakest', group: 'all', selectedCaseIds: ids }, true);
     if (this.selectorOpen) this._closeSelector();
     this._setStatus(`Drilling the 5 weakest F2L cases: ${ids.join(', ')}.`, 'info', 2400);
@@ -3843,6 +3916,56 @@ export class TrainerView {
     } catch (err) {
       console.warn('Could not open Follow-Along:', err);
     }
+  }
+
+  _jumpToMirrorCase(caseId) {
+    const id = caseId ? String(caseId) : '';
+    if (!this.hydrated || this.destroyed || this.mode !== 'f2l') return;
+    if (!F2L_TRAINER_CASE_IDS.includes(id)) return;
+    const st = this.engine.state;
+    if (st !== S.IDLE && st !== S.STOPPED) {
+      this._setStatus('Finish or cancel the current attempt before switching to the mirror case.', 'warn', 1900);
+      return;
+    }
+    const settings = this.store.settings.f2l;
+    let drill;
+    try {
+      drill = buildF2LDrill({
+        caseId: id,
+        crossColor: settings.crossColor,
+        slot: settings.slot,
+        preAuf: settings.preAuf,
+        rotateY: settings.rotateY,
+        rng: Math.random,
+      });
+    } catch (err) {
+      console.warn('Mirror drill setup failed:', err);
+      this._setStatus('Could not prepare the mirror drill.', 'warn', 1900);
+      return;
+    }
+    if (this.replay) this._stopReplay(false);
+    this.queues.f2l = [];
+    this.current.f2l = {
+      mode: 'f2l',
+      caseId: id,
+      drill,
+      scramble: drill.scrambleText,
+      crossColor: drill.crossColor,
+      optimalDepth: 0,
+      targetDepth: null,
+      repId: null,
+      revealed: false,
+      recap: null,
+      analysis: null,
+      plan: null,
+      planning: false,
+      planError: '',
+      targetPair: 'auto',
+    };
+    this._lastF2LCaseId = id;
+    this._fillF2LQueue();
+    this._onCurrentChanged();
+    this._setStatus(`Mirror drill: ${id}.`, 'info', 1800);
   }
 
   _openSolverWith(scramble) {

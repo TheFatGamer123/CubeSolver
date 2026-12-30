@@ -68,6 +68,7 @@ function fresh(label) {
   eq(d.f2l.hideCaseName, true, 'default hide case name ON');
   eq(d.f2l.maskPieces, false, 'default masking off');
   eq(d.f2l.displayMode, 'both', 'default display mode both');
+  eq(d.f2l.eo, 'all', 'default F2L EO filter all');
   eq(d.f2l.drillOrder, 'random', 'default drill order random');
   eq(d.f2l.selectedCaseIds, F2L_CASE_IDS, 'all 41 cases selected by default');
   eq(DEFAULT_TRAINER_SETTINGS.f2l.selectedCaseIds.length, 41, 'default constant keeps 41 IDs');
@@ -101,7 +102,7 @@ function fresh(label) {
       targetPair: 'BR', highlightPair: true,
     },
     f2l: {
-      filter: 'weakest', group: 'Trapped Corner', selectedCaseIds: ['F2L 3', 'F2L 1', 'F2L 3', 'bogus', 7, 'F2L 42'],
+      filter: 'weakest', group: 'Trapped Corner', eo: 'good', selectedCaseIds: ['F2L 3', 'F2L 1', 'F2L 3', 'bogus', 7, 'F2L 42'],
       drillOrder: 'recap', displayMode: '3d', slot: 'random', preAuf: 'random', rotateY: 'y2',
       crossColor: 'yellow', hideCaseName: false, maskPieces: true,
     },
@@ -117,7 +118,7 @@ function fresh(label) {
       targetPair: 'BR', highlightPair: true,
     },
     f2l: {
-      filter: 'weakest', group: 'Trapped Corner', selectedCaseIds: ['F2L 3', 'F2L 1'],
+      filter: 'weakest', group: 'Trapped Corner', eo: 'good', selectedCaseIds: ['F2L 3', 'F2L 1'],
       drillOrder: 'recap', displayMode: '3d', slot: 'random', preAuf: 'random', rotateY: 'y2',
       crossColor: 'yellow', hideCaseName: false, maskPieces: true,
     },
@@ -129,7 +130,7 @@ function fresh(label) {
     cross: { depthMode: 'impossible', exactDepth: 99, color: 'purple', blind: 'yes', showCube: 0 },
     crossPlus1: { targetPair: 'XX', exactDepth: -4, color: 'red', highlightPair: 1 },
     f2l: {
-      filter: 'everything', group: 'Nope', selectedCaseIds: 'all', drillOrder: 'sequential',
+      filter: 'everything', group: 'Nope', eo: 'maybe', selectedCaseIds: 'all', drillOrder: 'sequential',
       displayMode: 'video', slot: 'FRONT', preAuf: 'x', rotateY: 'x2', crossColor: 'dual',
       hideCaseName: undefined, maskPieces: 0,
     },
@@ -150,6 +151,7 @@ function fresh(label) {
   eq(bad.crossPlus1.highlightPair, true, 'boolean coercion for highlightPair');
   eq(bad.f2l.filter, 'all', 'invalid filter falls back');
   eq(bad.f2l.group, 'all', 'invalid group falls back');
+  eq(bad.f2l.eo, 'all', 'invalid EO filter falls back');
   eq(bad.f2l.selectedCaseIds.length, 41, 'non-array selection falls back to all cases');
   eq(bad.f2l.drillOrder, 'random', 'invalid drill order falls back');
   eq(bad.f2l.displayMode, 'both', 'invalid display mode falls back');
@@ -163,6 +165,8 @@ function fresh(label) {
 
   const emptySelection = sanitizeTrainerSettings({ f2l: { selectedCaseIds: [] } });
   eq(emptySelection.f2l.selectedCaseIds, [], 'explicit empty case selection survives (0 active cases)');
+  eq(sanitizeTrainerSettings({ f2l: { eo: 'bad' } }).f2l.eo, 'bad', 'valid EO filter survives');
+  eq(sanitizeTrainerSettings({ f2l: { eo: 'good' } }).f2l.eo, 'good', 'good EO filter survives');
   eq(sanitizeTrainerSettings({ cross: { exactDepth: 'NaN' } }).cross.exactDepth, 5, 'non-numeric exactDepth falls back');
 }
 

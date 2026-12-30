@@ -26,6 +26,7 @@ import {
 } from '../src/features/trainer/trainerEngine.js';
 import { trimmedAverage, meanOf, bestSingle } from '../src/features/timer/timerEngine.js';
 import { F2L_GROUPS } from '../src/features/algorithms/data/index.js';
+import { resolveSlotAlg, classifyF2LEO, isOuterBMove, eoPillText } from '../src/features/algorithms/f2lTools.js';
 
 let checks = 0;
 function ok(cond, label) {
@@ -514,8 +515,22 @@ function crossEdgesDSolved(cube) {
   eq(f2lCaseById('F2L 0'), null, 'unknown case ID lookup returns null');
   eq(f2lCaseSummary('F2L 1').label, 'F2L 1', 'case label is the plain ID/name');
   eq(f2lCaseSummary('F2L 1').group, 'Basic Inserts', 'case group from library');
+  eq(f2lCaseSummary('F2L 1').eo, 'good', 'case summary exposes EO');
+  eq(f2lCaseSummary('F2L 1').mirrorOf, 'F2L 2', 'case summary exposes mirror partner');
+  eq(f2lCaseSummary('F2L 1').selfSymmetric, false, 'paired case is not self-symmetric');
+  eq(f2lCaseSummary('F2L 31').mirrorOf, 'F2L 31', 'self-symmetric case mirrors onto itself');
+  eq(f2lCaseSummary('F2L 31').selfSymmetric, true, 'self-symmetric flag');
   ok(f2lAlgorithmsForCase('F2L 22').length >= 2, 'multiple algorithms exposed for F2L 22');
   ok(f2lAlgorithmsForCase('F2L 1').some((a) => a.recommended), 'recommended flag on algorithms');
+  const altDefault = f2lAlgorithmsForCase('F2L 22')[0];
+  eq(altDefault.slotAlgText, formatAlg(parseAlg(altDefault.moves)), 'FR algs keep library moves in slot text');
+  eq(altDefault.algSource, 'original', 'FR algs use the original source');
+  eq(altDefault.autoMirrored, false, 'FR algs are not mirrored');
+  const altBr = f2lAlgorithmsForCase('F2L 2', { slot: 'BR', rotateY: 'none' });
+  ok(altBr.length > 0 && altBr.every((a) => a.autoMirrored && a.algSource === 'transform'), 'BR alts auto-mirror');
+  ok(altBr.some((a) => a.containsB && a.mirrorContainsB && a.bNote === 'Mirror contains B moves'), 'BR alts flag B moves');
+  const altRot = f2lAlgorithmsForCase('F2L 1', { slot: 'FR', rotateY: 'y' });
+  ok(altRot.every((a) => a.containsB && a.mirrorContainsB === false && a.bNote === 'Rotation adds B moves'), 'y rotation flags added B moves');
   eq(f2lAlgorithmsForCase('nope'), [], 'unknown case has no algorithms');
 }
 
@@ -530,8 +545,14 @@ function crossEdgesDSolved(cube) {
         for (const rotateY of ['none', 'y', "y'", 'y2']) {
           const drill = buildF2LDrill({ caseId, slot, preAuf, rotateY, crossColor: 'white' });
           tested++;
+          const item = f2lCaseById(caseId);
           const kEff = (SLOT_ROTATION_K[slot] + ROTATE_Y_TO_K[rotateY]) % 4;
+          const kRot = ROTATE_Y_TO_K[rotateY];
+          const baseMoves = parseAlg(drill.baseAlgText);
+          const slotResolved = resolveSlotAlg(item, slot, baseMoves);
+          const expectedAlg = relabelMovesForY(slotResolved.moves, kRot);
           eq(drill.kEff, kEff, 'effective rotation k');
+          eq(drill.kRot, kRot, 'rotation k recorded');
           eq(drill.effectiveSlot, slotAfterYRotation(kEff), 'effective slot from rotation');
           eq(drill.kSlot ?? SLOT_ROTATION_K[slot], SLOT_ROTATION_K[slot], 'slot rotation component');
           eq(drill.slot, slot, 'requested slot recorded');
@@ -541,8 +562,23 @@ function crossEdgesDSolved(cube) {
           eq(drill.caseId, caseId, 'case ID recorded');
           eq(drill.caseName, `F2L ${drill.caseNumber}`, 'case name recorded');
 
-          // Scramble = inverse of the relabeled algorithm, then pre-AUF.
-          eq(drill.algMoves, relabelMovesForY(parseAlg(drill.baseAlgText), kEff), 'relabeled algorithm moves');
+          // Scramble = inverse of the verified slot transform + rotation, then pre-AUF.
+          eq(drill.baseAlgMoves, baseMoves, 'base FR algorithm moves recorded');
+          eq(drill.baseAlgText, formatAlg(baseMoves), 'base FR algorithm text');
+          eq(drill.slotAlgMoves, slotResolved.moves, 'slot algorithm moves');
+          eq(drill.slotAlgText, formatAlg(slotResolved.moves), 'slot algorithm text');
+          eq(drill.algSource, slotResolved.source, 'slot algorithm source');
+          eq(drill.autoMirrored, slotResolved.autoMirrored, 'auto-mirrored flag');
+          eq(drill.algMoves, expectedAlg, 'slot transform + rotation moves');
+          eq(drill.algText, formatAlg(expectedAlg), 'algorithm text formatted');
+          eq(drill.containsB, expectedAlg.some(isOuterBMove), 'B-move flag matches transformed algorithm');
+          eq(drill.mirrorContainsB, Boolean(slotResolved.bMoveFlag), 'mirror B-move flag');
+          const expectedBNote = slotResolved.bMoveFlag
+            ? 'Mirror contains B moves'
+            : ((kRot !== 0 && drill.containsB && !slotResolved.containsB) ? 'Rotation adds B moves' : '');
+          eq(drill.bNote, expectedBNote, 'B-move note matches transform');
+          eq(drill.mirrorOf, item.mirrorOf || item.id, 'mirror partner recorded');
+          eq(drill.selfSymmetric, (item.mirrorOf || item.id) === caseId, 'self-symmetric flag matches mirror partner');
           const preMoves = preAuf === 'none' ? [] : parseAlg(preAuf);
           eq(drill.scrambleMoves, [...invertAlg(drill.algMoves), ...preMoves], 'scramble built from inverse alg + pre-AUF');
           eq(drill.solutionMoves, [...invertAlg(preMoves), ...drill.algMoves], 'solution undoes pre-AUF then runs alg');
@@ -561,22 +597,55 @@ function crossEdgesDSolved(cube) {
           eq(drill.states[0], start.toFacelets().join(''), 'first replay state is the scramble');
           eq(drill.states[drill.states.length - 1], solvedFacelets, 'last replay state is solved');
           eq(drill.startFacelets, drill.states[0], 'startFacelets alias');
+          const liveEo = classifyF2LEO(start).eo;
+          eq(drill.eo, liveEo, 'live EO computed from drill start');
+          eq(drill.caseEo, item.eo, 'case EO recorded from library');
+          eq(drill.eoDiffers, liveEo !== item.eo, 'EO difference flag compares live and library EO');
+          eq(drill.eoText, eoPillText(liveEo), 'EO pill text matches live EO');
 
-          // The last move of the relabeled algorithm lands the pair in the effective slot.
+          // The last move of the transformed algorithm lands the pair in the effective slot.
           const model = pairModelFor('yellow', drill.effectiveSlot); // abstract D-cross frame == yellow frame
           ok(pairSolved(end, model), 'pair solved in effective slot');
           eq(drill.pairKeys, [`c${4 + drill.effectiveSlotIndex}`, `e${8 + drill.effectiveSlotIndex}`], 'pair facelet keys');
           eq(drill.maskKeys, [...drill.pairKeys, 'e4', 'e5', 'e6', 'e7', 'm3'], 'mask keys cover pair + D cross + cross centre');
           eq(drill.pairName, pairBadgeFor('white', drill.effectiveSlot, 'library'), 'white cross drill uses library palette badge');
           eq(drill.palette, 'library', 'white cross uses library palette');
-          eq(Boolean(drill.slotNote), kEff !== 0, 'slot note present exactly when slot is adjusted');
+          eq(Boolean(drill.slotNote), slot !== 'FR' || rotateY !== 'none', 'slot note present when slot transform or rotation applied');
           eq(Boolean(drill.preAufNote), preAuf !== 'none', 'pre-AUF note present exactly when pre-AUF is set');
-          eq(drill.adjusted, kEff !== 0, 'adjusted flag matches effective rotation');
+          eq(drill.adjusted, slot !== 'FR' || rotateY !== 'none', 'adjusted flag matches slot transform or rotation');
         }
       }
     }
   }
   eq(tested, 41 * 4 * 4 * 4, 'exercised all 2624 case/slot/AUF/rotation combinations');
+
+  // Representative verified slot/rotation transforms and B-move notes.
+  const frY = buildF2LDrill({ caseId: 'F2L 1', slot: 'FR', preAuf: 'none', rotateY: 'y' });
+  eq(frY.algText, "U B U' B'", 'FR y rotation relabels the base algorithm');
+  eq(frY.slotAlgText, "U R U' R'", 'FR slot keeps the base algorithm');
+  eq(frY.slotNote, 'y rotation moves the FR slot → BR', 'rotation slot note describes slot movement');
+  eq(frY.bNote, 'Rotation adds B moves', 'rotation B-move note');
+  eq(frY.eo, 'bad', 'FR y rotation changes live EO');
+  eq(frY.caseEo, 'good', 'library case EO stays good');
+  eq(frY.eoDiffers, true, 'EO difference flagged');
+  const flNone = buildF2LDrill({ caseId: 'F2L 1', slot: 'FL', preAuf: 'none', rotateY: 'none' });
+  eq(flNone.algText, "U' L' U L", 'FL mirror transform');
+  eq(flNone.slotNote, 'Auto-mirrored for the FL slot', 'FL mirror note');
+  eq(flNone.eo, 'good', 'FL mirror keeps canonical EO');
+  eq(flNone.eoDiffers, false, 'FL mirror EO matches library');
+  const flY = buildF2LDrill({ caseId: 'F2L 1', slot: 'FL', preAuf: 'none', rotateY: 'y' });
+  eq(flY.algText, "U' F' U F", 'FL mirror plus y rotation');
+  eq(flY.slotNote, 'Auto-mirrored for the FL slot · y rotation moves the FL slot → FR', 'FL mirror plus rotation note');
+  eq(flY.effectiveSlot, 'FR', 'FL + y lands in FR');
+  eq(flY.adjusted, true, 'FL + y is still adjusted when kEff wraps to 0');
+  eq(flY.eo, 'bad', 'FL + y live EO');
+  const brB = buildF2LDrill({ caseId: 'F2L 2', slot: 'BR', preAuf: 'none', rotateY: 'none' });
+  eq(brB.algText, "B' R B R'", 'BR mirror introduces B moves');
+  eq(brB.bNote, 'Mirror contains B moves', 'BR mirror B-move note');
+  eq(brB.mirrorContainsB, true, 'BR mirror B-move flag');
+  const selfDrill = buildF2LDrill({ caseId: 'F2L 31', slot: 'FR', preAuf: 'none', rotateY: 'none' });
+  eq(selfDrill.mirrorOf, 'F2L 31', 'self-symmetric drill records itself as mirror');
+  eq(selfDrill.selfSymmetric, true, 'self-symmetric drill flagged');
 
   // Yellow cross changes the palette + badge names only.
   const yellowDrill = buildF2LDrill({ caseId: 'F2L 1', slot: 'FR', preAuf: 'none', rotateY: 'none', crossColor: 'yellow' });
@@ -620,6 +689,15 @@ function crossEdgesDSolved(cube) {
   const groupIds = activeF2LCaseIds({ selectedCaseIds: F2L_CASE_IDS, group: 'Basic Inserts' });
   ok(groupIds.length > 0 && groupIds.length < 41, 'group pill narrows pool');
   ok(groupIds.every((id) => f2lCaseById(id).group === 'Basic Inserts'), 'group pool only has that group');
+  const goodIds = activeF2LCaseIds({ selectedCaseIds: F2L_CASE_IDS, eo: 'good' });
+  const badIds = activeF2LCaseIds({ selectedCaseIds: F2L_CASE_IDS, eo: 'bad' });
+  eq(goodIds.length, 20, 'good EO pool has 20 cases');
+  eq(badIds.length, 21, 'bad EO pool has 21 cases');
+  ok(goodIds.every((id) => f2lCaseById(id).eo === 'good'), 'good EO pool only has good cases');
+  ok(badIds.every((id) => f2lCaseById(id).eo === 'bad'), 'bad EO pool only has bad cases');
+  const goodBasic = activeF2LCaseIds({ selectedCaseIds: F2L_CASE_IDS, group: 'Basic Inserts', eo: 'good' });
+  ok(goodBasic.length > 0 && goodBasic.every((id) => f2lCaseById(id).group === 'Basic Inserts' && f2lCaseById(id).eo === 'good'), 'EO and group filters intersect');
+  eq(activeF2LCaseIds({ selectedCaseIds: ['F2L 2'], eo: 'good' }), [], 'selection narrowed by EO');
   eq(activeF2LCaseIds({ selectedCaseIds: [], filter: 'all' }), [], 'zero selected -> empty pool');
   eq(activeF2LCaseIds({ selectedCaseIds: F2L_CASE_IDS, filter: 'weakest', learnedSet: learned }).length, 5, 'weakest filter yields 5');
 
@@ -636,6 +714,10 @@ function crossEdgesDSolved(cube) {
   eq(new Set(weakAll).size, 5, 'weakest returns distinct cases');
   const weakBasic = weakestCaseIds(stats, learned, 'Basic Inserts', 5);
   ok(weakBasic.every((id) => f2lCaseById(id).group === 'Basic Inserts'), 'weakest honors group filter');
+  const weakGood = weakestCaseIds(stats, learned, 'all', 5, 'good');
+  eq(weakGood.length, 5, 'weakest with EO filter still pads to 5');
+  ok(weakGood.every((id) => f2lCaseById(id).eo === 'good'), 'weakest honors EO filter');
+  eq(weakGood[0], 'F2L 7', 'weakest over good EO ranks the practiced good case first');
   eq(weakestCaseIds(stats, learned, 'all', 0), [], 'weakest limit 0 yields empty');
 
   const rowsAll = f2lSelectorRows({ selectedCaseIds: F2L_CASE_IDS, learnedSet: learned });
@@ -648,6 +730,15 @@ function crossEdgesDSolved(cube) {
   eq(rowsLearned.map((r) => r.id), ['F2L 1', 'F2L 2', 'F2L 25'], 'selector learned chip');
   const rowsGroup = f2lSelectorRows({ selectedCaseIds: F2L_CASE_IDS, filter: 'all', group: 'Trapped Edge' });
   ok(rowsGroup.length > 0 && rowsGroup.every((r) => r.group === 'Trapped Edge'), 'selector group pill');
+  const rowsGood = f2lSelectorRows({ selectedCaseIds: F2L_CASE_IDS, eo: 'good' });
+  const rowsBad = f2lSelectorRows({ selectedCaseIds: F2L_CASE_IDS, eo: 'bad' });
+  eq(rowsGood.length, 20, 'selector EO chip shows 20 good cases');
+  eq(rowsBad.length, 21, 'selector EO chip shows 21 bad cases');
+  ok(rowsGood.every((r) => r.eo === 'good' && r.mirrorOf && typeof r.selfSymmetric === 'boolean'), 'rows carry EO and mirror metadata');
+  eq(rowsAll.find((r) => r.id === 'F2L 1').mirrorOf, 'F2L 2', 'row mirror partner');
+  eq(rowsAll.find((r) => r.id === 'F2L 1').selfSymmetric, false, 'paired row self-symmetric false');
+  eq(rowsAll.find((r) => r.id === 'F2L 31').selfSymmetric, true, 'self-symmetric row flag');
+  eq(rowsGood.filter((r) => r.selfSymmetric).map((r) => r.id), ['F2L 32'], 'good EO self-symmetric case');
   eq(f2lSelectorRows({ selectedCaseIds: ['F2L 3'], filter: 'weakest', learnedSet: learned }).map((r) => r.id), ['F2L 3', 'F2L 4', 'F2L 5', 'F2L 6', 'F2L 7'], 'selector weakest chip shows weakest 5 even when not selected');
   eq(activeF2LCaseIds({ selectedCaseIds: ['F2L 3'], filter: 'weakest', learnedSet: learned }), ['F2L 3'], 'active pool with weakest chip still respects selection');
   const rowsWeak = f2lSelectorRows({ selectedCaseIds: F2L_CASE_IDS, filter: 'weakest', learnedSet: learned, caseStats: stats });
@@ -795,6 +886,11 @@ function crossEdgesDSolved(cube) {
   eq(row5.attempts, 2, 'case table merges stats');
   eq(row5.avg, 3500, 'case table avg');
   eq(row5.learned, true, 'case table learned flag');
+  eq(row5.eo, f2lCaseById('F2L 5').eo, 'case table exposes EO');
+  eq(row5.mirrorOf, f2lCaseById('F2L 5').mirrorOf, 'case table exposes mirror partner');
+  eq(table.find((r) => r.id === 'F2L 31').selfSymmetric, true, 'case table self-symmetric flag');
+  eq(table.filter((r) => r.eo === 'good').length, 20, 'case table has 20 good EO cases');
+  eq(table.filter((r) => r.eo === 'bad').length, 21, 'case table has 21 bad EO cases');
   eq(table.find((r) => r.id === 'F2L 1').learned, false, 'case table unlearned flag');
   eq(table.find((r) => r.id === 'F2L 7').attempts, 0, 'unpractised case has 0 attempts');
 
@@ -1040,6 +1136,44 @@ function crossEdgesDSolved(cube) {
   ok(rowTpl.indexOf('trainer-depth-label') < rowTpl.indexOf('trainer-depth-bar')
     && rowTpl.indexOf('trainer-depth-bar') < rowTpl.indexOf('trainer-depth-count'), 'each depth slot keeps label, bar and count together in order');
   ok(rowTpl.includes('Depth ${depth}') && rowTpl.includes('style="width:${pct}%"') && rowTpl.includes('${count}</span></div>'), 'depth row fills label, bar width and count per slot');
+}
+
+// ------------------------------------------- F2L Pass B Trainer UI contract
+{
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const readNorm = (...parts) => fs.readFileSync(path.join(rootDir, ...parts), 'utf8').replace(/\r\n?/g, '\n');
+  const viewJs = readNorm('src', 'features', 'trainer', 'TrainerView.js');
+  const css = readNorm('src', 'features', 'trainer', 'trainer.css');
+  const sliceFn = (start, end) => {
+    const at = viewJs.indexOf(start);
+    return at < 0 ? '' : viewJs.slice(at, end ? viewJs.indexOf(end, at + start.length) : undefined);
+  };
+  ok(viewJs.includes('data-selector-eo') && viewJs.includes("closest('[data-selector-eo]')"), 'selector renders EO chips and handles clicks');
+  const poolFn = sliceFn('_f2lPool() {', '_f2lPoolSignature() {');
+  ok(poolFn.includes('eo: f.eo'), 'drill pool honors EO filter');
+  const selectorOptsFn = sliceFn('_selectorOptions() {', '_playModalEnter(');
+  ok(selectorOptsFn.includes('eo: f.eo'), 'selector options honor EO filter');
+  const selectorHeaderFn = sliceFn('_renderSelectorHeader() {', '_renderSelectorList() {');
+  ok(selectorHeaderFn.includes('F2L_EO_OPTIONS') && selectorHeaderFn.includes('Good EO (${goodCount})') && selectorHeaderFn.includes('Bad EO (${badCount})'), 'EO chips show good/bad counts');
+  const selectorListFn = sliceFn('_renderSelectorList() {', '_setCaseSelected(id, checked) {');
+  ok(selectorListFn.includes('trainer-eo-tag') && selectorListFn.includes('trainer-mirror-tag') && selectorListFn.includes('Self-symmetric'), 'selector rows show EO and mirror tags');
+  const caseTableFn = sliceFn('_caseTableHtml() {', '// ------------------------------------------------------------ selector');
+  ok(caseTableFn.includes('Good EO') && caseTableFn.includes('Bad EO') && caseTableFn.includes('Self-symmetric') && caseTableFn.includes('Mirror ${row.mirrorOf}'), 'case table shows EO and mirror metadata');
+  const revealFn = sliceFn('_f2lRevealHtml(entry) {', '_historyMeta(mode, rep) {');
+  ok(revealFn.includes('data-action="mirror-case"') && revealFn.includes('trainer-mirror-chip') && revealFn.includes('Self-symmetric'), 'reveal exposes mirror jump and self-symmetric chip');
+  ok(revealFn.includes('data-b-note') && revealFn.includes('drill.bNote'), 'reveal shows B-move note');
+  ok(revealFn.includes('Base algorithm (FR slot)') && revealFn.includes('Slot algorithm (${escapeHtml(drill.slot)} slot)'), 'reveal labels base and slot algorithms accurately');
+  ok(revealFn.includes('alt.slotAlgText') && revealFn.includes('alt.bNote') && revealFn.includes('Auto-mirrored'), 'reveal alternatives use slot-transformed algorithms and B notes');
+  const scrambleFn = sliceFn('_renderScramble() {', '_renderBlindBar() {');
+  ok(scrambleFn.includes('data-eo="${escapeHtml(drill.eo)}"') && scrambleFn.includes('data-b-note'), 'scramble meta shows EO pill and B-move note');
+  ok(viewJs.includes("case 'mirror-case': this._jumpToMirrorCase("), 'mirror-case action wired');
+  const mirrorFn = sliceFn('_jumpToMirrorCase(caseId) {', '_openSolverWith(scramble) {');
+  ok(mirrorFn.includes('buildF2LDrill({') && mirrorFn.includes('this.current.f2l = {') && mirrorFn.includes('this._onCurrentChanged()'), 'mirror jump builds and selects a mirror drill');
+  const slowestFn = sliceFn('_drillSlowestFive() {', '_toggleCaseSort(key) {');
+  ok(slowestFn.includes("const eo = this.store.settings.f2l.eo") && slowestFn.includes("'all', 5, eo"), 'Drill weakest 5 honors EO filter');
+  ok(css.includes('.trainer-info-pill.is-eo-good') && css.includes('.trainer-info-pill.is-eo-bad'), 'EO pill styles present');
+  ok(css.includes('.trainer-eo-tag.is-good') && css.includes('.trainer-eo-tag.is-bad') && css.includes('.trainer-mirror-tag'), 'selector EO/mirror tag styles present');
+  ok(css.includes('.trainer-mirror-chip') && css.includes('.trainer-mirror-jump') && css.includes('.trainer-alt-meta.is-warn'), 'reveal mirror and warning styles present');
 }
 
 console.log(`trainer tests passed (${checks} checks)`);

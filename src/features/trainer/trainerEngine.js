@@ -6,8 +6,8 @@
 //   - Cross+1 target pair models, core "Auto (Pair 1)" plans and a generic
 //     cross + pair solver fallback
 //   - F2L case drills built from the Algorithm Library's 41 stable case IDs,
-//     slot conjugation via numeric y-rotation table relabeling, pre-AUF and
-//     random whole-cube y rotations
+//     verified mirror/slot transforms (f2lTools.js), pre-AUF, whole-cube
+//     y-rotation relabeling, live edge-orientation and mirror metadata
 //   - case selection (random / weighted / recap) and session statistics
 //
 // Frames
@@ -35,6 +35,9 @@ import {
   F2L_CASES, F2L_GROUPS, caseAlgorithms, primaryAlgorithm, caseLabel,
 } from '../algorithms/data/index.js';
 import { LIBRARY_COLOR_NAMES } from '../algorithms/caseState.js';
+import {
+  resolveSlotAlg, classifyF2LEO, isOuterBMove, eoPillText,
+} from '../algorithms/f2lTools.js';
 import { computeF2LCaseStats, F2L_CASE_IDS as STORE_F2L_CASE_IDS } from '../../core/trainerData.js';
 import {
   trimmedAverage, meanOf, bestSingle, formatTime, formatMetric,
@@ -1080,6 +1083,41 @@ export function slotAfterYRotation(k) {
   return SLOT_CYCLE[((k % 4) + 4) % 4];
 }
 
+const F2L_DRILL_SLOTS = Object.freeze(['FR', 'FL', 'BR', 'BL']);
+
+/**
+ * Resolve one F2L algorithm for a Trainer drill: Pass A's verified mirror/slot
+ * transform (or slotAlgs override) for the requested slot, then any requested
+ * whole-cube y rotation as a numeric relabel on top.
+ */
+export function resolveF2LDrillAlg(item, movesInput, slot = 'FR', rotateY = 'none') {
+  const requestedSlot = F2L_DRILL_SLOTS.includes(slot) ? slot : 'FR';
+  const kRot = typeof rotateY === 'number'
+    ? ((Math.round(rotateY) % 4) + 4) % 4
+    : (ROTATE_Y_TO_K[rotateY] ?? 0);
+  const baseMoves = Array.isArray(movesInput) ? movesInput.slice() : parseAlg(String(movesInput ?? ''));
+  const slotResolved = resolveSlotAlg(item, requestedSlot, baseMoves);
+  const slotMoves = slotResolved.moves.slice();
+  const moves = relabelMovesForY(slotMoves, kRot);
+  const containsB = moves.some(isOuterBMove);
+  const mirrorContainsB = Boolean(slotResolved.bMoveFlag);
+  let bNote = '';
+  if (mirrorContainsB) bNote = 'Mirror contains B moves';
+  else if (kRot !== 0 && containsB && !slotResolved.containsB) bNote = 'Rotation adds B moves';
+  else if (containsB && slotResolved.source === 'override') bNote = 'Algorithm contains B moves';
+  return {
+    ...slotResolved,
+    baseMoves,
+    slotMoves,
+    moves,
+    alg: formatAlg(moves),
+    kRot,
+    containsB,
+    mirrorContainsB,
+    bNote,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // F2L cases & drills
 // ---------------------------------------------------------------------------
@@ -1096,6 +1134,7 @@ export function f2lCaseById(id) {
 export function f2lCaseSummary(id) {
   const item = F2L_BY_ID.get(id);
   if (!item) return null;
+  const mirrorOf = item.mirrorOf || item.id;
   return {
     id: item.id,
     number: item.number,
@@ -1104,22 +1143,37 @@ export function f2lCaseSummary(id) {
     group: item.group,
     subgroup: item.subgroup,
     recognition: item.recognition,
+    eo: item.eo || null,
+    mirrorOf,
+    selfSymmetric: mirrorOf === item.id,
   };
 }
 
-export function f2lAlgorithmsForCase(id) {
+export function f2lAlgorithmsForCase(id, opts = {}) {
   const item = F2L_BY_ID.get(id);
   if (!item) return [];
-  return caseAlgorithms(item).map((a) => ({
-    moves: a.moves,
-    moveCount: a.moveCount,
-    difficulty: a.difficulty,
-    difficultyLabel: a.difficultyLabel,
-    recommended: a.recommended,
-    label: a.label,
-    triggers: a.triggers,
-    note: a.note,
-  }));
+  const slot = F2L_DRILL_SLOTS.includes(opts.slot) ? opts.slot : 'FR';
+  const rotateY = F2L_ROTATE_Y_OPTIONS.includes(opts.rotateY) ? opts.rotateY : 'none';
+  return caseAlgorithms(item).map((a) => {
+    const resolved = resolveF2LDrillAlg(item, a.moves, slot, rotateY);
+    return {
+      moves: a.moves,
+      moveCount: a.moveCount,
+      difficulty: a.difficulty,
+      difficultyLabel: a.difficultyLabel,
+      recommended: a.recommended,
+      label: a.label,
+      triggers: a.triggers,
+      note: a.note,
+      slotAlgMoves: resolved.moves,
+      slotAlgText: resolved.alg,
+      algSource: resolved.source,
+      autoMirrored: resolved.autoMirrored,
+      containsB: resolved.containsB,
+      mirrorContainsB: resolved.mirrorContainsB,
+      bNote: resolved.bNote,
+    };
+  });
 }
 
 /**
@@ -1152,17 +1206,17 @@ export function buildF2LDrill(opts = {}) {
   const effectiveSlot = slotAfterYRotation(kEff);
   const effectiveSlotIndex = SLOTS.indexOf(effectiveSlot);
   const rotLabel = rotationMovesFor(kRot).length ? formatAlg(rotationMovesFor(kRot)) : '';
-  let slotNote = '';
-  if (kEff !== 0) {
-    if (effectiveSlot !== slot) {
-      slotNote = `Slot adjusted ${slot} → ${effectiveSlot}${rotLabel ? ` (${rotLabel} rotation applied)` : ''}`;
-    } else if (rotLabel) {
-      slotNote = `${rotLabel} rotation applied to the ${slot} slot`;
-    } else {
-      slotNote = `Algorithm adjusted for the ${slot} slot`;
-    }
+  const resolvedAlg = resolveF2LDrillAlg(item, baseMoves, slot, resolvedRotateY);
+  const noteBits = [];
+  if (resolvedAlg.autoMirrored) noteBits.push(`Auto-mirrored for the ${slot} slot`);
+  if (resolvedAlg.source === 'override') noteBits.push(`Library slot algorithm used for the ${slot} slot`);
+  if (kRot !== 0) {
+    noteBits.push(effectiveSlot !== slot
+      ? `${rotLabel} rotation moves the ${slot} slot → ${effectiveSlot}`
+      : `${rotLabel} rotation applied`);
   }
-  const algMoves = relabelMovesForY(baseMoves, kEff);
+  const slotNote = noteBits.join(' · ');
+  const algMoves = resolvedAlg.moves;
   const preAufMoves = resolvedPreAuf === 'none' ? [] : parseAlg(resolvedPreAuf);
   const preAufPrefix = invertAlg(preAufMoves);
   const scrambleMoves = [...invertAlg(algMoves), ...preAufMoves];
@@ -1180,7 +1234,10 @@ export function buildF2LDrill(opts = {}) {
   const pairKeys = [`c${4 + effectiveSlotIndex}`, `e${8 + effectiveSlotIndex}`];
   const crossKeys = ['e4', 'e5', 'e6', 'e7', 'm3'];
   const maskKeys = [...pairKeys, ...crossKeys];
-  const adjusted = kEff !== 0;
+  const adjusted = resolvedAlg.source !== 'original' || kRot !== 0;
+  const eo = classifyF2LEO(startCube).eo;
+  const caseEo = item.eo || eo;
+  const mirrorOf = item.mirrorOf || item.id;
 
   return {
     caseId,
@@ -1191,8 +1248,15 @@ export function buildF2LDrill(opts = {}) {
     recognition: item.recognition,
     baseAlgMoves: baseMoves,
     baseAlgText: formatAlg(baseMoves),
+    slotAlgMoves: resolvedAlg.slotMoves,
+    slotAlgText: formatAlg(resolvedAlg.slotMoves),
     algMoves,
     algText: formatAlg(algMoves),
+    algSource: resolvedAlg.source,
+    autoMirrored: resolvedAlg.autoMirrored,
+    containsB: resolvedAlg.containsB,
+    mirrorContainsB: resolvedAlg.mirrorContainsB,
+    bNote: resolvedAlg.bNote,
     solutionMoves,
     solutionText: formatAlg(solutionMoves),
     preAuf: resolvedPreAuf,
@@ -1210,6 +1274,12 @@ export function buildF2LDrill(opts = {}) {
     preAufNote: resolvedPreAuf === 'none'
       ? ''
       : `Begin with ${formatAlg(preAufPrefix)} to undo the ${resolvedPreAuf} pre-AUF, then run the algorithm`,
+    eo,
+    caseEo,
+    eoDiffers: eo !== caseEo,
+    eoText: eoPillText(eo),
+    mirrorOf,
+    selfSymmetric: mirrorOf === caseId,
     crossColor,
     palette: crossColor === 'white' ? 'library' : 'standard',
     pairName,
@@ -1219,7 +1289,7 @@ export function buildF2LDrill(opts = {}) {
     startFacelets: states[0],
     states,
     adjusted,
-    alternatives: f2lAlgorithmsForCase(caseId),
+    alternatives: f2lAlgorithmsForCase(caseId, { slot, rotateY: resolvedRotateY }),
   };
 }
 
@@ -1237,11 +1307,14 @@ function toIdSet(idsOrSet) {
  * Weakest N cases (slowest average first) within a group. Cases without
  * attempts fill any remaining slots (unlearned first, then case order).
  */
-export function weakestCaseIds(caseStats, learnedSet, group = 'all', limit = 5) {
+export function weakestCaseIds(caseStats, learnedSet, group = 'all', limit = 5, eo = 'all') {
   const learned = toIdSet(learnedSet);
   const stats = caseStats && typeof caseStats === 'object' ? caseStats : {};
+  const eoFilter = eo === 'good' || eo === 'bad' ? eo : 'all';
   const candidates = F2L_TRAINER_CASE_IDS.filter((id) => {
-    if (group && group !== 'all') return f2lCaseById(id)?.group === group;
+    const item = f2lCaseById(id);
+    if (group && group !== 'all' && item?.group !== group) return false;
+    if (eoFilter !== 'all' && item?.eo !== eoFilter) return false;
     return true;
   });
   const practiced = candidates
@@ -1276,30 +1349,34 @@ export function activeF2LCaseIds(opts = {}) {
   const stats = opts.caseStats || {};
   const filter = opts.filter || 'all';
   const group = opts.group || 'all';
+  const eo = opts.eo === 'good' || opts.eo === 'bad' ? opts.eo : 'all';
   let ids = F2L_TRAINER_CASE_IDS.filter((id) => selected.has(id));
   if (group !== 'all') ids = ids.filter((id) => f2lCaseById(id)?.group === group);
+  if (eo !== 'all') ids = ids.filter((id) => f2lCaseById(id)?.eo === eo);
   if (filter === 'learned') ids = ids.filter((id) => learned.has(id));
   else if (filter === 'toLearn') ids = ids.filter((id) => !learned.has(id));
   else if (filter === 'weakest') {
-    const weak = new Set(weakestCaseIds(stats, learned, group, 5));
+    const weak = new Set(weakestCaseIds(stats, learned, group, 5, eo));
     ids = ids.filter((id) => weak.has(id));
   }
   return ids;
 }
 
-/** Rows for the case selector, already narrowed by filter chip + group pill. */
+/** Rows for the case selector, already narrowed by filter chip + group + EO pill. */
 export function f2lSelectorRows(opts = {}) {
   const selected = toIdSet(opts.selectedCaseIds);
   const learned = toIdSet(opts.learnedSet);
   const stats = opts.caseStats || {};
   const filter = opts.filter || 'all';
   const group = opts.group || 'all';
+  const eo = opts.eo === 'good' || opts.eo === 'bad' ? opts.eo : 'all';
   let ids = F2L_TRAINER_CASE_IDS.slice();
   if (group !== 'all') ids = ids.filter((id) => f2lCaseById(id)?.group === group);
+  if (eo !== 'all') ids = ids.filter((id) => f2lCaseById(id)?.eo === eo);
   if (filter === 'learned') ids = ids.filter((id) => learned.has(id));
   else if (filter === 'toLearn') ids = ids.filter((id) => !learned.has(id));
   else if (filter === 'weakest') {
-    const weak = new Set(weakestCaseIds(stats, learned, group, 5));
+    const weak = new Set(weakestCaseIds(stats, learned, group, 5, eo));
     ids = ids.filter((id) => weak.has(id));
   }
   return ids.map((id) => {
@@ -1500,6 +1577,9 @@ export function buildF2LCaseTable(caseStats, learnedSet) {
       name: info.name,
       group: info.group,
       subgroup: info.subgroup,
+      eo: info.eo,
+      mirrorOf: info.mirrorOf,
+      selfSymmetric: info.selfSymmetric,
       learned: learned.has(id),
       attempts: Number(s.attempts) || 0,
       best: Number(s.best) || 0,
