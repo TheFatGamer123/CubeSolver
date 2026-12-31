@@ -22,9 +22,10 @@ const PAIR_TARGETS = ['auto', 'random', 'UF', 'UR', 'UB', 'UL', 'FR', 'FL', 'BL'
 const F2L_FILTERS = ['all', 'learned', 'toLearn', 'weakest'];
 const F2L_GROUPS = ['all', 'Basic Inserts', 'Same Color Top', 'Opposite Color Top', 'Trapped Corner', 'Trapped Edge'];
 const F2L_EOS = ['all', 'good', 'bad'];
-const DRILL_ORDERS = ['random', 'weighted', 'recap'];
+const DRILL_ORDERS = ['random', 'weighted', 'recap', 'mirrorPairs', 'weakestSlot'];
 const DISPLAY_MODES = ['3d', 'scramble', 'both'];
-const F2L_SLOTS = ['FR', 'FL', 'BR', 'BL', 'random'];
+const F2L_SLOTS = ['FR', 'FL', 'BR', 'BL', 'random', 'front', 'back', 'all'];
+export const F2L_SLOT_KEYS = Object.freeze(['FR', 'FL', 'BR', 'BL']);
 const F2L_AUFS = ['none', 'random', 'U', "U'", 'U2'];
 const F2L_ROTATIONS = ['none', 'random', 'y', "y'", 'y2'];
 
@@ -51,6 +52,7 @@ export const DEFAULT_TRAINER_SETTINGS = Object.freeze({
     filter: 'all',
     group: 'all',
     eo: 'all',
+    showEoHint: false,
     selectedCaseIds: F2L_CASE_IDS,
     drillOrder: 'random',
     displayMode: 'both',
@@ -110,7 +112,7 @@ export function emptyTrainerStore() {
     modes: {
       cross: emptyModeData(),
       crossPlus1: emptyModeData(),
-      f2l: { reps: [], caseStats: {} },
+      f2l: { reps: [], caseStats: {}, slotStats: {} },
     },
   };
 }
@@ -157,6 +159,7 @@ function cleanF2LSettings(raw, fallback) {
     filter: cleanEnum(src.filter, F2L_FILTERS, fallback.filter),
     group: cleanEnum(src.group, F2L_GROUPS, fallback.group),
     eo: cleanEnum(src.eo, F2L_EOS, fallback.eo),
+    showEoHint: cleanBool(src.showEoHint, fallback.showEoHint),
     selectedCaseIds: selected,
     drillOrder: cleanEnum(src.drillOrder, DRILL_ORDERS, fallback.drillOrder),
     displayMode: cleanEnum(src.displayMode, DISPLAY_MODES, fallback.displayMode),
@@ -298,6 +301,57 @@ export function computeF2LCaseStats(reps) {
 }
 
 /**
+ * Lightweight per-case, per-slot mastery rebuilt from F2L reps.
+ * Each slot entry tracks reps, clean (no penalty) / OK (non-DNF) counts,
+ * best effective time and the average of the last up to five OK solves.
+ */
+export function computeF2LSlotStats(reps) {
+  const acc = new Map();
+  for (const rep of Array.isArray(reps) ? reps : []) {
+    if (!rep || !F2L_CASE_IDS.includes(rep.caseId)) continue;
+    const slot = F2L_SLOT_KEYS.includes(rep.slot) ? rep.slot : 'FR';
+    let slots = acc.get(rep.caseId);
+    if (!slots) {
+      slots = new Map();
+      acc.set(rep.caseId, slots);
+    }
+    const entry = slots.get(slot) || {
+      reps: 0, clean: 0, ok: 0, best: null, recent: [],
+    };
+    entry.reps++;
+    if (rep.penalty === 'none') entry.clean++;
+    const ms = rep.penalty === 'DNF' ? null : rep.timeMs + (rep.penalty === '+2' ? 2000 : 0);
+    if (ms !== null && Number.isFinite(ms)) {
+      entry.ok++;
+      if (entry.best === null || ms < entry.best) entry.best = ms;
+      entry.recent.push(ms);
+      if (entry.recent.length > 5) entry.recent.shift();
+    }
+    slots.set(slot, entry);
+  }
+  const out = {};
+  const caseIds = [...acc.keys()].sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)));
+  for (const id of caseIds) {
+    const slots = acc.get(id);
+    const row = {};
+    for (const slot of F2L_SLOT_KEYS) {
+      const entry = slots.get(slot);
+      if (!entry) continue;
+      const recentSum = entry.recent.reduce((sum, ms) => sum + ms, 0);
+      row[slot] = {
+        reps: entry.reps,
+        clean: entry.clean,
+        ok: entry.ok,
+        best: entry.best === null ? 0 : Math.round(entry.best),
+        recentAvg: entry.recent.length ? Math.round(recentSum / entry.recent.length) : 0,
+      };
+    }
+    out[id] = row;
+  }
+  return out;
+}
+
+/**
  * Normalise a persisted trainer store. Missing settings are filled additively;
  * valid reps/case stats survive damaged neighbours and unknown fields.
  */
@@ -310,6 +364,7 @@ export function sanitizeTrainerStore(raw) {
   clean.modes.crossPlus1.reps = cleanReps(modes.crossPlus1 && modes.crossPlus1.reps, 'crossPlus1');
   clean.modes.f2l.reps = cleanReps(modes.f2l && modes.f2l.reps, 'f2l');
   clean.modes.f2l.caseStats = computeF2LCaseStats(clean.modes.f2l.reps);
+  clean.modes.f2l.slotStats = computeF2LSlotStats(clean.modes.f2l.reps);
   return clean;
 }
 

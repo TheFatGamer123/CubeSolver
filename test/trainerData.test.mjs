@@ -4,9 +4,9 @@
 // Run: node test/trainerData.test.mjs
 import assert from 'node:assert/strict';
 import {
-  TRAINER_STORE_VERSION, MAX_TRAINER_REPS, MAX_TRAINER_SCRAMBLE_LENGTH, F2L_CASE_IDS,
+  TRAINER_STORE_VERSION, MAX_TRAINER_REPS, MAX_TRAINER_SCRAMBLE_LENGTH, F2L_CASE_IDS, F2L_SLOT_KEYS,
   DEFAULT_TRAINER_SETTINGS, defaultTrainerSettings, emptyTrainerStore,
-  sanitizeTrainerSettings, computeF2LCaseStats, sanitizeTrainerStore,
+  sanitizeTrainerSettings, computeF2LCaseStats, computeF2LSlotStats, sanitizeTrainerStore,
 } from '../src/core/trainerData.js';
 
 let checks = 0;
@@ -69,6 +69,8 @@ function fresh(label) {
   eq(d.f2l.maskPieces, false, 'default masking off');
   eq(d.f2l.displayMode, 'both', 'default display mode both');
   eq(d.f2l.eo, 'all', 'default F2L EO filter all');
+  eq(d.f2l.showEoHint, false, 'default Show EO hint OFF');
+  eq(DEFAULT_TRAINER_SETTINGS.f2l.showEoHint, false, 'default constant keeps Show EO hint OFF');
   eq(d.f2l.drillOrder, 'random', 'default drill order random');
   eq(d.f2l.selectedCaseIds, F2L_CASE_IDS, 'all 41 cases selected by default');
   eq(DEFAULT_TRAINER_SETTINGS.f2l.selectedCaseIds.length, 41, 'default constant keeps 41 IDs');
@@ -84,7 +86,7 @@ function fresh(label) {
   eq(store.settings, defaultTrainerSettings(), 'empty store starts with default settings');
   eq(store.modes.cross, { reps: [] }, 'empty cross mode');
   eq(store.modes.crossPlus1, { reps: [] }, 'empty crossPlus1 mode');
-  eq(store.modes.f2l, { reps: [], caseStats: {} }, 'empty f2l mode');
+  eq(store.modes.f2l, { reps: [], caseStats: {}, slotStats: {} }, 'empty f2l mode');
   ok(emptyTrainerStore().modes !== store.modes, 'emptyTrainerStore returns fresh objects');
 }
 
@@ -102,7 +104,7 @@ function fresh(label) {
       targetPair: 'BR', highlightPair: true,
     },
     f2l: {
-      filter: 'weakest', group: 'Trapped Corner', eo: 'good', selectedCaseIds: ['F2L 3', 'F2L 1', 'F2L 3', 'bogus', 7, 'F2L 42'],
+      filter: 'weakest', group: 'Trapped Corner', eo: 'good', showEoHint: true, selectedCaseIds: ['F2L 3', 'F2L 1', 'F2L 3', 'bogus', 7, 'F2L 42'],
       drillOrder: 'recap', displayMode: '3d', slot: 'random', preAuf: 'random', rotateY: 'y2',
       crossColor: 'yellow', hideCaseName: false, maskPieces: true,
     },
@@ -118,7 +120,7 @@ function fresh(label) {
       targetPair: 'BR', highlightPair: true,
     },
     f2l: {
-      filter: 'weakest', group: 'Trapped Corner', eo: 'good', selectedCaseIds: ['F2L 3', 'F2L 1'],
+      filter: 'weakest', group: 'Trapped Corner', eo: 'good', showEoHint: true, selectedCaseIds: ['F2L 3', 'F2L 1'],
       drillOrder: 'recap', displayMode: '3d', slot: 'random', preAuf: 'random', rotateY: 'y2',
       crossColor: 'yellow', hideCaseName: false, maskPieces: true,
     },
@@ -152,6 +154,9 @@ function fresh(label) {
   eq(bad.f2l.filter, 'all', 'invalid filter falls back');
   eq(bad.f2l.group, 'all', 'invalid group falls back');
   eq(bad.f2l.eo, 'all', 'invalid EO filter falls back');
+  eq(bad.f2l.showEoHint, false, 'missing Show EO hint defaults OFF for older saves');
+  eq(sanitizeTrainerSettings({ f2l: { showEoHint: true } }).f2l.showEoHint, true, 'persisted Show EO hint survives');
+  eq(sanitizeTrainerSettings({ f2l: { showEoHint: 0 } }).f2l.showEoHint, false, 'falsy Show EO hint coerced OFF');
   eq(bad.f2l.selectedCaseIds.length, 41, 'non-array selection falls back to all cases');
   eq(bad.f2l.drillOrder, 'random', 'invalid drill order falls back');
   eq(bad.f2l.displayMode, 'both', 'invalid display mode falls back');
@@ -167,6 +172,12 @@ function fresh(label) {
   eq(emptySelection.f2l.selectedCaseIds, [], 'explicit empty case selection survives (0 active cases)');
   eq(sanitizeTrainerSettings({ f2l: { eo: 'bad' } }).f2l.eo, 'bad', 'valid EO filter survives');
   eq(sanitizeTrainerSettings({ f2l: { eo: 'good' } }).f2l.eo, 'good', 'good EO filter survives');
+  eq(sanitizeTrainerSettings({ f2l: { drillOrder: 'mirrorPairs' } }).f2l.drillOrder, 'mirrorPairs', 'Mirror pairs order survives');
+  eq(sanitizeTrainerSettings({ f2l: { drillOrder: 'weakestSlot' } }).f2l.drillOrder, 'weakestSlot', 'Weakest slot order survives');
+  for (const slot of ['FR', 'FL', 'BR', 'BL', 'front', 'back', 'all', 'random']) {
+    eq(sanitizeTrainerSettings({ f2l: { slot } }).f2l.slot, slot, `slot preset ${slot} survives`);
+  }
+  eq(sanitizeTrainerSettings({ f2l: { slot: 'front' } }).f2l.slot, 'front', 'Front preset survives');
   eq(sanitizeTrainerSettings({ cross: { exactDepth: 'NaN' } }).cross.exactDepth, 5, 'non-numeric exactDepth falls back');
 }
 
@@ -271,6 +282,16 @@ function fresh(label) {
     'F2L 3': { attempts: 1, best: 1100, avg: 1100, lastTime: 1100, lastPracticed: 8000 },
   }, 'F2L case stats rebuilt from reps (stale persisted stats ignored)');
 
+  eq(clean.modes.f2l.slotStats, {
+    'F2L 2': {
+      FR: { reps: 2, clean: 1, ok: 1, best: 1000, recentAvg: 1000 },
+      BR: { reps: 1, clean: 0, ok: 1, best: 4000, recentAvg: 4000 },
+    },
+    'F2L 3': {
+      FR: { reps: 1, clean: 1, ok: 1, best: 1100, recentAvg: 1100 },
+    },
+  }, 'per-slot mastery rebuilt additively from reps (invalid slot falls back to FR)');
+
   // Rep count cap keeps the newest records.
   const many = Array.from({ length: MAX_TRAINER_REPS + 7 }, (_, i) => ({
     id: `r${i}`, timestamp: i + 1, timeMs: 1000 + i, penalty: 'none', scramble: 'R U', optimalDepth: 3,
@@ -299,6 +320,38 @@ function fresh(label) {
   eq(stats['F2L 2'], { attempts: 1, best: 1000, avg: 1000, lastTime: 1000, lastPracticed: 50 }, 'single solve case');
   eq(stats['F2L 10'], { attempts: 1, best: 0, avg: 0, lastTime: 0, lastPracticed: 0 }, 'DNF-only case has zero time stats');
   eq(computeF2LCaseStats([]), {}, 'empty reps produce no stats');
+}
+
+// ------------------------------------------------------------ F2L per-slot stats
+{
+  eq(F2L_SLOT_KEYS, ['FR', 'FL', 'BR', 'BL'], 'slot mastery keys are the four concrete slots');
+  const reps = [
+    { caseId: 'F2L 4', slot: 'FL', timeMs: 5000, penalty: 'none', timestamp: 1 },
+    { caseId: 'F2L 4', slot: 'FL', timeMs: 1000, penalty: '+2', timestamp: 2 },
+    { caseId: 'F2L 4', slot: 'FL', timeMs: 900, penalty: 'DNF', timestamp: 3 },
+    { caseId: 'F2L 4', slot: 'FL', timeMs: 2000, penalty: 'none', timestamp: 4 },
+    { caseId: 'F2L 4', slot: 'FL', timeMs: 4000, penalty: 'none', timestamp: 5 },
+    { caseId: 'F2L 4', slot: 'FL', timeMs: 1000, penalty: 'none', timestamp: 6 },
+    { caseId: 'F2L 4', slot: 'FL', timeMs: 3000, penalty: 'none', timestamp: 7 },
+    { caseId: 'F2L 4', slot: 'FL', timeMs: 2500, penalty: 'none', timestamp: 8 },
+    { caseId: 'F2L 4', slot: 'BL', timeMs: 1200, penalty: 'none', timestamp: 9 },
+    { caseId: 'F2L 4', slot: 'nope', timeMs: 1800, penalty: 'none', timestamp: 10 },
+    { caseId: 'F2L 3', slot: 'BR', timeMs: 1700, penalty: 'none', timestamp: 11 },
+    { caseId: 'F2L 999', slot: 'FR', timeMs: 100, penalty: 'none', timestamp: 12 },
+    null,
+  ];
+  const stats = computeF2LSlotStats(reps);
+  eq(Object.keys(stats), ['F2L 3', 'F2L 4'], 'slot stats sorted numerically and skip invalid cases');
+  eq(stats['F2L 3'], {
+    BR: { reps: 1, clean: 1, ok: 1, best: 1700, recentAvg: 1700 },
+  }, 'single BR slot entry');
+  eq(stats['F2L 4'], {
+    FR: { reps: 1, clean: 1, ok: 1, best: 1800, recentAvg: 1800 },
+    FL: { reps: 8, clean: 6, ok: 7, best: 1000, recentAvg: 2500 },
+    BL: { reps: 1, clean: 1, ok: 1, best: 1200, recentAvg: 1200 },
+  }, 'slot stats count clean/OK reps, best and average of last five OK solves');
+  ok(!('FL' in stats['F2L 3']), 'slots without reps are omitted');
+  eq(computeF2LSlotStats([]), {}, 'empty reps produce no slot stats');
 }
 
 // ------------------------------------------------------------ bridge hydration & saving
@@ -342,10 +395,15 @@ try {
     eq(loaded.settings.f2l.selectedCaseIds, ['F2L 5'], 'persisted case selection restored (deduped, invalid dropped)');
     eq(loaded.settings.cross.depthMode, 'any', 'missing settings filled additively');
     eq(loaded.settings.cross.crossOnly, true, 'missing crossOnly filled additively as ON');
+    eq(loaded.settings.f2l.showEoHint, false, 'older saves load with Show EO hint OFF');
+    eq(loaded.settings.f2l.eo, 'all', 'missing F2L EO filter fills additively');
     eq(loaded.modes.cross.reps.length, 1, 'persisted cross rep loaded');
     eq(loaded.modes.cross.reps[0].blindRating, 'clean', 'blind rating preserved');
     eq(loaded.modes.f2l.reps.length, 1, 'persisted F2L rep loaded');
     eq(loaded.modes.f2l.caseStats['F2L 5'], { attempts: 1, best: 1500, avg: 1500, lastTime: 1500, lastPracticed: 20 }, 'case stats rebuilt on load');
+    eq(loaded.modes.f2l.slotStats['F2L 5'], {
+      BL: { reps: 1, clean: 1, ok: 1, best: 1500, recentAvg: 1500 },
+    }, 'slot stats rebuilt on load');
     ok(!('futureField' in loaded), 'unknown fields dropped on load');
     eq(legacy.map.has('cubesolver.trainer.v1'), false, 'stale legacy trainer key cleared');
 
@@ -355,6 +413,9 @@ try {
     eq(saved.length, 1, 'save sent through trainer IPC');
     eq(saved[0].version, 1, 'saved schema version');
     eq(saved[0].settings.cross.crossOnly, true, 'saved trainer settings include crossOnly');
+    eq(saved[0].settings.f2l.showEoHint, false, 'saved trainer settings include Show EO hint');
+    eq(saved[0].settings.f2l.eo, 'all', 'saved trainer settings include F2L EO filter');
+    eq(saved[0].modes.f2l.slotStats['F2L 5'].BL.reps, 1, 'saved trainer store includes per-slot mastery');
     eq(saved[0].modes.cross.reps.length, 2, 'saved trainer reps');
     ok(!('futureField' in saved[0]), 'unknown future field not written back');
     eq(timerCalls.length, 0, 'trainer saves never call timer/library IPC');
@@ -472,6 +533,7 @@ try {
     eq(loaded.settings.cross.crossOnly, false, 'browser round-trips Cross-only setting');
     eq(loaded.modes.f2l.reps.length, 1, 'browser round-trips F2L rep');
     eq(loaded.modes.f2l.caseStats['F2L 1'].attempts, 1, 'browser reload rebuilds case stats');
+    eq(loaded.modes.f2l.slotStats['F2L 1'].FL, { reps: 1, clean: 1, ok: 1, best: 1200, recentAvg: 1200 }, 'browser reload rebuilds slot stats');
   }
 } finally {
   restoreGlobals();

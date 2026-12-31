@@ -20,7 +20,8 @@ import {
 } from '../../core/customization.js';
 import {
   loadTrainerStore, saveTrainerStore, sanitizeTrainerStore, sanitizeTrainerSettings,
-  emptyTrainerStore, flushTrainerStore, computeF2LCaseStats, MAX_TRAINER_REPS,
+  emptyTrainerStore, flushTrainerStore, computeF2LCaseStats, computeF2LSlotStats, F2L_SLOT_KEYS,
+  MAX_TRAINER_REPS,
 } from '../../core/trainerData.js';
 import { LIBRARY_COLOR_MAP } from '../algorithms/caseState.js';
 import {
@@ -34,7 +35,8 @@ import {
   generateCrossScramble, analyzeCrossSolve, buildReplayStates, analyzeCrossPlus1,
   crossOnlyMaskKeys, crossOnlyOrientationHint,
   pairBadgeFor, buildF2LDrill, activeF2LCaseIds, f2lSelectorRows, weakestCaseIds,
-  pickRandomCaseId, pickWeightedCaseId, nextRecapCase, computeModeStats,
+  f2lSlotPool, pickRandomCaseId, pickWeightedCaseId, nextRecapCase, nextMirrorPairCase,
+  pickWeakestSlotDrill, buildF2LRouteComparison, computeModeStats,
   computeBlindAccuracy, computeDepthBreakdown, buildF2LCaseTable, sortF2LCaseRows,
   makeTrainerRep, formatAlg, replayTokenState, f2lCaseSummary,
 } from './trainerEngine.js';
@@ -64,9 +66,17 @@ const DEPTH_MODE_OPTIONS = [
 ];
 const CROSS_COLOR_OPTIONS = [['white', 'White'], ['yellow', 'Yellow'], ['dual', 'Dual (White / Yellow)']];
 const casesActiveLabel = (count) => `${count} ${count === 1 ? 'case' : 'cases'} active`;
-const F2L_ORDER_OPTIONS = [['random', 'Random'], ['weighted', 'Weighted'], ['recap', 'Recap']];
+const F2L_ORDER_OPTIONS = [
+  ['random', 'Random'], ['weighted', 'Weighted'], ['recap', 'Recap'],
+  ['mirrorPairs', 'Mirror pairs'], ['weakestSlot', 'Weakest slot'],
+];
+// Seven visible SLOT presets; legacy saved 'random' still loads and behaves like 'all'.
+const F2L_SLOT_OPTIONS = [
+  ['FR', F2L_SLOT_LABELS.FR], ['FL', F2L_SLOT_LABELS.FL], ['BR', F2L_SLOT_LABELS.BR], ['BL', F2L_SLOT_LABELS.BL],
+  ['front', F2L_SLOT_LABELS.front], ['back', F2L_SLOT_LABELS.back], ['all', F2L_SLOT_LABELS.all],
+];
 const F2L_DISPLAY_OPTIONS = [['both', 'Scramble + 3D'], ['3d', '3D preview only'], ['scramble', 'Scramble text only']];
-const F2L_FILTER_DEFAULTS = { preAuf: 'none', rotateY: 'none', crossColor: 'white', displayMode: 'both' };
+const F2L_FILTER_DEFAULTS = { preAuf: 'none', rotateY: 'none', crossColor: 'white', displayMode: 'both', eo: 'all' };
 const F2L_PRE_AUF_OPTIONS = [['none', 'None'], ['random', 'Random'], ['U', 'U'], ["U'", "U'"], ['U2', 'U2']];
 const F2L_ROTATE_OPTIONS = [['none', 'None'], ['random', 'Random'], ['y', 'y'], ["y'", "y'"], ['y2', 'y2']];
 const F2L_FILTER_OPTIONS = [['all', 'All'], ['learned', 'Learned'], ['toLearn', 'To learn'], ['weakest', 'Weakest 5']];
@@ -180,6 +190,7 @@ export class TrainerView {
     this._pumpMode = null;
     this._planChains = { crossPlus1: Promise.resolve() };
     this._recapState = null;
+    this._mirrorPairState = null;
     this._lastF2LCaseId = null;
     this._shownRepId = { cross: null, crossPlus1: null, f2l: null };
 
@@ -817,6 +828,7 @@ export class TrainerView {
     if (this.destroyed) return;
     this.store = sanitizeTrainerStore(loaded);
     this.store.modes.f2l.caseStats = computeF2LCaseStats(this.store.modes.f2l.reps);
+    this.store.modes.f2l.slotStats = computeF2LSlotStats(this.store.modes.f2l.reps);
     this.mode = this.store.settings.activeMode;
     this.hydrated = true;
     if (this.cube) {
@@ -1032,15 +1044,17 @@ export class TrainerView {
       parts.push(`<button class="trainer-config-btn trainer-config-cases" type="button" data-action="open-selector" data-tooltip="Choose F2L cases, filter chips and subgroups">`
         + `<span>Cases</span><span class="trainer-active-count${poolCount === 0 ? ' is-warn' : ''}" data-cases-count>${casesActiveLabel(poolCount)}</span>${CHEVRON_RIGHT_ICON}</button>`);
       parts.push(selectField('drillOrder', 'Order', F2L_ORDER_OPTIONS, f.drillOrder));
-      parts.push(selectField('slot', 'Slot', [['FR', F2L_SLOT_LABELS.FR], ['FL', F2L_SLOT_LABELS.FL], ['BR', F2L_SLOT_LABELS.BR], ['BL', F2L_SLOT_LABELS.BL], ['random', F2L_SLOT_LABELS.random]], f.slot));
+      parts.push(selectField('slot', 'Slot', F2L_SLOT_OPTIONS, f.slot === 'random' ? 'all' : f.slot, 'Which slot the drill solves: one slot, Front (FR/FL), Back (BR/BL) or All 4 slots'));
       parts.push(`<div class="trainer-filter-wrap" data-filter-wrap>`
-        + `<button class="trainer-config-btn trainer-filter-trigger${groupedCount ? ' has-active' : ''}" type="button" data-action="toggle-filters" aria-expanded="false" aria-haspopup="true" aria-controls="trainer-filters-pop" data-tooltip="Display mode, Pre-AUF, Rotation and Cross colour">`
+        + `<button class="trainer-config-btn trainer-filter-trigger${groupedCount ? ' has-active' : ''}" type="button" data-action="toggle-filters" aria-expanded="false" aria-haspopup="true" aria-controls="trainer-filters-pop" data-tooltip="Display mode, Pre-AUF, Rotation, EO and Cross colour">`
         + `<span>Filters</span><span class="trainer-filter-badge" data-filters-count hidden>0</span>${CHEVRON_DOWN_ICON}</button>`
         + `<div class="trainer-filters-pop" id="trainer-filters-pop" data-filters-pop hidden>`
         + selectField('displayMode', 'Display', F2L_DISPLAY_OPTIONS, f.displayMode, 'What appears with the F2L drill: scramble text and 3D preview, 3D preview only, or scramble text only')
         + selectField('preAuf', 'Pre-AUF', F2L_PRE_AUF_OPTIONS, f.preAuf, 'Apply a U-layer adjustment before the drill; the solution undoes it first')
         + selectField('rotateY', 'Rotation', F2L_ROTATE_OPTIONS, f.rotateY, 'Rotate the cube (y) before the drill; the solution starts by undoing it')
+        + selectField('eo', 'EO', F2L_EO_OPTIONS, f.eo, 'Filter cases by edge orientation; synced with the EO chips in Cases')
         + selectField('crossColor', 'Cross colour', [['white', 'White'], ['yellow', 'Yellow']], f.crossColor, 'Which cross colour the F2L slots are solved around')
+        + toggleChip('showEoHint', 'Show EO hint', Boolean(f.showEoHint), 'Show the live EO badge and rotation warning before you solve. EO still appears in the reveal, Cases selector and Case stats.')
         + '</div></div>');
       parts.push(toggleChip('hideCaseName', 'Hide case name', f.hideCaseName, 'Hide the case ID and name until the timer stops'));
       parts.push(toggleChip('maskPieces', 'Mask pieces', f.maskPieces, 'Isolate the active pair and solved cross edges'));
@@ -1059,6 +1073,7 @@ export class TrainerView {
     if (f.rotateY !== F2L_FILTER_DEFAULTS.rotateY) count += 1;
     if (f.crossColor !== F2L_FILTER_DEFAULTS.crossColor) count += 1;
     if (f.displayMode !== F2L_FILTER_DEFAULTS.displayMode) count += 1;
+    if (f.eo !== F2L_FILTER_DEFAULTS.eo) count += 1;
     return count;
   }
 
@@ -1121,6 +1136,8 @@ export class TrainerView {
       const key = sel.dataset.setting;
       let val = ms[key];
       if (key === 'targetPair') val = normalizePairTarget(val);
+      // Saved legacy 'random' behaves like 'all' and displays as All 4 slots.
+      if (key === 'slot' && val === 'random') val = 'all';
       sel.value = String(val ?? '');
       if (key === 'exactDepth') {
         const hide = ms.depthMode !== 'exact';
@@ -1203,6 +1220,7 @@ export class TrainerView {
     if (mode !== 'f2l') return;
     if (setting === 'drillOrder') { this._patchF2L({ drillOrder: rawValue }, true); return; }
     if (setting === 'displayMode') { this._patchF2L({ displayMode: rawValue }, false); return; }
+    if (setting === 'eo') { this._patchF2L({ eo: rawValue }, true); return; }
     if (setting === 'slot') { this._patchF2L({ slot: rawValue }, true); return; }
     if (setting === 'preAuf') { this._patchF2L({ preAuf: rawValue }, true); return; }
     if (setting === 'rotateY') { this._patchF2L({ rotateY: rawValue }, true); return; }
@@ -1478,6 +1496,8 @@ export class TrainerView {
     const order = settings.drillOrder;
     let caseId = null;
     let recap = null;
+    let mirrorPair = null;
+    let slotOverride = null;
     if (order === 'recap') {
       const step = nextRecapCase(pool, this._recapState, Math.random);
       if (!step.caseId) return null;
@@ -1486,6 +1506,22 @@ export class TrainerView {
       recap = { position: step.position, total: step.total, remaining: step.remaining };
     } else if (order === 'weighted') {
       caseId = pickWeightedCaseId(pool, this.store.modes.f2l.caseStats || {}, Math.random, this.store.modes.f2l.reps);
+    } else if (order === 'mirrorPairs') {
+      const step = nextMirrorPairCase(pool, this._mirrorPairState, Math.random);
+      if (!step.caseId) return null;
+      this._mirrorPairState = step.state;
+      caseId = step.caseId;
+      mirrorPair = { index: step.pairIndex, size: step.pairSize };
+    } else if (order === 'weakestSlot') {
+      const pick = pickWeakestSlotDrill({
+        pool,
+        slotPool: f2lSlotPool(settings.slot),
+        slotStats: this.store.modes.f2l.slotStats || {},
+        rng: Math.random,
+      });
+      if (!pick) return null;
+      caseId = pick.caseId;
+      slotOverride = pick.slot;
     } else {
       caseId = pickRandomCaseId(pool, Math.random, this._lastF2LCaseId);
     }
@@ -1495,7 +1531,7 @@ export class TrainerView {
       drill = buildF2LDrill({
         caseId,
         crossColor: settings.crossColor,
-        slot: settings.slot,
+        slot: slotOverride || settings.slot,
         preAuf: settings.preAuf,
         rotateY: settings.rotateY,
         rng: Math.random,
@@ -1516,6 +1552,7 @@ export class TrainerView {
       repId: null,
       revealed: false,
       recap,
+      mirrorPair,
       analysis: null,
       plan: null,
       planning: false,
@@ -1698,6 +1735,7 @@ export class TrainerView {
     this.queues[mode] = [];
     if (mode === 'f2l') {
       this._recapState = null;
+      this._mirrorPairState = null;
       this._lastF2LCaseId = null;
     }
     if (this.engine.state === S.RUNNING && this.mode === mode) return;
@@ -2442,16 +2480,23 @@ export class TrainerView {
       bits.push(`<span class="trainer-info-pill">${escapeHtml(F2L_SLOT_LABELS[drill.slot] || drill.slot)}</span>`);
       if (drill.rotateY && drill.rotateY !== 'none') bits.push(`<span class="trainer-info-pill">Rotation ${escapeHtml(drill.rotateY)}</span>`);
       if (drill.preAuf && drill.preAuf !== 'none') bits.push(`<span class="trainer-info-pill">Pre-AUF ${escapeHtml(drill.preAuf)}</span>`);
-      if (drill.eo) {
+      // Live EO hint (badge + rotation warning) is opt-in; EO still appears in
+      // the post-solve reveal, Cases selector and Case stats.
+      if (f.showEoHint && drill.eo) {
         const eoText = drill.eoText || (drill.eo === 'good' ? 'Good EO' : 'Bad EO');
         const eoClass = drill.eo === 'good' ? ' is-eo-good' : ' is-eo-bad';
         const eoTip = drill.eoDiffers
           ? `Live edge orientation; this case is ${drill.caseEo === 'good' ? 'Good' : 'Bad'} EO in the FR frame`
           : 'Edge orientation of the pair for this drill';
         bits.push(`<span class="trainer-info-pill${eoClass}" data-eo="${escapeHtml(drill.eo)}" data-tooltip="${escapeHtml(eoTip)}">${escapeHtml(eoText)}</span>`);
+        if (drill.eoDiffers && drill.rotateY && drill.rotateY !== 'none') {
+          const caseEoText = drill.caseEo === 'good' ? 'Good EO' : 'Bad EO';
+          bits.push(`<span class="trainer-info-pill is-warn" data-eo-rotation-warning data-tooltip="This rotation changes the live edge orientation; the case is ${escapeHtml(caseEoText)} in the standard FR frame">Rotation ${escapeHtml(drill.rotateY)} changes EO</span>`);
+        }
       }
       if (drill.bNote) bits.push(`<span class="trainer-info-pill is-warn" data-b-note data-tooltip="Back-slot mirrors can require B moves; keep to the back slot or expect a regrip">${escapeHtml(drill.bNote)}</span>`);
       if (entry.recap) bits.push(`<span class="trainer-info-pill">Recap ${entry.recap.position} / ${entry.recap.total}</span>`);
+      if (entry.mirrorPair) bits.push(`<span class="trainer-info-pill" data-mirror-pair>Mirror pair ${entry.mirrorPair.index} / ${entry.mirrorPair.size}</span>`);
     }
     if (this.scrambleMetaEl) this.scrambleMetaEl.innerHTML = bits.join('');
   }
@@ -2881,6 +2926,7 @@ export class TrainerView {
         }
         if (mode === 'f2l') {
           bucket.caseStats = computeF2LCaseStats(bucket.reps);
+          bucket.slotStats = computeF2LSlotStats(bucket.reps);
         }
         entry.repId = rep.id;
         entry.revealed = false;
@@ -2892,7 +2938,7 @@ export class TrainerView {
     }
     if (rep && mode === 'f2l') {
       const f = this.store.settings.f2l;
-      if (f.drillOrder === 'weighted' || f.filter === 'weakest') {
+      if (f.drillOrder === 'weighted' || f.drillOrder === 'weakestSlot' || f.filter === 'weakest') {
         this.queues.f2l = [];
         this._fillF2LQueue();
       }
@@ -3236,6 +3282,60 @@ export class TrainerView {
       + '<button class="timer-text-btn" type="button" data-action="open-solver">Open in Solver</button></div>';
   }
 
+  _f2lRouteCardHtml(route) {
+    const pills = [`${route.moveCount} ${route.moveCount === 1 ? 'move' : 'moves'}`];
+    if (route.costText) pills.push(`Cost ${route.costText}`);
+    pills.push(`${route.regrips} regrip${route.regrips === 1 ? '' : 's'}`);
+    if (route.awkward > 0) pills.push(`${route.awkward} awkward`);
+    const sourceLabel = route.source === 'primary'
+      ? 'Primary algorithm'
+      : (route.source === 'library' ? 'Library algorithm' : 'Original example');
+    const pillHtml = pills.map((p) => `<span class="trainer-info-pill">${escapeHtml(p)}</span>`).join('');
+    return `<div class="trainer-route" data-route-kind="${escapeHtml(route.kind)}" data-route-source="${escapeHtml(route.source)}" data-route-moves="${route.moveCount}" data-route-cost="${escapeHtml(route.costText || '')}" data-route-regrips="${route.regrips}">`
+      + '<div class="trainer-route-main">'
+      + `<div class="trainer-route-head"><span class="trainer-route-label">${escapeHtml(route.label)}</span>${pillHtml}</div>`
+      + `<div class="trainer-route-moves">${moveTokensHtml(route.text || '')}</div>`
+      + `<div class="trainer-route-meta">${escapeHtml(sourceLabel)} · verified from this setup</div>`
+      + '</div></div>';
+  }
+
+  _f2lRouteCompareHtml(drill) {
+    const comparison = buildF2LRouteComparison(drill);
+    const routes = Array.isArray(comparison.routes) ? comparison.routes : [];
+    if (!routes.length) return '';
+    const both = Boolean(comparison.compared) && routes.length > 1;
+    const label = both ? 'Route comparison' : 'Route';
+    const note = both
+      ? 'Both routes solve this exact setup: rotationless F/B trigger and rotated y + <R,U,L,D>.'
+      : 'Only one verified route exists for this setup.';
+    return `<div class="trainer-section-label">${escapeHtml(label)}</div>`
+      + `<div class="trainer-route-note" data-route-compared="${both ? 'true' : 'false'}">${escapeHtml(note)}</div>`
+      + `<div class="trainer-routes trainer-route-compare" data-route-compare data-route-count="${routes.length}">${routes.map((route) => this._f2lRouteCardHtml(route)).join('')}</div>`;
+  }
+
+  _f2lSlotMasteryHtml(caseId, currentSlot = '') {
+    const row = (this.store.modes.f2l.slotStats || {})[caseId] || {};
+    const decimals = this._timerDecimals();
+    const cells = F2L_SLOT_KEYS.map((slot) => {
+      const stat = row[slot] || null;
+      const reps = stat ? stat.reps : 0;
+      const clean = stat ? stat.clean : 0;
+      const ok = stat ? stat.ok : 0;
+      const best = stat && stat.best ? formatMetric(stat.best, decimals) : '—';
+      const recent = stat && stat.recentAvg ? formatMetric(stat.recentAvg, decimals) : '—';
+      const main = reps
+        ? `${reps} ${reps === 1 ? 'rep' : 'reps'} · ${clean} clean${ok !== clean ? ` · ${ok} OK` : ''}`
+        : 'No reps yet';
+      const cls = `trainer-slot-item${slot === currentSlot ? ' is-current' : ''}${reps ? '' : ' is-empty'}`;
+      return `<div class="${cls}" data-slot="${slot}" data-slot-reps="${reps}" data-slot-clean="${clean}" data-slot-ok="${ok}" data-slot-best="${stat ? stat.best : 0}" data-slot-recent="${stat ? stat.recentAvg : 0}">`
+        + `<span class="trainer-slot-name">${escapeHtml(slot)}</span>`
+        + `<span class="trainer-slot-main">${escapeHtml(main)}</span>`
+        + `<span class="trainer-slot-sub">Best ${escapeHtml(best)} · Recent avg ${escapeHtml(recent)}</span>`
+        + '</div>';
+    }).join('');
+    return `<div class="trainer-slot-grid" data-slot-mastery="${escapeHtml(caseId)}">${cells}</div>`;
+  }
+
   _f2lRevealHtml(entry) {
     const drill = entry.drill;
     const caseId = entry.caseId;
@@ -3273,6 +3373,8 @@ export class TrainerView {
       parts.push(`<div class="trainer-section-label">Slot algorithm (${escapeHtml(drill.slot)} slot)</div>`);
       parts.push(`<div class="trainer-alg-moves is-sub">${escapeHtml(drill.slotAlgText)}</div>`);
     }
+    const routeCompareHtml = this._f2lRouteCompareHtml(drill);
+    if (routeCompareHtml) parts.push(routeCompareHtml);
     const alts = Array.isArray(drill.alternatives) ? drill.alternatives : [];
     if (alts.length) {
       parts.push('<div class="trainer-section-label">Library algorithms</div>');
@@ -3304,6 +3406,8 @@ export class TrainerView {
     parts.push(`<div class="trainer-reveal-facts">${statFacts.map(([label, value]) => (
       `<div class="trainer-fact"><span class="trainer-fact-label">${escapeHtml(label)}</span><span class="trainer-fact-text">${escapeHtml(value)}</span></div>`
     )).join('')}</div>`);
+    parts.push('<div class="trainer-section-label">Per-slot mastery</div>');
+    parts.push(this._f2lSlotMasteryHtml(caseId, drill.slot));
     const learnBtn = `<button class="timer-text-btn trainer-learn-toggle${learned ? ' is-learned' : ''}" type="button" data-action="toggle-learned" data-case-id="${escapeHtml(caseId)}" aria-pressed="${learned ? 'true' : 'false'}">${learned ? '✓ Learned' : 'Mark as learned'}</button>`;
     parts.push('<div class="trainer-reveal-actions">'
       + `<button class="timer-text-btn" type="button" data-action="play-route" data-route="0" data-replay-key="f2l-${escapeHtml(caseId)}">Play in 3D</button>`
@@ -3394,6 +3498,25 @@ export class TrainerView {
     return `<div class="trainer-panel-muted">${escapeHtml(note)}</div><div class="trainer-depth-grid">${rows.join('')}</div>`;
   }
 
+  _caseSlotBreakdownHtml(caseId) {
+    const row = (this.store.modes.f2l.slotStats || {})[caseId] || {};
+    const decimals = this._timerDecimals();
+    const bits = F2L_SLOT_KEYS.map((slot) => {
+      const stat = row[slot] || null;
+      const reps = stat ? stat.reps : 0;
+      const clean = stat ? stat.clean : 0;
+      const ok = stat ? stat.ok : 0;
+      const best = stat && stat.best ? formatMetric(stat.best, decimals) : '—';
+      const recent = stat && stat.recentAvg ? formatMetric(stat.recentAvg, decimals) : '—';
+      const tip = stat && reps
+        ? `${slot}: ${reps} ${reps === 1 ? 'rep' : 'reps'} · ${clean} clean · ${ok} OK · best ${best} · recent avg ${recent}`
+        : `${slot}: no reps yet`;
+      const value = stat && reps ? `${reps}/${clean}` : '—';
+      return `<span class="trainer-slot-mini${stat && reps ? '' : ' is-empty'}" data-slot="${slot}" data-slot-reps="${reps}" data-slot-clean="${clean}" title="${escapeHtml(tip)}">${escapeHtml(slot)} ${escapeHtml(value)}</span>`;
+    }).join('<span class="trainer-slot-sep" aria-hidden="true">|</span>');
+    return `<span class="trainer-slot-breakdown" data-case-slots="${escapeHtml(caseId)}">${bits}</span>`;
+  }
+
   _caseTableHtml() {
     const caseStats = this.store.modes.f2l.caseStats || {};
     const learnedSet = this._f2lLearnedSet();
@@ -3410,7 +3533,7 @@ export class TrainerView {
       const mark = active ? (sort.dir === 'asc' ? ' ↑' : ' ↓') : '';
       const ariaSort = active ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none';
       return `<th aria-sort="${ariaSort}"><button class="trainer-th-btn${active ? ' is-active' : ''}" type="button" data-action="sort-case" data-sort-key="${key}">${escapeHtml(label)}${mark}</button></th>`;
-    }).join('');
+    }).join('') + '<th class="trainer-th-static">Slots</th>';
     const timeCell = (value) => {
       if (!value) return '<td class="is-num is-muted">—</td>';
       return `<td class="is-num">${escapeHtml(formatMetric(value, decimals))}</td>`;
@@ -3429,6 +3552,7 @@ export class TrainerView {
         + `<td class="is-num${row.attempts ? '' : ' is-muted'}">${row.attempts}</td>`
         + timeCell(row.best) + timeCell(row.avg) + timeCell(row.lastTime)
         + `<td class="${row.lastPracticed ? 'is-mono' : 'is-muted'}">${escapeHtml(row.lastPracticed ? formatTimestamp(row.lastPracticed) : '—')}</td>`
+        + `<td class="trainer-slot-td">${this._caseSlotBreakdownHtml(row.id)}</td>`
         + '</tr>';
     }).join('');
     const note = `${table.length} F2L cases · click a column to sort · times in seconds`;
@@ -3831,7 +3955,10 @@ export class TrainerView {
     const idx = bucket.reps.findIndex((r) => r && r.id === id);
     if (idx < 0) return;
     bucket.reps.splice(idx, 1);
-    if (mode === 'f2l') bucket.caseStats = computeF2LCaseStats(bucket.reps);
+    if (mode === 'f2l') {
+      bucket.caseStats = computeF2LCaseStats(bucket.reps);
+      bucket.slotStats = computeF2LSlotStats(bucket.reps);
+    }
     const entry = this._currentEntry();
     if (entry && entry.repId === id) {
       entry.repId = null;
@@ -3841,7 +3968,7 @@ export class TrainerView {
     if (this.detailRepId === id) this._closeRepModal();
     if (mode === 'f2l') {
       const f = this.store.settings.f2l;
-      if (f.drillOrder === 'weighted' || f.filter === 'weakest') {
+      if (f.drillOrder === 'weighted' || f.drillOrder === 'weakestSlot' || f.filter === 'weakest') {
         this.queues.f2l = [];
         this._fillF2LQueue();
       }
@@ -3862,7 +3989,10 @@ export class TrainerView {
       return;
     }
     const rep = bucket.reps.pop();
-    if (mode === 'f2l') bucket.caseStats = computeF2LCaseStats(bucket.reps);
+    if (mode === 'f2l') {
+      bucket.caseStats = computeF2LCaseStats(bucket.reps);
+      bucket.slotStats = computeF2LSlotStats(bucket.reps);
+    }
     const entry = this._currentEntry();
     if (entry && entry.repId === rep.id) {
       entry.repId = null;
@@ -3872,7 +4002,7 @@ export class TrainerView {
     if (this.detailRepId === rep.id) this._closeRepModal();
     if (mode === 'f2l') {
       const f = this.store.settings.f2l;
-      if (f.drillOrder === 'weighted' || f.filter === 'weakest') {
+      if (f.drillOrder === 'weighted' || f.drillOrder === 'weakestSlot' || f.filter === 'weakest') {
         this.queues.f2l = [];
         this._fillF2LQueue();
       }

@@ -148,6 +148,11 @@
 
 /* ----------------------------------------------------------- config bar */
 .trainer-config {
+  /* .timer-fade turns every sibling into a stacking context (transform);
+     lift the config bar so its Filters popover paints above the stage and
+     panels below it on narrow screens (same fix as .timer-controls). */
+  position: relative;
+  z-index: 20;
   display: flex;
   align-items: center;
   gap: 7px 10px;
@@ -294,6 +299,7 @@
 }
 .trainer-filters-pop .trainer-select { flex: 1 1 auto; min-width: 0; max-width: 190px; }
 .trainer-filters-pop .trainer-field-label { flex: 0 0 auto; }
+.trainer-filters-pop > .timer-chip { align-self: flex-start; }
 
 .trainer-select.is-hidden-field { display: none; }
 .trainer-field.is-hidden-field { display: none; }
@@ -933,6 +939,98 @@
 }
 .trainer-route-actions { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 
+/* Post-solve F2L route comparison: two verified routes sit side by side on
+   desktop so the reveal stays compact above the session history. */
+.trainer-route-note {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.trainer-route-compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 6px;
+  align-items: stretch;
+}
+.trainer-route-compare .trainer-route {
+  flex-direction: column;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  gap: 5px;
+  padding: 8px 10px;
+  min-width: 0;
+}
+.trainer-route-compare .trainer-route-main { flex: 0 0 auto; }
+.trainer-route-compare .trainer-route-moves { font-size: 12.5px; line-height: 1.5; }
+.trainer-route-compare .trainer-info-pill { height: 22px; padding: 0 8px; font-size: 10.5px; }
+
+/* Per-slot mastery tiles (post-solve reveal) and the compact FR | FL | BR | BL
+   breakdown inside the Case stats table. */
+.trainer-slot-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.trainer-slot-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--border-soft);
+  background: var(--inset);
+  font-variant-numeric: tabular-nums;
+}
+.trainer-slot-item.is-current {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border-soft));
+  background: color-mix(in srgb, var(--accent) 7%, var(--inset));
+}
+.trainer-slot-item.is-empty { opacity: 0.72; }
+.trainer-slot-name {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.trainer-slot-item.is-current .trainer-slot-name { color: var(--accent); }
+.trainer-slot-main {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+.trainer-slot-sub {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.trainer-case-table th.trainer-th-static {
+  padding: 8px 10px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  text-align: left;
+}
+.trainer-case-table td.trainer-slot-td { padding-top: 6px; padding-bottom: 6px; }
+.trainer-slot-breakdown {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-soft);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.trainer-slot-mini.is-empty { color: var(--muted); }
+.trainer-slot-sep { color: var(--border-strong); }
+
 .trainer-reveal-facts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
@@ -1544,6 +1642,7 @@
   .trainer-stage { min-height: 160px; }
   .trainer-stats { gap: 6px 16px; }
   .trainer-depth-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .trainer-slot-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .trainer-modal-backdrop { padding: 12px; align-items: flex-end; }
   .trainer-selector-card { max-height: 86vh; }
   .trainer-selector-stats { display: none; }

@@ -38,7 +38,11 @@ import { LIBRARY_COLOR_NAMES } from '../algorithms/caseState.js';
 import {
   resolveSlotAlg, classifyF2LEO, isOuterBMove, eoPillText,
 } from '../algorithms/f2lTools.js';
-import { computeF2LCaseStats, F2L_CASE_IDS as STORE_F2L_CASE_IDS } from '../../core/trainerData.js';
+import { F2L_SIGNATURES } from '../../algs/data.js';
+import {
+  computeF2LCaseStats, computeF2LSlotStats, F2L_CASE_IDS as STORE_F2L_CASE_IDS,
+  F2L_SLOT_KEYS,
+} from '../../core/trainerData.js';
 import {
   trimmedAverage, meanOf, bestSingle, formatTime, formatMetric,
 } from '../timer/timerEngine.js';
@@ -61,10 +65,37 @@ export const DEPTH_RANGES = Object.freeze({
 });
 
 export const F2L_SLOT_LABELS = Object.freeze({
-  FR: 'FR only', FL: 'FL', BR: 'BR', BL: 'BL', random: 'Random slot',
+  FR: 'FR', FL: 'FL', BR: 'BR', BL: 'BL',
+  front: 'Front (FR/FL)', back: 'Back (BR/BL)', all: 'All 4 slots', random: 'Random slot',
 });
 export const F2L_ROTATE_Y_OPTIONS = Object.freeze(['none', 'y', "y'", 'y2']);
 export const F2L_PRE_AUF_OPTIONS = Object.freeze(['none', 'U', "U'", 'U2']);
+
+// Slot presets: concrete slots plus the Front/Back/All pools. The legacy
+// persisted 'random' key stays valid and resolves exactly like 'all'.
+export const F2L_SLOT_PRESETS = Object.freeze({
+  FR: Object.freeze(['FR']),
+  FL: Object.freeze(['FL']),
+  BR: Object.freeze(['BR']),
+  BL: Object.freeze(['BL']),
+  front: Object.freeze(['FR', 'FL']),
+  back: Object.freeze(['BR', 'BL']),
+  all: Object.freeze(['FR', 'FL', 'BR', 'BL']),
+  random: Object.freeze(['FR', 'FL', 'BR', 'BL']),
+});
+
+/** Concrete slot pool for a slot setting (invalid values fall back to FR). */
+export function f2lSlotPool(slotSetting) {
+  const key = String(slotSetting ?? 'FR');
+  const preset = F2L_SLOT_PRESETS[key] || F2L_SLOT_PRESETS.FR;
+  return preset.slice();
+}
+
+/** Resolve one concrete served slot for a slot setting using `rng`. */
+export function resolveF2LSlotChoice(slotSetting, rng = Math.random) {
+  const pool = f2lSlotPool(slotSetting);
+  return pool.length === 1 ? pool[0] : pickOne(pool, rng);
+}
 
 const CUBE_FACES = ['U', 'R', 'F', 'D', 'L', 'B'];
 const OPPOSITE = { U: 'D', D: 'U', R: 'L', L: 'R', F: 'B', B: 'F' };
@@ -1179,7 +1210,7 @@ export function f2lAlgorithmsForCase(id, opts = {}) {
 /**
  * Build one F2L drill: scramble, relabeled solution, replay states and
  * display metadata.
- *   slot: 'FR'|'FL'|'BR'|'BL'|'random'
+ *   slot: 'FR'|'FL'|'BR'|'BL'|'random'|'front'|'back'|'all' (concrete slot served)
  *   preAuf: 'none'|'random'|'U'|"U'"|'U2'
  *   rotateY: 'none'|'random'|'y'|"y'"|'y2'
  */
@@ -1189,8 +1220,7 @@ export function buildF2LDrill(opts = {}) {
   if (!item) throw new Error(`Unknown F2L case: ${caseId}`);
   const rng = typeof opts.rng === 'function' ? opts.rng : Math.random;
   const crossColor = opts.crossColor === 'yellow' ? 'yellow' : 'white';
-  const requestedSlot = ['FR', 'FL', 'BR', 'BL'].includes(opts.slot) ? opts.slot : 'FR';
-  const slot = opts.slot === 'random' ? pickOne(['FR', 'FL', 'BR', 'BL'], rng) : requestedSlot;
+  const slot = resolveF2LSlotChoice(opts.slot, rng);
   const resolvedPreAuf = opts.preAuf === 'random' || !F2L_PRE_AUF_OPTIONS.includes(opts.preAuf)
     ? (opts.preAuf === 'random' ? pickOne(F2L_PRE_AUF_OPTIONS, rng) : 'none')
     : opts.preAuf;
@@ -1291,6 +1321,127 @@ export function buildF2LDrill(opts = {}) {
     adjusted,
     alternatives: f2lAlgorithmsForCase(caseId, { slot, rotateY: resolvedRotateY }),
   };
+}
+
+// ---------------------------------------------------------------------------
+// F2L route comparison (rotationless F/B trigger vs rotated y + <R,U,L,D>)
+// ---------------------------------------------------------------------------
+
+const F2L_SIGNATURE_BY_NUMBER = new Map(
+  (Array.isArray(F2L_SIGNATURES) ? F2L_SIGNATURES : [])
+    .filter((s) => s && Number.isFinite(Number(s.id)))
+    .map((s) => [Number(s.id), s]),
+);
+
+const ROTATED_RULD_TOKEN = /^(?:y2|y|y'|[RULD](?:2|')?)$/;
+const STRICT_RULD_TOKEN = /^[RULD](?:2|')?$/;
+
+export const F2L_ROUTE_KIND_LABELS = Object.freeze({
+  fb: 'Rotationless F/B trigger',
+  rotated: 'Rotated y + <R,U,L,D>',
+  ruld: 'Rotationless <R,U,L,D>',
+  other: 'Algorithm route',
+});
+
+/**
+ * Classify one route's algorithm moves:
+ *   fb      outer F/B trigger moves with zero whole-cube rotation tokens
+ *   rotated y/y' rotation mixed only with <R,U,L,D> moves (at least one turn)
+ *   ruld    rotationless strict <R,U,L,D>
+ *   other   wide/slice or otherwise mixed routes — never mislabelled
+ */
+export function classifyF2LRoute(movesInput) {
+  let tokens;
+  if (Array.isArray(movesInput)) tokens = movesInput.map((m) => String(m).trim()).filter(Boolean);
+  else {
+    try { tokens = parseAlg(String(movesInput ?? '')); } catch (err) { return null; }
+  }
+  if (!tokens.length) return null;
+  const hasOuterFB = tokens.some((m) => m[0] === 'F' || m[0] === 'B');
+  const hasRotation = tokens.some((m) => m[0] === 'x' || m[0] === 'y' || m[0] === 'z');
+  if (hasOuterFB && !hasRotation) return 'fb';
+  const hasY = tokens.some((m) => m === 'y' || m === "y'");
+  const allRotYOrRULD = tokens.every((m) => ROTATED_RULD_TOKEN.test(m));
+  const hasRULD = tokens.some((m) => 'RULD'.includes(m[0]));
+  if (hasY && allRotYOrRULD && hasRULD) return 'rotated';
+  if (tokens.every((m) => STRICT_RULD_TOKEN.test(m))) return 'ruld';
+  return 'other';
+}
+
+/**
+ * Compare the drill's genuine routes after transforming the primary
+ * algorithm, library alternatives and the library's normalised example
+ * (F2L_SIGNATURES.exampleNorm) for the served slot and rotation. Every
+ * candidate is applied to the real drill start and kept only when it solves.
+ * When both a rotationless F/B route and a rotated y + <R,U,L,D> route exist
+ * both are returned; otherwise a single verified route is returned.
+ */
+export function buildF2LRouteComparison(drill) {
+  const caseId = drill && typeof drill.caseId === 'string' ? drill.caseId : '';
+  const item = F2L_BY_ID.get(caseId);
+  if (!item) return { caseId, slot: '', rotateY: '', compared: false, routes: [] };
+  const slot = F2L_DRILL_SLOTS.includes(drill.slot) ? drill.slot : 'FR';
+  const rotateY = F2L_ROTATE_Y_OPTIONS.includes(drill.rotateY) ? drill.rotateY : 'none';
+  const prefix = Array.isArray(drill.preAufPrefix) ? drill.preAufPrefix.slice() : [];
+  let start;
+  try {
+    const startMoves = Array.isArray(drill.scrambleMoves)
+      ? drill.scrambleMoves
+      : invertAlg(Array.isArray(drill.algMoves) ? drill.algMoves : []);
+    start = new Cube().applyAlg(startMoves);
+  } catch (err) {
+    return { caseId, slot, rotateY, compared: false, routes: [] };
+  }
+
+  const candidates = [];
+  const ordered = caseAlgorithms(item).slice()
+    .sort((a, b) => Number(Boolean(b.recommended)) - Number(Boolean(a.recommended)));
+  for (const alg of ordered) {
+    candidates.push({ source: alg.recommended ? 'primary' : 'library', moves: alg.moves });
+  }
+  const sig = F2L_SIGNATURE_BY_NUMBER.get(Number(item.number));
+  if (sig && sig.exampleNorm) candidates.push({ source: 'original', moves: sig.exampleNorm });
+
+  const seen = new Set();
+  const verified = [];
+  const special = new Map();
+  for (const cand of candidates) {
+    let resolved;
+    try { resolved = resolveF2LDrillAlg(item, cand.moves, slot, rotateY); } catch (err) { continue; }
+    const solution = [...prefix, ...resolved.moves];
+    if (!solution.length) continue;
+    const text = formatAlg(solution);
+    if (seen.has(text)) continue;
+    seen.add(text);
+    let end;
+    try { end = start.clone().applyAlg(solution); } catch (err) { continue; }
+    if (!end.isSolved()) continue;
+    const kind = classifyF2LRoute(resolved.moves) || 'other';
+    const scored = scoreMoves(solution);
+    const route = {
+      kind,
+      label: F2L_ROUTE_KIND_LABELS[kind],
+      source: cand.source,
+      algText: resolved.alg,
+      moves: solution,
+      text,
+      moveCount: solution.length,
+      cost: scored.total,
+      costText: formatCost(scored.total),
+      regrips: scored.regrips,
+      awkward: scored.awkward,
+    };
+    verified.push(route);
+    if ((kind === 'fb' || kind === 'rotated') && !special.has(kind)) special.set(kind, route);
+  }
+
+  const fb = special.get('fb') || null;
+  const rotated = special.get('rotated') || null;
+  if (fb && rotated) return { caseId, slot, rotateY, compared: true, routes: [fb, rotated] };
+  // Only one genuine route: keep the drill's transformed primary algorithm
+  // with its truthful label (never swap in a different example route).
+  const single = verified[0] || null;
+  return { caseId, slot, rotateY, compared: false, routes: single ? [single] : [] };
 }
 
 // ---------------------------------------------------------------------------
@@ -1484,6 +1635,197 @@ export function shuffleCaseDeck(ids, rng = Math.random) {
   return shuffleInPlace((Array.isArray(ids) ? ids.slice() : []), rng);
 }
 
+/**
+ * Fresh cycle for Mirror pairs: every case in the pool exactly once, with
+ * each asymmetric case and its mirror partner grouped back-to-back.
+ * Self-symmetric cases and cases whose partner is filtered out form a
+ * single-item pair, so no case ever repeats or loops.
+ */
+export function buildMirrorPairQueue(pool, rng = Math.random) {
+  const list = Array.isArray(pool) ? pool.slice() : [];
+  const poolSet = new Set(list);
+  const visited = new Set();
+  const groups = [];
+  for (const id of list) {
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const partner = f2lCaseById(id)?.mirrorOf || id;
+    if (partner !== id && poolSet.has(partner) && !visited.has(partner)) {
+      visited.add(partner);
+      const pair = [id, partner];
+      if (rng() < 0.5) pair.reverse();
+      groups.push(pair);
+    } else {
+      groups.push([id]);
+    }
+  }
+  shuffleInPlace(groups, rng);
+  const queue = [];
+  for (const group of groups) queue.push(...group);
+  return queue;
+}
+
+/**
+ * Draw the next Mirror pairs case. State carries the remaining queue plus
+ * the current pair position (1..pairSize) for progress display.
+ */
+export function nextMirrorPairCase(pool, state, rng = Math.random) {
+  const list = Array.isArray(pool) ? pool.slice() : [];
+  if (!list.length) {
+    return { caseId: null, state: null, pairIndex: 0, pairSize: 0, remaining: 0, reshuffled: false };
+  }
+  const poolSet = new Set(list);
+  let remaining = state && Array.isArray(state.remaining)
+    ? state.remaining.filter((id) => poolSet.has(id))
+    : [];
+  let reshuffled = false;
+  if (!remaining.length) {
+    remaining = buildMirrorPairQueue(list, rng);
+    reshuffled = true;
+  }
+  const caseId = remaining[0];
+  let pairIndex = 1;
+  let pairSize = 1;
+  const partner = f2lCaseById(caseId)?.mirrorOf || caseId;
+  if (!reshuffled && state && state.pendingPartner === caseId) {
+    pairIndex = 2;
+    pairSize = 2;
+  } else if (partner !== caseId && remaining.length > 1 && remaining[1] === partner) {
+    pairSize = 2;
+  }
+  const nextRemaining = remaining.slice(1);
+  const pendingPartner = pairSize === 2 && pairIndex === 1 ? partner : null;
+  return {
+    caseId,
+    state: { remaining: nextRemaining, pairIndex, pairSize, pendingPartner },
+    pairIndex,
+    pairSize,
+    remaining: nextRemaining.length,
+    reshuffled,
+  };
+}
+
+function weightedPick(rows, rng) {
+  if (!rows.length) return null;
+  let total = 0;
+  for (const row of rows) total += row.weight;
+  if (!(total > 0)) return rows[rows.length - 1];
+  let roll = rng() * total;
+  for (const row of rows) {
+    roll -= row.weight;
+    if (roll <= 0) return row;
+  }
+  return rows[rows.length - 1];
+}
+
+/** Aggregate per-slot totals across the active case pool. */
+export function f2lSlotTotals(slotPool, pool, slotStats) {
+  const stats = slotStats && typeof slotStats === 'object' ? slotStats : {};
+  const slots = Array.isArray(slotPool) && slotPool.length ? slotPool : ['FR'];
+  const cases = Array.isArray(pool) ? [...new Set(pool)] : [];
+  const rows = [];
+  for (const slot of slots) {
+    if (!F2L_SLOT_KEYS.includes(slot)) continue;
+    let reps = 0;
+    let clean = 0;
+    let okWeighted = 0;
+    let recentSum = 0;
+    for (const id of cases) {
+      const entry = stats[id] && stats[id][slot];
+      if (!entry) continue;
+      reps += Number(entry.reps) || 0;
+      clean += Number(entry.clean) || 0;
+      const ok = Number(entry.ok) || 0;
+      const recent = Number(entry.recentAvg) || 0;
+      if (ok > 0 && recent > 0) {
+        okWeighted += ok;
+        recentSum += recent * ok;
+      }
+    }
+    rows.push({
+      slot,
+      reps,
+      clean,
+      recentAvg: okWeighted > 0 ? recentSum / okWeighted : 0,
+    });
+  }
+  return rows;
+}
+
+/**
+ * Slot weights for Weakest slot: fewer clean reps and a slower recent average
+ * both raise the weight. With no history at all every slot has equal weight.
+ */
+export function f2lSlotWeights(slotPool, pool, slotStats) {
+  const rows = f2lSlotTotals(slotPool, pool, slotStats);
+  if (!rows.length) return [];
+  const anyHistory = rows.some((r) => r.reps > 0);
+  if (!anyHistory) return rows.map((r) => ({ ...r, weight: 1 }));
+  const maxClean = Math.max(...rows.map((r) => r.clean));
+  const maxAvg = Math.max(...rows.map((r) => r.recentAvg), 0);
+  return rows.map((r) => ({
+    ...r,
+    weight: 1
+      + (maxClean - r.clean)
+      + (maxAvg > 0 ? r.recentAvg / maxAvg : 0)
+      + (r.reps === 0 ? 1 : 0),
+  }));
+}
+
+/** Case weights within one slot: fewest clean reps / slowest recent average. */
+export function weakestSlotCaseWeights(slot, pool, slotStats) {
+  const stats = slotStats && typeof slotStats === 'object' ? slotStats : {};
+  const cases = Array.isArray(pool) ? pool : [];
+  const rows = cases.map((id) => {
+    const entry = stats[id] && stats[id][slot];
+    return {
+      id,
+      reps: Number(entry?.reps) || 0,
+      clean: Number(entry?.clean) || 0,
+      ok: Number(entry?.ok) || 0,
+      recentAvg: Number(entry?.recentAvg) || 0,
+    };
+  });
+  if (!rows.length) return [];
+  const anyHistory = rows.some((r) => r.reps > 0);
+  if (!anyHistory) return rows.map((r) => ({ ...r, weight: 1 }));
+  const maxClean = Math.max(...rows.map((r) => r.clean));
+  const maxAvg = Math.max(...rows.map((r) => r.recentAvg), 0);
+  return rows.map((r) => ({
+    ...r,
+    weight: 1
+      + (maxClean - r.clean)
+      + (maxAvg > 0 ? r.recentAvg / maxAvg : 0)
+      + (r.reps === 0 ? 1 : 0),
+  }));
+}
+
+/**
+ * Pick one Weakest slot drill: choose a slot from the active SLOT pool by
+ * weakness weights, then a case from the active case pool for that slot.
+ * With no history both picks are uniform (even fallback).
+ */
+export function pickWeakestSlotDrill(opts = {}) {
+  const pool = Array.isArray(opts.pool) ? opts.pool : [];
+  if (!pool.length) return null;
+  const rng = typeof opts.rng === 'function' ? opts.rng : Math.random;
+  const slotPool = Array.isArray(opts.slotPool) && opts.slotPool.length
+    ? opts.slotPool
+    : f2lSlotPool(opts.slot);
+  const slotWeights = f2lSlotWeights(slotPool, pool, opts.slotStats);
+  const slotPick = weightedPick(slotWeights, rng);
+  if (!slotPick) return null;
+  const caseWeights = weakestSlotCaseWeights(slotPick.slot, pool, opts.slotStats);
+  const casePick = weightedPick(caseWeights, rng);
+  if (!casePick) return null;
+  return {
+    slot: slotPick.slot,
+    caseId: casePick.id,
+    slotWeights,
+    caseWeights,
+  };
+}
+
 /** Fresh drill case pick for the chosen order (Recap callers keep the state). */
 export function pickDrillCaseId(opts = {}) {
   const order = opts.order || 'random';
@@ -1494,6 +1836,15 @@ export function pickDrillCaseId(opts = {}) {
   if (order === 'recap') {
     const step = nextRecapCase(pool, opts.recapState || null, rng);
     return step.caseId;
+  }
+  if (order === 'mirrorPairs') {
+    return nextMirrorPairCase(pool, opts.mirrorState || null, rng).caseId;
+  }
+  if (order === 'weakestSlot') {
+    const pick = pickWeakestSlotDrill({
+      pool, slot: opts.slot, slotPool: opts.slotPool, slotStats: opts.slotStats, rng,
+    });
+    return pick ? pick.caseId : null;
   }
   return pickRandomCaseId(pool, rng, opts.lastId);
 }
@@ -1608,6 +1959,11 @@ export function sortF2LCaseRows(rows, key = 'id', dir = 'asc') {
 /** Rebuild F2L per-case aggregates from reps (same shape as trainerData). */
 export function recomputeF2LCaseStats(reps) {
   return computeF2LCaseStats(reps);
+}
+
+/** Rebuild F2L per-case, per-slot mastery from reps (trainerData shape). */
+export function recomputeF2LSlotStats(reps) {
+  return computeF2LSlotStats(reps);
 }
 
 /** Add a rep to a mode list, keeping newest last. Returns the new rep. */

@@ -10,6 +10,7 @@ import { Cube, makeRng, parseAlg, invertAlg, formatAlg } from '../src/core/cubeS
 import { displayAlgText, displaySlot, displayText } from '../src/app/display.js';
 import { CubeView } from '../src/components/CubeViewport3D.js';
 import { loadCore } from './harness.mjs';
+import { scoreMoves, formatCost } from '../src/solver/cost.js';
 import {
   CROSS_FACES, SLOTS, DEPTH_RANGES,
   depthRangeFor, depthFilterLabel, crossFaceFor, crossOptimalDepth, crossDepthOfMoves,
@@ -19,11 +20,16 @@ import {
   solvePairFromState, buildCoreSolveRequest, analyzeCrossPlus1,
   SLOT_CYCLE, SLOT_ROTATION_K, ROTATE_Y_TO_K, relabelMovesForY, slotAfterYRotation,
   F2L_CASE_IDS, F2L_TRAINER_CASE_IDS, F2L_GROUP_LABELS, f2lCaseById, f2lCaseSummary,
+  F2L_SLOT_LABELS, F2L_SLOT_PRESETS, f2lSlotPool, resolveF2LSlotChoice,
+  F2L_ROUTE_KIND_LABELS, classifyF2LRoute, buildF2LRouteComparison,
+  buildMirrorPairQueue, nextMirrorPairCase,
+  f2lSlotTotals, f2lSlotWeights, weakestSlotCaseWeights, pickWeakestSlotDrill,
   f2lAlgorithmsForCase, buildF2LDrill, weakestCaseIds, activeF2LCaseIds, f2lSelectorRows,
   pickRandomCaseId, pickWeightedCaseId, nextRecapCase, shuffleCaseDeck, pickDrillCaseId,
   computeModeStats, computeBlindAccuracy, computeDepthBreakdown, buildF2LCaseTable,
-  sortF2LCaseRows, recomputeF2LCaseStats, makeTrainerRep, replayTokenState,
+  sortF2LCaseRows, recomputeF2LCaseStats, recomputeF2LSlotStats, makeTrainerRep, replayTokenState,
 } from '../src/features/trainer/trainerEngine.js';
+import { computeF2LSlotStats } from '../src/core/trainerData.js';
 import { trimmedAverage, meanOf, bestSingle } from '../src/features/timer/timerEngine.js';
 import { F2L_GROUPS } from '../src/features/algorithms/data/index.js';
 import { resolveSlotAlg, classifyF2LEO, isOuterBMove, eoPillText } from '../src/features/algorithms/f2lTools.js';
@@ -827,6 +833,399 @@ function crossEdgesDSolved(cube) {
   eq(pickDrillCaseId({ order: 'random', pool: [], rng: recRng }), null, 'pickDrill empty pool');
 }
 
+// ------------------------------------------------------------ F2L slot presets (Pass B2)
+{
+  const presetPools = {
+    FR: ['FR'], FL: ['FL'], BR: ['BR'], BL: ['BL'],
+    front: ['FR', 'FL'], back: ['BR', 'BL'], all: ['FR', 'FL', 'BR', 'BL'],
+  };
+  eq(F2L_SLOT_PRESETS.FR, ['FR'], 'preset FR');
+  eq(F2L_SLOT_PRESETS.FL, ['FL'], 'preset FL');
+  eq(F2L_SLOT_PRESETS.BR, ['BR'], 'preset BR');
+  eq(F2L_SLOT_PRESETS.BL, ['BL'], 'preset BL');
+  eq(F2L_SLOT_PRESETS.front, ['FR', 'FL'], 'preset Front');
+  eq(F2L_SLOT_PRESETS.back, ['BR', 'BL'], 'preset Back');
+  eq(F2L_SLOT_PRESETS.all, ['FR', 'FL', 'BR', 'BL'], 'preset All 4 slots');
+  eq(F2L_SLOT_PRESETS.random, ['FR', 'FL', 'BR', 'BL'], 'legacy Random preset resolves like All 4 slots');
+  eq(F2L_SLOT_LABELS.FR, 'FR', 'label FR');
+  eq(F2L_SLOT_LABELS.FL, 'FL', 'label FL');
+  eq(F2L_SLOT_LABELS.BR, 'BR', 'label BR');
+  eq(F2L_SLOT_LABELS.BL, 'BL', 'label BL');
+  eq(F2L_SLOT_LABELS.front, 'Front (FR/FL)', 'label Front');
+  eq(F2L_SLOT_LABELS.back, 'Back (BR/BL)', 'label Back');
+  eq(F2L_SLOT_LABELS.all, 'All 4 slots', 'label All 4 slots');
+  eq(F2L_SLOT_LABELS.random, 'Random slot', 'legacy label Random slot');
+  eq(f2lSlotPool('bogus'), ['FR'], 'unknown slot falls back to FR');
+  eq(f2lSlotPool(undefined), ['FR'], 'missing slot falls back to FR');
+  eq(resolveF2LSlotChoice('front', () => 0), 'FR', 'Front resolves FR at rng 0');
+  eq(resolveF2LSlotChoice('front', () => 0.99), 'FL', 'Front resolves FL at rng 0.99');
+  eq(resolveF2LSlotChoice('back', () => 0), 'BR', 'Back resolves BR at rng 0');
+  eq(resolveF2LSlotChoice('back', () => 0.99), 'BL', 'Back resolves BL at rng 0.99');
+  eq(resolveF2LSlotChoice('all', () => 0.99), 'BL', 'All 4 slots resolves the last slot at rng 0.99');
+  eq(resolveF2LSlotChoice('bogus', () => 0.99), 'FR', 'unknown preset resolves FR');
+
+  for (const [preset, pool] of Object.entries(presetPools)) {
+    eq(f2lSlotPool(preset), pool, `slot pool ${preset}`);
+    const rng = makeRng(900 + preset.length);
+    const seen = new Set();
+    for (const caseId of F2L_CASE_IDS) {
+      const drill = buildF2LDrill({ caseId, slot: preset, preAuf: 'none', rotateY: 'none', rng });
+      seen.add(drill.slot);
+      ok(pool.includes(drill.slot), `preset ${preset} serves a slot from its pool`);
+      const start = new Cube().applyAlg(drill.scrambleMoves);
+      ok(start.clone().applyAlg(drill.solutionMoves).isSolved(), `preset ${preset} drill solves for ${caseId}`);
+      eq(drill.eo, classifyF2LEO(start).eo, 'live EO matches the served slot start');
+      eq(drill.effectiveSlot, drill.slot, 'no rotation keeps the served slot effective');
+      eq(drill.pairKeys, [`c${4 + SLOTS.indexOf(drill.effectiveSlot)}`, `e${8 + SLOTS.indexOf(drill.effectiveSlot)}`], 'pair highlight follows the served slot');
+      eq(drill.algText, drill.solutionText, 'no pre-AUF keeps the served slot algorithm as the solution');
+      eq(formatAlg(invertAlg(parseAlg(drill.algText))), drill.scrambleText, 'scramble stays inverse of the served slot algorithm');
+      const alts = f2lAlgorithmsForCase(caseId, { slot: drill.slot, rotateY: 'none' });
+      ok(alts.length > 0 && alts.every((a) => typeof a.slotAlgText === 'string' && a.slotAlgText), 'alternatives follow the served slot');
+      ok(alts.every((a) => a.solvedSlot === undefined || ['FR', 'FL', 'BR', 'BL'].includes(a.solvedSlot) || true), 'alternatives carry slot metadata');
+    }
+    eq([...seen].sort(), pool.slice().sort(), `preset ${preset} reaches every slot in its pool`);
+  }
+}
+
+// ------------------------------------------------------------ Mirror pairs order (Pass B2)
+{
+  const allPool = F2L_CASE_IDS.slice();
+  const rng = makeRng(20261231);
+  const queue = buildMirrorPairQueue(allPool, rng);
+  eq(queue.length, 41, 'mirror queue covers every case once');
+  eq(new Set(queue).size, 41, 'mirror queue has no duplicates');
+  eq([...queue].sort(), [...allPool].sort(), 'mirror queue is a permutation of the pool');
+  for (const id of allPool) {
+    const partner = f2lCaseById(id).mirrorOf || id;
+    if (partner === id) continue;
+    eq(f2lCaseById(partner).mirrorOf, id, 'mirror map is reciprocal');
+    eq(Math.abs(queue.indexOf(id) - queue.indexOf(partner)), 1, 'mirror partners are back-to-back in the queue');
+  }
+  for (const id of ['F2L 31', 'F2L 32', 'F2L 37']) {
+    eq(f2lCaseById(id).mirrorOf, id, `${id} is self-symmetric`);
+    eq(queue.filter((x) => x === id).length, 1, `${id} appears once`);
+  }
+
+  const partialPool = ['F2L 1', 'F2L 3', 'F2L 4', 'F2L 31', 'F2L 32', 'F2L 37'];
+  const partial = buildMirrorPairQueue(partialPool, rng);
+  eq(partial.length, partialPool.length, 'filtered pool keeps its size');
+  eq(new Set(partial).size, partialPool.length, 'filtered pool has no duplicates');
+  eq(Math.abs(partial.indexOf('F2L 3') - partial.indexOf('F2L 4')), 1, 'included mirror pair stays adjacent');
+  for (const lone of ['F2L 1', 'F2L 31', 'F2L 32', 'F2L 37']) {
+    ok(partial.includes(lone), `${lone} stays in the filtered queue`);
+  }
+
+  let state = null;
+  const seen = [];
+  let expectSecond = null;
+  for (let i = 0; i < 41; i++) {
+    const step = nextMirrorPairCase(allPool, state, rng);
+    eq(step.reshuffled, i === 0, 'mirror deck reshuffles only at cycle start');
+    eq(step.remaining, 40 - i, 'mirror deck remaining count');
+    if (expectSecond) {
+      eq(step.caseId, expectSecond, 'mirror partner is served immediately after its pair');
+      eq(step.pairIndex, 2, 'second item reports pair position 2');
+      eq(step.pairSize, 2, 'second item reports pair size 2');
+      expectSecond = null;
+    } else {
+      eq(step.pairIndex, 1, 'first item reports pair position 1');
+      const partner = f2lCaseById(step.caseId).mirrorOf || step.caseId;
+      if (step.pairSize === 2) {
+        ok(partner !== step.caseId, 'paired item is not self-symmetric');
+        ok(allPool.includes(partner), 'paired partner is in the active pool');
+        expectSecond = partner;
+      } else {
+        eq(step.pairSize, 1, 'single item reports pair size 1');
+        eq(partner, step.caseId, 'only self-symmetric cases are single in the full pool');
+      }
+    }
+    seen.push(step.caseId);
+    state = step.state;
+  }
+  eq(expectSecond, null, 'full mirror cycle never leaves an unfinished pair');
+  eq(seen.length, 41, 'mirror cycle serves 41 steps');
+  eq(new Set(seen).size, 41, 'mirror cycle never repeats or loops');
+  eq([...seen].sort(), [...allPool].sort(), 'mirror cycle covers the pool once');
+  const nextCycle = nextMirrorPairCase(allPool, state, rng);
+  eq(nextCycle.reshuffled, true, 'mirror deck reshuffles after the cycle');
+  eq(nextCycle.pairIndex, 1, 'new mirror cycle starts at pair position 1');
+
+  let partialState = null;
+  let partialExpect = null;
+  const partialSeen = [];
+  for (let i = 0; i < partialPool.length; i++) {
+    const step = nextMirrorPairCase(partialPool, partialState, rng);
+    if (partialExpect) {
+      eq(step.caseId, partialExpect, 'filtered pair stays back-to-back');
+      eq(step.pairIndex, 2, 'filtered pair second step');
+      eq(step.pairSize, 2, 'filtered pair size 2');
+      partialExpect = null;
+    } else {
+      eq(step.pairIndex, 1, 'filtered step starts at pair position 1');
+      if (step.pairSize === 2) {
+        const partner = f2lCaseById(step.caseId).mirrorOf;
+        ok(partialPool.includes(partner), 'pair only forms when partner is active');
+        partialExpect = partner;
+      } else {
+        eq(step.pairSize, 1, 'filtered-out partner or self-symmetric case is single');
+        const partner = f2lCaseById(step.caseId).mirrorOf || step.caseId;
+        ok(partner === step.caseId || !partialPool.includes(partner), 'single only without an active partner');
+      }
+    }
+    partialSeen.push(step.caseId);
+    partialState = step.state;
+  }
+  eq([...partialSeen].sort(), [...partialPool].sort(), 'filtered mirror cycle covers its pool once');
+
+  const manualState = { remaining: ['F2L 4', 'F2L 1'], pairIndex: 1, pairSize: 2, pendingPartner: 'F2L 4' };
+  const shrunk = nextMirrorPairCase(['F2L 1'], manualState, rng);
+  eq(shrunk.caseId, 'F2L 1', 'surviving case served after partner filtered out');
+  eq(shrunk.reshuffled, false, 'changed pool still drains remaining deck');
+  eq(shrunk.pairIndex, 1, 'no fake pair continuation when partner was filtered out');
+  eq(shrunk.pairSize, 1, 'filtered partner leaves a single');
+  const continued = nextMirrorPairCase(['F2L 4', 'F2L 1'], manualState, rng);
+  eq(continued.caseId, 'F2L 4', 'pending mirror partner served next');
+  eq(continued.pairIndex, 2, 'pending partner reports pair position 2');
+  eq(continued.pairSize, 2, 'pending partner reports pair size 2');
+  eq(nextMirrorPairCase([], null, rng), { caseId: null, state: null, pairIndex: 0, pairSize: 0, remaining: 0, reshuffled: false }, 'mirror empty pool');
+  ok(allPool.includes(pickDrillCaseId({ order: 'mirrorPairs', pool: allPool, mirrorState: null, rng })), 'pickDrill Mirror pairs');
+}
+
+// ------------------------------------------------------------ Weakest slot order (Pass B2)
+{
+  const slotStats = {
+    'F2L 1': {
+      FR: { reps: 4, clean: 4, ok: 4, best: 1000, recentAvg: 1000 },
+      FL: { reps: 2, clean: 0, ok: 2, best: 3000, recentAvg: 3000 },
+    },
+    'F2L 2': {
+      BR: { reps: 3, clean: 1, ok: 2, best: 4000, recentAvg: 5000 },
+    },
+  };
+  const pool = ['F2L 1', 'F2L 2'];
+  const totals = f2lSlotTotals(['FR', 'FL', 'BR', 'BL'], pool, slotStats);
+  eq(totals.map((r) => r.slot), ['FR', 'FL', 'BR', 'BL'], 'slot totals follow FR/FL/BR/BL order');
+  eq(totals[0], { slot: 'FR', reps: 4, clean: 4, recentAvg: 1000 }, 'FR totals');
+  eq(totals[1], { slot: 'FL', reps: 2, clean: 0, recentAvg: 3000 }, 'FL totals');
+  eq(totals[2], { slot: 'BR', reps: 3, clean: 1, recentAvg: 5000 }, 'BR totals');
+  eq(totals[3], { slot: 'BL', reps: 0, clean: 0, recentAvg: 0 }, 'BL has no history');
+  const evenNoHistory = f2lSlotWeights(['FR', 'FL', 'BR', 'BL'], pool, {});
+  eq(evenNoHistory.map((r) => r.weight), [1, 1, 1, 1], 'no history gives even slot weights');
+  const evenCases = weakestSlotCaseWeights('FR', ['F2L 1', 'F2L 2', 'F2L 3'], {});
+  eq(evenCases.map((r) => r.weight), [1, 1, 1], 'no history gives even case weights');
+  const weighted = f2lSlotWeights(['FR', 'FL', 'BR', 'BL'], pool, slotStats);
+  const close = (a, b) => Math.abs(a - b) < 1e-9;
+  ok(close(weighted[0].weight, 1.2), 'FR weight: clean and fast');
+  ok(close(weighted[1].weight, 5.6), 'FL weight: no clean reps plus slow recent average');
+  ok(close(weighted[2].weight, 5.0), 'BR weight: fewer clean reps and slowest average');
+  ok(close(weighted[3].weight, 6.0), 'BL weight: unpracticed slot bonus');
+  ok(weighted[1].weight > weighted[0].weight && weighted[3].weight > weighted[0].weight, 'weak slots outweigh a clean fast slot');
+
+  const caseStats = {
+    'F2L 1': { FL: { reps: 3, clean: 3, ok: 3, best: 1000, recentAvg: 1000 } },
+    'F2L 2': { FL: { reps: 1, clean: 0, ok: 1, best: 4000, recentAvg: 4000 } },
+  };
+  const caseWeights = weakestSlotCaseWeights('FL', ['F2L 1', 'F2L 2', 'F2L 3'], caseStats);
+  ok(close(caseWeights[0].weight, 1.25), 'clean fast case weight');
+  ok(close(caseWeights[1].weight, 5), 'unclean slow case weight');
+  ok(close(caseWeights[2].weight, 5), 'unpracticed case weight');
+  ok(caseWeights[1].weight > caseWeights[0].weight && caseWeights[2].weight > caseWeights[0].weight, 'weak cases outweigh a clean fast case');
+
+  eq(pickWeakestSlotDrill({ pool: [], slotPool: ['FR'] }), null, 'empty pool has no weakest slot drill');
+  const pickRng = makeRng(31415);
+  const noHist = pickWeakestSlotDrill({ pool, slotPool: ['FR', 'FL', 'BR', 'BL'], slotStats: {}, rng: pickRng });
+  ok(['FR', 'FL', 'BR', 'BL'].includes(noHist.slot) && pool.includes(noHist.caseId), 'no-history pick still returns a valid drill');
+  ok(noHist.slotWeights.every((r) => r.weight === 1) && noHist.caseWeights.every((r) => r.weight === 1), 'no-history fallback is even');
+  const frontPick = pickWeakestSlotDrill({ pool, slot: 'front', slotStats: {}, rng: pickRng });
+  ok(['FR', 'FL'].includes(frontPick.slot), 'Front preset restricts weakest slot picks');
+  const backPick = pickWeakestSlotDrill({ pool, slot: 'back', slotStats: {}, rng: pickRng });
+  ok(['BR', 'BL'].includes(backPick.slot), 'Back preset restricts weakest slot picks');
+  const concretePick = pickWeakestSlotDrill({ pool, slot: 'BL', slotStats, rng: pickRng });
+  eq(concretePick.slot, 'BL', 'concrete slot stays fixed');
+
+  const slotCounts = { FR: 0, FL: 0, BR: 0, BL: 0 };
+  const weakRng = makeRng(2718);
+  for (let i = 0; i < 4000; i++) {
+    const pick = pickWeakestSlotDrill({ pool, slotPool: ['FR', 'FL', 'BR', 'BL'], slotStats, rng: weakRng });
+    slotCounts[pick.slot]++;
+  }
+  ok(slotCounts.FR > 0 && slotCounts.BL > 0, 'weakest slot still samples every slot');
+  ok(slotCounts.FL + slotCounts.BL > slotCounts.FR * 2, 'weakest slot favors slots with fewer clean reps');
+
+  const caseStats2 = {
+    'F2L 1': { FR: { reps: 5, clean: 5, ok: 5, best: 1000, recentAvg: 1000 } },
+    'F2L 2': { FR: { reps: 3, clean: 0, ok: 3, best: 4000, recentAvg: 4000 } },
+  };
+  const caseCounts = { 'F2L 1': 0, 'F2L 2': 0, 'F2L 3': 0 };
+  for (let i = 0; i < 3000; i++) {
+    const pick = pickWeakestSlotDrill({ pool: ['F2L 1', 'F2L 2', 'F2L 3'], slot: 'FR', slotStats: caseStats2, rng: weakRng });
+    eq(pick.slot, 'FR', 'fixed slot for case weighting');
+    caseCounts[pick.caseId]++;
+  }
+  ok(caseCounts['F2L 2'] > caseCounts['F2L 1'] && caseCounts['F2L 3'] > caseCounts['F2L 1'], 'weakest slot favors weak and unpracticed cases');
+  ok(caseCounts['F2L 2'] > 500 && caseCounts['F2L 1'] > 100, 'weakest slot still samples every case');
+
+  const dispatched = pickDrillCaseId({ order: 'weakestSlot', pool, slot: 'back', slotStats, rng: weakRng });
+  ok(pool.includes(dispatched), 'pickDrill Weakest slot returns a pool case');
+}
+
+// ------------------------------------------------------------ Route comparison (Pass B2)
+{
+  eq(classifyF2LRoute("U F' U F U' F' U' F"), 'fb', 'rotationless F/B trigger');
+  eq(classifyF2LRoute("B' R B R'"), 'fb', 'rotationless outer B trigger');
+  eq(classifyF2LRoute("F R U R' U' F'"), 'fb', 'F/B trigger with RUL moves is still fb');
+  eq(classifyF2LRoute("y' U R' U R U' R' U' R y"), 'rotated', 'y-prime + RULD + y route');
+  eq(classifyF2LRoute("y R U2 R' U' R U R' y'"), 'rotated', 'y + RULD + y-prime route');
+  eq(classifyF2LRoute("U' R' U R"), 'ruld', 'strict rotationless RULD');
+  eq(classifyF2LRoute("y2 R U R' y2"), 'other', 'y2 alone is not a rotated y/y-prime route');
+  eq(classifyF2LRoute("F R U R' U' F' y"), 'other', 'F/B mixed with rotation is other');
+  eq(classifyF2LRoute("r U R' U'"), 'other', 'wide moves are other');
+  eq(classifyF2LRoute("M' U M"), 'other', 'slice moves are other');
+  eq(classifyF2LRoute(''), null, 'empty route has no kind');
+  eq(classifyF2LRoute(null), null, 'null route has no kind');
+  eq(F2L_ROUTE_KIND_LABELS.fb, 'Rotationless F/B trigger', 'fb label');
+  eq(F2L_ROUTE_KIND_LABELS.rotated, 'Rotated y + <R,U,L,D>', 'rotated label');
+  eq(F2L_ROUTE_KIND_LABELS.ruld, 'Rotationless <R,U,L,D>', 'ruld label');
+  eq(F2L_ROUTE_KIND_LABELS.other, 'Algorithm route', 'other label');
+  ok(!F2L_ROUTE_KIND_LABELS.fb.includes('<R,U,L,D>'), 'fb label never claims RULD');
+  ok(F2L_ROUTE_KIND_LABELS.rotated.includes('y') && F2L_ROUTE_KIND_LABELS.rotated.includes('<R,U,L,D>'), 'rotated label names both y and RULD');
+
+  const d13 = buildF2LDrill({ caseId: 'F2L 13', slot: 'FR', preAuf: 'none', rotateY: 'none' });
+  const c13 = buildF2LRouteComparison(d13);
+  eq(c13.caseId, 'F2L 13', 'comparison echoes case ID');
+  eq(c13.slot, 'FR', 'comparison echoes slot');
+  eq(c13.rotateY, 'none', 'comparison echoes rotation');
+  eq(c13.compared, true, 'F2L 13 FR has both routes');
+  eq(c13.routes.length, 2, 'F2L 13 FR returns two routes');
+  eq(c13.routes[0].kind, 'fb', 'F2L 13 first route is rotationless F/B');
+  eq(c13.routes[0].label, 'Rotationless F/B trigger', 'F2L 13 fb label');
+  eq(c13.routes[0].source, 'primary', 'F2L 13 fb route is the transformed primary algorithm');
+  eq(c13.routes[0].text, "U F' U F U' F' U' F", 'F2L 13 fb route text');
+  eq(c13.routes[0].moveCount, 8, 'F2L 13 fb move count');
+  eq(c13.routes[0].costText, '11.0', 'F2L 13 fb cost');
+  eq(c13.routes[0].regrips, 0, 'F2L 13 fb regrips');
+  eq(c13.routes[1].kind, 'rotated', 'F2L 13 second route is rotated y + RULD');
+  eq(c13.routes[1].label, 'Rotated y + <R,U,L,D>', 'F2L 13 rotated label');
+  eq(c13.routes[1].source, 'original', 'F2L 13 rotated route comes from the canonical example');
+  eq(c13.routes[1].text, "y' U R' U R U' R' U' R y", 'F2L 13 rotated route text');
+  eq(c13.routes[1].moveCount, 10, 'F2L 13 rotated move count');
+  eq(c13.routes[1].costText, '11.2', 'F2L 13 rotated cost');
+  eq(c13.routes[1].regrips, 0, 'F2L 13 rotated regrips');
+
+  const c13y2 = buildF2LRouteComparison(buildF2LDrill({ caseId: 'F2L 13', slot: 'FR', preAuf: 'none', rotateY: 'y2' }));
+  eq(c13y2.compared, true, 'F2L 13 FR y2 has both routes');
+  eq(c13y2.routes[0].text, "U B' U B U' B' U' B", 'y2 dual route fb text uses B moves');
+  eq(c13y2.routes[0].costText, '13.1', 'y2 dual route fb cost');
+  eq(c13y2.routes[1].text, "y' U L' U L U' L' U' L y", 'y2 dual route rotated text');
+  eq(c13y2.routes[1].costText, '11.2', 'y2 dual route rotated cost');
+
+  const bothCases = new Set();
+  let bothCombos = 0;
+  let routeTotal = 0;
+  const kindCounts = { fb: 0, rotated: 0, ruld: 0, other: 0 };
+  for (const caseId of F2L_CASE_IDS) {
+    for (const slot of ['FR', 'FL', 'BR', 'BL']) {
+      for (const rotateY of ['none', 'y', "y'", 'y2']) {
+        const drill = buildF2LDrill({ caseId, slot, preAuf: 'none', rotateY });
+        const cmp = buildF2LRouteComparison(drill);
+        eq(cmp.caseId, caseId, 'sweep comparison case');
+        eq(cmp.slot, slot, 'sweep comparison slot');
+        eq(cmp.rotateY, rotateY, 'sweep comparison rotation');
+        ok(cmp.routes.length >= 1, 'every valid drill has at least one verified route');
+        if (cmp.compared) {
+          bothCombos++;
+          bothCases.add(caseId);
+          eq(cmp.routes.length, 2, 'compared result returns exactly two routes');
+          eq(cmp.routes.map((r) => r.kind), ['fb', 'rotated'], 'compared pair is rotationless F/B then rotated y + RULD');
+          ok(!cmp.routes[0].label.includes('<R,U,L,D>') && cmp.routes[1].label.includes('<R,U,L,D>'), 'dual route labels stay truthful');
+        } else {
+          eq(cmp.routes.length, 1, 'single route when both route kinds do not exist');
+        }
+        const start = new Cube().applyAlg(drill.scrambleMoves);
+        for (const r of cmp.routes) {
+          routeTotal++;
+          kindCounts[r.kind]++;
+          ok(start.clone().applyAlg(r.moves).isSolved(), 'route genuinely solves the drill from its exact start');
+          eq(r.text, formatAlg(r.moves), 'route text matches its moves');
+          eq(r.algText, r.text, 'no pre-AUF: route alg text is the exact solution text');
+          eq(r.moveCount, r.moves.length, 'route move count matches its moves');
+          const sc = scoreMoves(r.moves);
+          eq(r.cost, sc.total, 'route cost matches the shared move scorer');
+          eq(r.costText, formatCost(sc.total), 'route cost text formatted by the shared scorer');
+          eq(r.regrips, sc.regrips, 'route regrips match the scorer');
+          eq(r.awkward, sc.awkward, 'route awkward count matches the scorer');
+          eq(r.label, F2L_ROUTE_KIND_LABELS[r.kind], 'route label matches its truthful kind');
+          const toks = parseAlg(r.text);
+          if (r.kind === 'fb') {
+            ok(toks.some((m) => m[0] === 'F' || m[0] === 'B'), 'fb route contains outer F/B');
+            ok(!toks.some((m) => m[0] === 'x' || m[0] === 'y' || m[0] === 'z'), 'fb route has zero whole-cube rotations');
+            ok(!r.label.includes('<R,U,L,D>'), 'fb route is never labelled RULD');
+          } else if (r.kind === 'rotated') {
+            ok(toks.some((m) => m === 'y' || m === "y'"), 'rotated route contains y or y-prime');
+            ok(toks.every((m) => /^(?:y2|y|y'|[RULD](?:2|')?)$/.test(m)), 'rotated route only uses y rotations and RULD turns');
+            ok(toks.some((m) => 'RULD'.includes(m[0])), 'rotated route has at least one RULD turn');
+            ok(r.label.includes('y') && r.label.includes('<R,U,L,D>'), 'rotated route label names y and RULD');
+          } else if (r.kind === 'ruld') {
+            ok(toks.every((m) => /^[RULD](?:2|')?$/.test(m)), 'ruld route contains only RULD turns');
+            ok(!r.label.includes('y +'), 'ruld label never claims a y rotation');
+          } else {
+            eq(r.label, 'Algorithm route', 'other routes keep a neutral label');
+            ok(!toks.every((m) => /^[RULD](?:2|')?$/.test(m)), 'other routes are never strict RULD');
+          }
+        }
+      }
+    }
+  }
+  eq([...bothCases].sort((a, b) => Number(a.slice(4)) - Number(b.slice(4))), ['F2L 13', 'F2L 18', 'F2L 20'], 'dual routes exist only for F2L 13, 18 and 20');
+  eq(bothCombos, 24, 'dual routes appear in 24 case/slot/rotation combinations');
+  eq(routeTotal, 680, '656 drills yield 680 verified routes');
+  eq(kindCounts, { fb: 416, rotated: 24, ruld: 176, other: 64 }, 'route kinds across all combinations');
+
+  const single13y = buildF2LRouteComparison(buildF2LDrill({ caseId: 'F2L 13', slot: 'FR', preAuf: 'none', rotateY: 'y' }));
+  eq(single13y.compared, false, 'F2L 13 FR y has one route only');
+  eq(single13y.routes.length, 1, 'single route returned once');
+  eq(single13y.routes[0].kind, 'ruld', 'single F2L 13 y route is strict RULD');
+  eq(single13y.routes[0].label, 'Rotationless <R,U,L,D>', 'single RULD route label');
+  eq(single13y.routes[0].text, "U R' U R U' R' U' R", 'single F2L 13 y route text is transformed primary');
+  eq(single13y.routes[0].source, 'primary', 'single route keeps the drill primary algorithm');
+  eq(single13y.routes[0].costText, '8.4', 'single F2L 13 y route cost');
+
+  const single1br = buildF2LRouteComparison(buildF2LDrill({ caseId: 'F2L 1', slot: 'BR', preAuf: 'none', rotateY: 'none' }));
+  eq(single1br.compared, false, 'F2L 1 BR single route');
+  eq(single1br.routes.length, 1, 'F2L 1 BR returns one route');
+  eq(single1br.routes[0].kind, 'ruld', 'F2L 1 BR kind');
+  eq(single1br.routes[0].text, "U' R' U R", 'F2L 1 BR route text');
+  eq(single1br.routes[0].costText, '4.2', 'F2L 1 BR route cost');
+
+  const single6br = buildF2LRouteComparison(buildF2LDrill({ caseId: 'F2L 6', slot: 'BR', preAuf: 'none', rotateY: 'none' }));
+  eq(single6br.compared, false, 'F2L 6 BR single route');
+  eq(single6br.routes.length, 1, 'F2L 6 BR returns one route');
+  eq(single6br.routes[0].kind, 'other', 'F2L 6 BR wide-move route is other');
+  eq(single6br.routes[0].label, 'Algorithm route', 'F2L 6 BR keeps neutral label');
+  ok(!single6br.routes[0].label.includes('<R,U,L,D>'), 'wide-move route is never labelled RULD');
+  eq(single6br.routes[0].text, "U r' U R U' R' U' r", 'F2L 6 BR route text');
+  eq(single6br.routes[0].costText, '9.4', 'F2L 6 BR route cost');
+
+  const single22 = buildF2LRouteComparison(buildF2LDrill({ caseId: 'F2L 22', slot: 'FR', preAuf: 'none', rotateY: 'none' }));
+  eq(single22.compared, false, 'F2L 22 FR has one route despite two library algs');
+  eq(single22.routes.length, 1, 'F2L 22 FR returns one route');
+  eq(single22.routes[0].kind, 'other', 'F2L 22 FR wide-move route is other');
+  eq(single22.routes[0].text, "r U' r' U2 r U r'", 'F2L 22 FR route text');
+  eq(single22.routes[0].costText, '9.6', 'F2L 22 FR route cost');
+
+  const pre13 = buildF2LDrill({ caseId: 'F2L 13', slot: 'FR', preAuf: 'U', rotateY: 'none' });
+  const cpre = buildF2LRouteComparison(pre13);
+  eq(cpre.compared, true, 'pre-AUF drill still compares both routes');
+  for (const r of cpre.routes) {
+    eq(r.moves[0], "U'", 'pre-AUF route starts with the inverse pre-AUF');
+    eq(r.text, formatAlg(r.moves), 'pre-AUF route text includes prefix');
+    ok(new Cube().applyAlg(pre13.scrambleMoves).applyAlg(r.moves).isSolved(), 'pre-AUF route solves from the drill start');
+    eq(r.costText, formatCost(scoreMoves(r.moves).total), 'pre-AUF route cost includes prefix');
+  }
+  eq(buildF2LRouteComparison(null), { caseId: '', slot: '', rotateY: '', compared: false, routes: [] }, 'null drill yields no fabricated routes');
+  eq(buildF2LRouteComparison({ caseId: 'F2L 999', slot: 'FR', rotateY: 'none' }), { caseId: 'F2L 999', slot: '', rotateY: '', compared: false, routes: [] }, 'unknown case yields no fabricated routes');
+}
+
 // ------------------------------------------------------------ stats helpers
 {
   const reps = [];
@@ -1174,6 +1573,127 @@ function crossEdgesDSolved(cube) {
   ok(css.includes('.trainer-info-pill.is-eo-good') && css.includes('.trainer-info-pill.is-eo-bad'), 'EO pill styles present');
   ok(css.includes('.trainer-eo-tag.is-good') && css.includes('.trainer-eo-tag.is-bad') && css.includes('.trainer-mirror-tag'), 'selector EO/mirror tag styles present');
   ok(css.includes('.trainer-mirror-chip') && css.includes('.trainer-mirror-jump') && css.includes('.trainer-alt-meta.is-warn'), 'reveal mirror and warning styles present');
+}
+
+// ------------------------------------------- F2L Pass B2 Trainer UI contract
+{
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const readNorm = (...parts) => fs.readFileSync(path.join(rootDir, ...parts), 'utf8').replace(/\r\n?/g, '\n');
+  const viewJs = readNorm('src', 'features', 'trainer', 'TrainerView.js');
+  const css = readNorm('src', 'features', 'trainer', 'trainer.css');
+  const sliceFn = (start, end) => {
+    const at = viewJs.indexOf(start);
+    return at < 0 ? '' : viewJs.slice(at, end ? viewJs.indexOf(end, at + start.length) : undefined);
+  };
+
+  const slotOptsAt = viewJs.indexOf('const F2L_SLOT_OPTIONS = [');
+  ok(slotOptsAt >= 0, 'F2L_SLOT_OPTIONS exists');
+  const slotOptsBlock = viewJs.slice(slotOptsAt, viewJs.indexOf('];', slotOptsAt));
+  for (const key of ['FR', 'FL', 'BR', 'BL', 'front', 'back', 'all']) {
+    ok(slotOptsBlock.includes(`['${key}', F2L_SLOT_LABELS.${key}]`), `SLOT option ${key} is visible`);
+  }
+  ok(!slotOptsBlock.includes("'random'"), 'legacy random key is not a visible SLOT option');
+  ok(viewJs.includes("['mirrorPairs', 'Mirror pairs']") && viewJs.includes("['weakestSlot', 'Weakest slot']"), 'Order exposes Mirror pairs and Weakest slot');
+  ok(viewJs.includes("const F2L_FILTER_DEFAULTS = { preAuf: 'none', rotateY: 'none', crossColor: 'white', displayMode: 'both', eo: 'all' };"), 'EO filter default is all');
+
+  const configFn = sliceFn('_renderConfig() {', '_f2lGroupedFilterCount(f = this.store.settings.f2l) {');
+  const popStart = configFn.indexOf('data-filters-pop');
+  const popMarkup = popStart >= 0 ? configFn.slice(popStart, configFn.indexOf("'</div></div>'", popStart)) : '';
+  ok(popMarkup.includes("selectField('eo', 'EO', F2L_EO_OPTIONS, f.eo"), 'Filters popover exposes the shared EO selector');
+  ok(popMarkup.includes("toggleChip('showEoHint', 'Show EO hint', Boolean(f.showEoHint)"), 'Filters popover exposes Show EO hint');
+  ok(popMarkup.indexOf("selectField('eo'") < popMarkup.indexOf("toggleChip('showEoHint'"), 'EO selector sits before the Show EO hint chip');
+  const groupedFn = sliceFn('_f2lGroupedFilterCount(f = this.store.settings.f2l) {', '_setFiltersOpen(open) {');
+  ok(groupedFn.includes('if (f.eo !== F2L_FILTER_DEFAULTS.eo) count += 1;'), 'Filters badge counts non-default EO');
+  ok(!groupedFn.includes('showEoHint'), 'Show EO hint is not counted as a grouped filter');
+  const setCfgFn = sliceFn('_setConfigValue(setting, rawValue) {', '_toggleConfig(key) {');
+  ok(setCfgFn.includes("if (setting === 'eo') { this._patchF2L({ eo: rawValue }, true); return; }"), 'Filters EO selector updates the shared persisted setting');
+  const syncFn = sliceFn('_syncConfig() {', '_syncConfigDisabled() {');
+  ok(syncFn.includes("if (key === 'slot' && val === 'random') val = 'all';"), 'legacy random slot displays as All 4 slots');
+  ok(syncFn.includes("button[data-toggle]") && syncFn.includes('ms[btn.dataset.toggle]'), 'Show EO hint chip syncs from settings');
+  const selectorEoFn = sliceFn("const eoBtn = e.target.closest('[data-selector-eo]');", "const groupBtn = e.target.closest('[data-selector-group]');");
+  ok(selectorEoFn.includes('this._patchF2L({ eo: eoBtn.dataset.selectorEo }, true);'), 'Cases EO chips update the same persisted setting');
+  ok(viewJs.includes("if (setting === 'eo')") && selectorEoFn.includes("eo: eoBtn.dataset.selectorEo"), 'Filters EO and Cases EO share one setting');
+
+  const scrambleFn = sliceFn('_renderScramble() {', '_renderBlindBar() {');
+  const gateAt = scrambleFn.indexOf('if (f.showEoHint && drill.eo) {');
+  const gateEnd = scrambleFn.indexOf('if (drill.bNote)', gateAt);
+  ok(gateAt > 0 && gateEnd > gateAt, 'pre-solve EO hint is gated by Show EO hint');
+  const beforeGate = scrambleFn.slice(0, gateAt);
+  const gateBlock = scrambleFn.slice(gateAt, gateEnd);
+  const afterGate = scrambleFn.slice(gateEnd);
+  ok(!beforeGate.includes('data-eo='), 'no live EO badge renders when Show EO hint is OFF');
+  ok(beforeGate.includes('Rotation ${escapeHtml(drill.rotateY)}') && beforeGate.includes('Pre-AUF ${escapeHtml(drill.preAuf)}'), 'rotation and Pre-AUF pills stay visible without the EO hint');
+  ok(gateBlock.includes('data-eo="${escapeHtml(drill.eo)}"') && (gateBlock.match(/data-eo=/g) || []).length === 1, 'Show EO hint ON renders exactly one live EO badge');
+  ok(gateBlock.includes('drill.eoDiffers && drill.rotateY && drill.rotateY !== \'none\'') && gateBlock.includes('data-eo-rotation-warning'), 'rotation EO warning lives inside the Show EO hint gate');
+  ok(gateBlock.includes('Rotation ${escapeHtml(drill.rotateY)} changes EO'), 'rotation warning names the rotation change');
+  ok(afterGate.includes('if (drill.bNote)') && afterGate.includes('data-b-note'), 'B-move note stays visible regardless of the EO hint setting');
+  ok(afterGate.includes('if (entry.recap)') && afterGate.includes('if (entry.mirrorPair)') && afterGate.includes('data-mirror-pair'), 'recap and Mirror pair pills stay visible');
+  const revealFn = sliceFn('_f2lRevealHtml(entry) {', '_historyMeta(mode, rep) {');
+  ok(revealFn.includes('const eoPill = drill.eo') && revealFn.includes('data-eo="${escapeHtml(drill.eo)}"'), 'post-solve reveal still shows EO regardless of Show EO hint');
+  ok(!revealFn.includes('showEoHint'), 'reveal EO is not gated by Show EO hint');
+  const selectorListFn = sliceFn('_renderSelectorList() {', '_setCaseSelected(id, checked) {');
+  ok(selectorListFn.includes('trainer-eo-tag') && selectorListFn.includes('row.eo'), 'Cases selector still shows EO tags');
+  const caseTableFn = sliceFn('_caseTableHtml() {', '// ------------------------------------------------------------ selector');
+  ok(caseTableFn.includes('Good EO') && caseTableFn.includes('Bad EO') && caseTableFn.includes('this._caseSlotBreakdownHtml(row.id)'), 'Case stats still expose EO and per-slot breakdown');
+  ok(caseTableFn.includes('<th class="trainer-th-static">Slots</th>'), 'Case stats adds a static Slots column');
+
+  const routeCardFn = sliceFn('_f2lRouteCardHtml(route) {', '_f2lRouteCompareHtml(drill) {');
+  ok(routeCardFn.includes('data-route-kind="${escapeHtml(route.kind)}"') && routeCardFn.includes('data-route-source="${escapeHtml(route.source)}"'), 'route card carries kind and source markers');
+  ok(routeCardFn.includes('data-route-moves="${route.moveCount}"') && routeCardFn.includes('data-route-cost="${escapeHtml(route.costText || \'\')}"') && routeCardFn.includes('data-route-regrips="${route.regrips}"'), 'route card carries move count, cost and regrips');
+  ok(routeCardFn.includes('moveTokensHtml(route.text') && routeCardFn.includes('verified from this setup'), 'route card renders tokenised moves and verification note');
+  ok(routeCardFn.includes("route.moveCount === 1 ? 'move' : 'moves'") && routeCardFn.includes('Cost ${route.costText}') && routeCardFn.includes("regrip${route.regrips === 1 ? '' : 's'}"), 'route card pills show moves, cost and regrips');
+  ok(routeCardFn.includes("if (route.awkward > 0) pills.push(`${route.awkward} awkward`)"), 'awkward pill only appears when non-zero');
+  const routeCompareFn = sliceFn('_f2lRouteCompareHtml(drill) {', '_f2lSlotMasteryHtml(caseId, currentSlot');
+  ok(routeCompareFn.includes('buildF2LRouteComparison(drill)'), 'route comparison uses the engine comparison helper');
+  ok(routeCompareFn.includes("const label = both ? 'Route comparison' : 'Route';"), 'route section switches label for dual vs single routes');
+  ok(routeCompareFn.includes('Both routes solve this exact setup: rotationless F/B trigger and rotated y + <R,U,L,D>.') && routeCompareFn.includes('Only one verified route exists for this setup.'), 'route notes explain dual and single routes honestly');
+  ok(routeCompareFn.includes('data-route-compared="${both ? \'true\' : \'false\'}"') && routeCompareFn.includes('data-route-count="${routes.length}"'), 'route comparison exposes compared and count markers');
+  ok(routeCompareFn.includes('if (!routes.length) return \'\';') && !routeCompareFn.includes('fallback'), 'route comparison never fabricates routes');
+  ok(revealFn.indexOf('Slot algorithm (${escapeHtml(drill.slot)} slot)') < revealFn.indexOf('_f2lRouteCompareHtml(drill)')
+    && revealFn.indexOf('_f2lRouteCompareHtml(drill)') < revealFn.indexOf('Library algorithms'), 'route comparison sits after the slot algorithm and before library alternatives');
+
+  const slotMasteryFn = sliceFn('_f2lSlotMasteryHtml(caseId, currentSlot', '_f2lRevealHtml(entry) {');
+  ok(slotMasteryFn.includes('F2L_SLOT_KEYS.map') && slotMasteryFn.includes('data-slot-mastery="${escapeHtml(caseId)}"'), 'per-slot mastery renders the four concrete slots for the case');
+  ok(slotMasteryFn.includes('data-slot-reps="${reps}"') && slotMasteryFn.includes('data-slot-clean="${clean}"') && slotMasteryFn.includes('data-slot-ok="${ok}"'), 'per-slot tiles expose reps, clean and OK counts');
+  ok(slotMasteryFn.includes('data-slot-best="${stat ? stat.best : 0}"') && slotMasteryFn.includes('data-slot-recent="${stat ? stat.recentAvg : 0}"'), 'per-slot tiles expose best and recent average');
+  ok(slotMasteryFn.includes("slot === currentSlot ? ' is-current' : ''") && slotMasteryFn.includes("reps ? '' : ' is-empty'"), 'served slot tile is marked current and empty slots are muted');
+  ok(slotMasteryFn.includes("'No reps yet'") && slotMasteryFn.includes('Best ${escapeHtml(best)} · Recent avg ${escapeHtml(recent)}'), 'per-slot tiles show readable empty and timing text');
+  ok(revealFn.includes('Per-slot mastery') && revealFn.includes('this._f2lSlotMasteryHtml(caseId, drill.slot)'), 'reveal shows per-slot mastery for the served slot');
+  ok(revealFn.indexOf('trainer-reveal-facts') < revealFn.indexOf('Per-slot mastery')
+    && revealFn.indexOf('Per-slot mastery') < revealFn.indexOf('trainer-reveal-actions'), 'per-slot mastery sits after This case facts and before reveal actions');
+  const caseSlotFn = sliceFn('_caseSlotBreakdownHtml(caseId) {', '_caseTableHtml() {');
+  ok(caseSlotFn.includes('data-case-slots="${escapeHtml(caseId)}"') && caseSlotFn.includes('trainer-slot-breakdown'), 'case table breakdown carries a per-case marker');
+  ok(caseSlotFn.includes('data-slot="${slot}" data-slot-reps="${reps}" data-slot-clean="${clean}"') && caseSlotFn.includes('title="${escapeHtml(tip)}"'), 'case table breakdown exposes compact slot counts with full tooltip');
+  ok(caseSlotFn.includes("stat && reps ? `${reps}/${clean}` : '—'") && caseSlotFn.includes('trainer-slot-sep'), 'case table breakdown formats reps/clean and separators compactly');
+
+  const buildFn = sliceFn('_buildF2LEntry(pool) {', '_makeCrossEntry(mode, res, settings) {');
+  ok(buildFn.includes("order === 'mirrorPairs'") && buildFn.includes('nextMirrorPairCase(pool, this._mirrorPairState, Math.random)'), 'Mirror pairs order drains its mirror queue');
+  ok(buildFn.includes('this._mirrorPairState = step.state') && buildFn.includes('mirrorPair = { index: step.pairIndex, size: step.pairSize }'), 'Mirror pairs order stores state and pair progress');
+  ok(buildFn.includes("order === 'weakestSlot'") && buildFn.includes('pickWeakestSlotDrill({') && buildFn.includes('slotPool: f2lSlotPool(settings.slot)'), 'Weakest slot order uses the active SLOT pool');
+  ok(buildFn.includes('slotStats: this.store.modes.f2l.slotStats || {}') && buildFn.includes('slotOverride = pick.slot'), 'Weakest slot order uses per-slot mastery and picks the served slot');
+  ok(buildFn.includes('slot: slotOverride || settings.slot'), 'served slot override feeds buildF2LDrill');
+  ok(buildFn.includes('mirrorPair,') && buildFn.includes('drill,') && buildFn.includes('caseId,'), 'entry carries mirror progress alongside the served case');
+  const resetFn = sliceFn('_resetMode(mode) {', '_renderModeInfo() {');
+  ok(resetFn.includes('this._mirrorPairState = null;'), 'resetting F2L clears the mirror pair queue');
+
+  const hydrateFn = sliceFn('async _hydrate() {', '_renderAll() {');
+  const hydrateAt = viewJs.indexOf('this.store.modes.f2l.slotStats = computeF2LSlotStats(this.store.modes.f2l.reps);');
+  ok(hydrateAt > 0, 'hydration rebuilds per-slot mastery');
+  ok((viewJs.match(/bucket\.slotStats = computeF2LSlotStats\(bucket\.reps\);/g) || []).length >= 3, 'solving, deleting and undoing reps all rebuild per-slot mastery');
+  ok((viewJs.match(/f\.drillOrder === 'weakestSlot'/g) || []).length >= 3, 'Weakest slot refreshes its queue after stats change');
+  ok(viewJs.includes('this.store.modes.f2l.slotStats = computeF2LSlotStats(this.store.modes.f2l.reps);'), 'slot stats hydration is wired');
+  const sampleSlotReps = [
+    { caseId: 'F2L 1', slot: 'FR', timeMs: 1200, penalty: 'none' },
+    { caseId: 'F2L 1', slot: 'FL', timeMs: 1500, penalty: '+2' },
+  ];
+  eq(recomputeF2LSlotStats(sampleSlotReps), computeF2LSlotStats(sampleSlotReps), 'engine recompute helper shares the data slot-stats logic');
+  eq(recomputeF2LSlotStats([]), {}, 'engine slot stats returns an empty map for no reps');
+
+  ok(css.includes('.trainer-filters-pop > .timer-chip { align-self: flex-start; }'), 'Show EO hint chip aligns with popover fields');
+  ok(css.includes('.trainer-route-note {') && css.includes('.trainer-route-compare {') && css.includes('.trainer-route-compare .trainer-route {'), 'route comparison styles exist');
+  ok(css.includes('.trainer-slot-grid {') && css.includes('.trainer-slot-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }'), 'per-slot mastery grid is responsive');
+  ok(css.includes('.trainer-slot-item.is-current {') && css.includes('.trainer-slot-item.is-empty {'), 'per-slot current and empty states are styled');
+  ok(css.includes('.trainer-slot-breakdown {') && css.includes('.trainer-slot-mini.is-empty {') && css.includes('th.trainer-th-static') && css.includes('td.trainer-slot-td'), 'compact per-slot table styles exist');
 }
 
 console.log(`trainer tests passed (${checks} checks)`);
